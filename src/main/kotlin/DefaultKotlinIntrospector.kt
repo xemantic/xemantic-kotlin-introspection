@@ -4282,6 +4282,18 @@ internal class DefaultKotlinIntrospector(
                 isNullable != null && isOtherNullable != null && isNullable != isOtherNullable
             }
 
+        /**
+         * Whether the [member] takes a value parameter told not nullable, see [isNotNullAt], where the one of the [other] candidate
+         * is annotated nullable, see [isAnnotatedNullableAt], or the other way round, which the compiler keeps apart,
+         * like the `T @NotNull []` of a Java interface given `String` next to a `String @Nullable []` of a Java class.
+         */
+        fun isKeptApartByToldNullabilityFrom(other: InheritedCandidate): Boolean {
+            val size = (member as? Member.Function)?.function?.valueParameters?.size ?: return false
+            return (0 until size).any { position ->
+                isNotNullAt(position) && other.isAnnotatedNullableAt(position) || other.isNotNullAt(position) && isAnnotatedNullableAt(position)
+            }
+        }
+
         private fun elementNullability(isTakingKotlinGiven: Boolean): List<Boolean?> = run {
             (member as? Member.Function)?.function?.valueParameters?.mapIndexed { position, parameter ->
                 val element = parameter.type.takeIf { (it.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME }
@@ -5093,17 +5105,19 @@ internal class DefaultKotlinIntrospector(
             superDeclarations.clazz?.let { walkedClasses[name] = it }
             walkedDeclarations[name] = superDeclarations
             if (superDeclarations !is JavaClass) superSupertypes.classNames().forEach { referrers.putIfAbsent(it, superDeclarations) }
-            superSupertypes.forEach { superSupertype ->
-                val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEach
+            superSupertypes.forEachIndexed { supertypeIndex, superSupertype ->
+                val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEachIndexed
                 givenByKotlin.putIfAbsent(superName, superSupertype.arguments.mapIndexed { index, argument ->
                     val passed = (argument.type?.classifier as? KmClassifier.TypeParameter)?.id
                         ?.let { id -> superKmClass.typeParameters.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
                     when {
                         passed != null -> givenByKotlin[name]?.getOrNull(passed) == true
                         superDeclarations !is JavaClass -> true
-                        // or the elements of an array a Java class gives annotated, like JavaAcceptor<@NotNull String[]>
+                        // or the elements of an array a Java class gives annotated, like JavaAcceptor<@NotNull String[]>,
+                        // the supertype told by the name kotlin-reflect tells, of its JVM class, not relocated
                         else -> superDeclarations.clazz?.let { clazz ->
-                            annotatesGivenArrayElements(clazz, superName.replace('/', '.'), index)
+                            val jvmSuperName = (superKmClass.supertypes[supertypeIndex].classifier as? KmClassifier.Class)?.name
+                            jvmSuperName != null && annotatesGivenArrayElements(clazz, jvmSuperName, index)
                         } == true
                     }
                 })
@@ -6308,6 +6322,8 @@ internal class DefaultKotlinIntrospector(
         // whatever the order of the supertypes, or else the one of the lower rank, like contributed first, see listed
         fun isJavaClassMember(candidate: InheritedCandidate) =
             candidate.declarations is JavaClass && candidate.kmClass.kind != ClassKind.INTERFACE
+        fun isKotlinClassMember(candidate: InheritedCandidate) =
+            candidate.declarations !is JavaClass && candidate.declarations !is BuiltinClass && candidate.kmClass.kind != ClassKind.INTERFACE
         fun wins(a: InheritedCandidate, aIndex: Int, b: InheritedCandidate, bIndex: Int): Boolean =
             when (val specificity = a.compareReturnType(b, supertypeNamesOf)) {
                 null -> false
@@ -6521,9 +6537,12 @@ internal class DefaultKotlinIntrospector(
                 val head = groups[candidate] ?: return@forEach
                 // the method of a Java interface merged above a Java subclass, see mergedAbove, gives its form only,
                 // like the @NotNull String... to an acceptAll(a: Array<String>?), unlike its types, as the group listed
-                // inherits the ones of the members below it, like the method of a Java class implementing it on the JVM
+                // inherits the ones of the members below it, like the method of a Java class implementing it on the JVM,
+                // but not of a member of a Kotlin class, implementing it on the JVM, which takes its types like for the class
+                // joining them, like the List<Integer> of a Java interface the take(values: List<Int>) of an open Kotlin class,
+                // so that take(null) compiles, unlike the member of a Kotlin interface, which keeps its own types there
                 val isAbove = mergedAbove.any { it === head }
-                val picked = if (!isAbove || !head.isVarargLike(candidate)) head else {
+                val picked = if (!isAbove || !head.isVarargLike(candidate) || isKotlinClassMember(candidate)) head else {
                     ordered.firstOrNull { it !== head && groups[it] === head } ?: return@forEach
                 }
                 if (picked === candidate || candidate.jvmMethod != null || candidate.declarations is BuiltinClass ||
@@ -6577,6 +6596,27 @@ internal class DefaultKotlinIntrospector(
             // but below it only of members the compiler merges, not kept apart by the elements of their arrays, as given,
             // see InheritedCandidate.isKeptApartByGivenElementsFrom, like the go(T) given Array<String>? next to the @Nullable T...
             // given String, listed merged, whose form a Java subclass keeps
+            // or of the same form, both taking arrays, or varargs, of other types, where they differ, like the go(T) of a Java interface
+            // given Array<out String?> next to the go(String @NotNull []) of a Java class, so that go(null) compiles,
+            // but not of the members the compiler keeps apart by the nullability told, see isKeptApartByToldNullabilityFrom,
+            // nor of the ones which differ only by an array projected `out` where the Java one takes it invariant, see isOutOf,
+            // whose (out) the projection tells already, like the Array<out String?> given by a Kotlin class for a @Nullable String[]
+            fun isTakingTypesOfSameForm(picked: InheritedCandidate, candidate: InheritedCandidate): Boolean {
+                if (picked.isKeptApartByGivenElementsFrom(candidate) || picked.isKeptApartByToldNullabilityFrom(candidate)) return false
+                val parameters = (picked.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
+                val own = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
+                if (parameters.size != own.size) return false
+                val differing = parameters.indices.filter { index ->
+                    val element = own[index].varargElementType
+                    val pickedElement = parameters[index].varargElementType
+                    !own[index].type.isOutOf(parameters[index].type) ||
+                        (element == null) != (pickedElement == null) || element != null && !element.isOutOf(pickedElement!!)
+                }
+                return differing.isNotEmpty() && differing.all { index ->
+                    (own[index].type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
+                        (parameters[index].type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME
+                }
+            }
             fun isPartingAtKotlinClass(a: InheritedCandidate, b: InheritedCandidate): Boolean {
                 val aReach = reaches(setOf(a.name)).firstOrNull() ?: return false
                 val bReach = reaches(setOf(b.name)).firstOrNull() ?: return false
@@ -6591,7 +6631,8 @@ internal class DefaultKotlinIntrospector(
                     (isJavaClassMember(candidate) ||
                         candidate.declarations is JavaClass && !picked.isKeptApartByGivenElementsFrom(candidate)) &&
                     picked.declarations is JavaClass && !isJavaClassMember(picked) &&
-                    !picked.isVarargLike(candidate) && picked.compareReturnType(candidate, supertypeNamesOf) == 0
+                    (!picked.isVarargLike(candidate) || isTakingTypesOfSameForm(picked, candidate)) &&
+                    picked.compareReturnType(candidate, supertypeNamesOf) == 0
                 ) {
                     candidate.takeTypesOf(picked)
                 }
@@ -17543,6 +17584,25 @@ private fun KmFunction.isAccessorShaped(parameterCount: Int): Boolean =
 private val KmType.isUnit: Boolean get() = (classifier as? KmClassifier.Class)?.name == UNIT_CLASS_NAME
 
 private const val UNIT_CLASS_NAME = "kotlin/Unit"
+
+/**
+ * Whether this type is the [other] one, of the same classifier, nullability and type arguments,
+ * or an array projected `out`, where the [other] one is invariant, of the same elements otherwise, like `Array<out String?>`
+ * of `Array<String?>`, see `inheritedCandidates`.
+ */
+private fun KmType.isOutOf(other: KmType): Boolean {
+    fun KmType.isSameAs(other: KmType, isProjectable: Boolean): Boolean =
+        classifier == other.classifier && isNullable == other.isNullable && arguments.size == other.arguments.size &&
+            arguments.zip(other.arguments).all { (argument, otherArgument) ->
+                val type = argument.type
+                val otherType = otherArgument.type
+                val isProjected = isProjectable && (classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
+                    argument.variance == KmVariance.OUT && otherArgument.variance == KmVariance.INVARIANT
+                (argument.variance == otherArgument.variance || isProjected) &&
+                    if (type == null || otherType == null) type == otherType else type.isSameAs(otherType, isProjectable = false)
+            }
+    return isSameAs(other, isProjectable = true)
+}
 
 /**
  * Whether this type is the [other] one, of the same classifier and type arguments, regardless of the nullability of either,
