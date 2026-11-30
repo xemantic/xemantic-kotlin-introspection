@@ -1692,6 +1692,11 @@ abstract class InheritedJavaFunctionImplementationDiamondWithNullableMember :
     com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(),
     java.util.function.Function<String, String>, NullableStringApplier
 
+// unlike the member of the Kotlin interface named again below the join of the Java class with the Function alone,
+// which kotlinc keeps apart, abstract, taking null (#397)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
+    InheritedJavaFunctionImplementationDiamond(), NullableStringApplier
+
 // which a subclass inherits as it is, the single member of its single supertype (#397)
 abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
     InheritedJavaFunctionImplementationDiamondWithNullableMember()

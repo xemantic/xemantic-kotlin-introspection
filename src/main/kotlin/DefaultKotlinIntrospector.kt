@@ -5819,15 +5819,29 @@ internal class DefaultKotlinIntrospector(
                 // also when both are direct supertypes of a class above, whose one member a class below inherits,
                 // like the join of `Join : JavaFunctionImpl<String>(), Function<String, String>, NullableStringApplier`
                 // for `X : Join()`, and when the picked one is reached through Kotlin interfaces passing it on,
-                // declaring no member of the name, like `interface StringFunction : Function<String, String>` (#397)
+                // declaring no member of the name, like `interface StringFunction : Function<String, String>` (#397),
+                // while a Kotlin member the joining class does not reach, named next to it by a class below, still competes
+                // when it takes null where the picked one does not, or the other way round, like the apply(x: String?)
+                // of `X : Join(), NullableStringApplier` for `Join : JavaFunctionImpl<String>(), Function<String, String>`,
+                // which kotlinc keeps apart from the one member of the join, which is not told
+
+                // whether the Kotlin member takes null at each position the function does, and only there
+                fun InheritedCandidate.takesNullAsIn(function: Member.Function): Boolean {
+                    val parameters = (member as Member.Function).function.valueParameters
+                    val others = function.function.valueParameters
+                    return parameters.size == others.size && parameters.indices.all { parameters[it].type.isNullable == others[it].type.isNullable }
+                }
                 // the classes along the path from the kmClass, the one reached last
                 fun classesAlong(path: List<Int>): List<String>? {
                     var name = kmClass.name
                     return path.map { index -> directSupertypes[name]?.getOrNull(index)?.also { name = it } ?: return null }
                 }
+                val parting = contributions.first().first.path.dropLast(1)
+                // the class joining the Java class and the picked one, or null of the kmClass itself
+                val joining = if (parting.isEmpty()) null else classesAlong(parting)?.last()
                 val isFirstDirectSupertype = contributions.first().let { (first, member) ->
-                    val parting = first.path.dropLast(1)
                     member === candidate && reach.path.size > parting.size && reach.path.take(parting.size) == parting &&
+                        (parting.isEmpty() || joining != null) &&
                         classesAlong(reach.path)?.drop(parting.size)?.dropLast(1)?.all { through ->
                             through !in javaClasses && walked.none { it.name == through } &&
                                 directSupertypes[through].orEmpty().count(::contributesMember) == 1
@@ -5838,6 +5852,7 @@ internal class DefaultKotlinIntrospector(
                         members.any { it.overrides(kotlin) || kotlin.overrides(it) || it.isMergedWith(kotlin) || kotlin.isMergedWith(it) }
                     } && (
                         isPlatform || !isFirstDirectSupertype ||
+                            (joining != null && kotlin.name !in contributionOrderOf(joining) && !kotlin.takesNullAsIn(reached)) ||
                             (compareSpecificity(returnType, kotlin.member.returnType, supertypeNamesOf) ?: 0) <= 0
                         )
                 }

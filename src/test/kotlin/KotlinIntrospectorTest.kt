@@ -9622,6 +9622,17 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve nullable Kotlin member named below join of Java implementation with its interface declared again`() {
+        // kotlinc keeps the apply(x: String?) of the Kotlin interface apart from the one member of the join, so that apply(null) compiles,
+        // while the Java method does not take the types of the Function, as it would next to the Kotlin interface named by the join (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplier.apply"
+        ) should {
+            have(lines().any { it.endsWith("fun apply(x: String?): String?") })
+        }
+    }
+
+    @Test
     fun `should resolve implementation of Java class as member of its interface reached through Kotlin interface next to Kotlin member of less specific return type`() {
         // like the interface declared again, rejecting apply(null) (#397)
         resolver.resolve(
