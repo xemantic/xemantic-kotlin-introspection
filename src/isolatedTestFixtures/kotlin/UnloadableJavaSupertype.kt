@@ -130,6 +130,40 @@ interface LoadableHiddenStringDefaultFace {
 
 abstract class UnloadableHiddenGenericDefaultJoin : LoadableHiddenGenericAbstractFace<String>, LoadableHiddenStringDefaultFace, AbsentGreetingMarker
 
+// overloads collapsing to one signature, h(t: T) given List<String> and the default h(t: List<String>), merged at a join
+// which cannot be loaded, so that kotlinc 2.4.21 compiles a concrete subclass
+interface LoadableHiddenCollapsedOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: List<String>): String = ""
+}
+
+abstract class LoadableHiddenCollapsedOverloadsMid : LoadableHiddenCollapsedOverloads<List<String>>
+
+interface LoadableHiddenCollapsedOverloadsSide : LoadableHiddenCollapsedOverloads<List<String>>
+
+abstract class UnloadableHiddenCollapsedOverloadsJoin :
+    LoadableHiddenCollapsedOverloadsMid(), LoadableHiddenCollapsedOverloadsSide, AbsentGreetingMarker
+
+// a body of a loadable class overriding one overload, ia(t: X) given String, not implementing the other one, ia(t: String),
+// "does not implement abstract base class member", though of the same signature once given String
+abstract class LoadableInternalOverloadedBase<T> {
+    internal open fun ia(t: T): String = ""
+    internal abstract fun ia(t: String): String
+}
+
+abstract class LoadableInternalOverloadedMid<X> : LoadableInternalOverloadedBase<X>() {
+    internal override fun ia(t: X): String = ""
+}
+
+abstract class UnloadableInternalOverloadedSub : LoadableInternalOverloadedMid<String>(), AbsentGreetingMarker
+
+// while a body of a class of no type parameters, ia(t: String), of a class which cannot be loaded, implements both
+abstract class UnloadableInternalCollapsedImplementing : LoadableInternalOverloadedBase<String>(), AbsentGreetingMarker {
+    internal override fun ia(t: String): String = ""
+}
+
 // and the other way round, a hidden default of a loadable interface declared abstract again by an interface which cannot be loaded,
 // "is not abstract and does not implement abstract member", as kotlinc 2.4.21 tells
 interface LoadableHiddenDefaultFace {

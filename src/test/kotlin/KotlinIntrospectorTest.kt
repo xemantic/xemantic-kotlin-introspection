@@ -25344,6 +25344,25 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not tell hidden overload collapsing with default of interface joined with another supertype`() {
+        // kotlinc 2.4.21 merges h(t: T) given List<String> with the default h(t: List<String>) at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsJoin [page 1/1]
+            abstract class HiddenCollapsedOverloadsJoin : HiddenCollapsedOverloadsMid, HiddenCollapsedOverloadsSide
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload collapsing with default of interface along single path`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsSub [page 1/1]
+            abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid {
+                // must implement hidden: fun h(t: List<String>): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not tell hidden and internal abstract members once implemented`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenAbstractMemberImplemented") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.HiddenAbstractMemberImplemented [page 1/1]

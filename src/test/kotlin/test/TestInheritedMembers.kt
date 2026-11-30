@@ -2736,6 +2736,25 @@ abstract class HiddenAbstractMemberImplemented : HiddenAbstractMemberBase() {
     override fun ia(): String = ""
 }
 
+// Overloads of an interface collapsing to one signature once given a type argument, h(t: T) given List<String> and h(t: List<String>),
+// of the JVM signatures `h(Object)` and `h(List)`, which kotlinc 2.4.21 merges into one member, implemented by the default,
+// only when joined with another supertype of the signature, a concrete subclass compiling then (#390)
+interface HiddenCollapsedOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: List<String>): String = ""
+}
+
+abstract class HiddenCollapsedOverloadsMid : HiddenCollapsedOverloads<List<String>>
+
+interface HiddenCollapsedOverloadsSide : HiddenCollapsedOverloads<List<String>>
+
+abstract class HiddenCollapsedOverloadsJoin : HiddenCollapsedOverloadsMid(), HiddenCollapsedOverloadsSide
+
+// but not along a single path, "does not implement abstract member: fun h(t: List<String>): String"
+abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid()
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)

@@ -344,6 +344,12 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   though the JVM method `ia$pmod()`, of the mangled name, stays abstract: a call through the base type fails with
   `AbstractMethodError: … does not define or inherit an implementation of … ia$pmod()`.
 
+- Overloads of an interface collapsing once given a type argument, like `h(t: T)` given `List<String>` next to a default `h(t: List<String>)`,
+  stay two members along a single path, a concrete subclass failing with `does not implement abstract member`,
+  but kotlinc 2.4.21 merges them, the default implementing both, at a class joining another supertype of that signature,
+  even an unrelated abstract one — and not when the overloads are of a class, see `isImplementedByMergedDefault`.
+  Probe such overloads with and without a sibling supertype.
+
 - The class-file path of `bridgeSignatures` cannot be told from its reflection fallback by a test, like one of a class file too new for ASM:
   the bridges are read only for a reflected `Method`, so the declared methods of the class reflect, telling the same bridges,
   while a Java class whose methods do not reflect, like of a parameter class missing, is not described by kotlin-reflect either,

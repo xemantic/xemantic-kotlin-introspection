@@ -3439,6 +3439,56 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should not tell hidden overload collapsing with default of interface joined by class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val join = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenCollapsedOverloadsJoin")
+
+        // then
+        // h(t: T) given List<String> merged with the default h(t: List<String>) at the join, as kotlinc 2.4.21 tells (#390)
+        join sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenCollapsedOverloadsJoin [page 1/1]
+            abstract class UnloadableHiddenCollapsedOverloadsJoin : LoadableHiddenCollapsedOverloadsMid, LoadableHiddenCollapsedOverloadsSide, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell internal overload not implemented by body of other overload in class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableInternalOverloadedSub")
+
+        // then
+        // the ia(t: X) given String overrides ia(t: T), `ia(Object)`, not ia(t: String), `ia(String)` (#390)
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableInternalOverloadedSub [page 1/1]
+            abstract class UnloadableInternalOverloadedSub : LoadableInternalOverloadedMid<String>, AbsentGreetingMarker {
+                // must implement internal: fun ia(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell internal overloads implemented by one body of class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val implementing = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableInternalCollapsedImplementing")
+
+        // then
+        // ia(t: String) of a class of no type parameters overrides both ia(t: T) given String and ia(t: String) (#390)
+        implementing sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableInternalCollapsedImplementing [page 1/1]
+            abstract class UnloadableInternalCollapsedImplementing : LoadableInternalOverloadedBase<String>, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
     fun `should tell hidden default of interface declared abstract again by interface which cannot be loaded`() {
         // given
         val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
