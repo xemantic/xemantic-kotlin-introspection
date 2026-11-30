@@ -10223,7 +10223,7 @@ internal class DefaultKotlinIntrospector(
      * unless it is a subtype of all of them, nor a class extending it, like of a sealed class, or interface,
      * as kotlinc rejects extending one from another module, but through its sealed subclasses,
      * nor of a final class, an enum class, an object, nor of a class whose constructors are all private, see #386,
-     * unless a nested class which is not private, nor inner, extends it, and can be extended in turn, see #411,
+     * unless a nested class which is not private, also an inner one, extends it, and can be extended in turn, see #411,
      * also of a Java class, see [isOnlyDeclaredOtherThanAsJava], while one whose constructors are internal is not told,
      * as a public open subclass its module declares, which no index tells, makes it extendable, like `abstract class Sub : Base()`,
      * as far as the classes can be loaded, while a final class of the [names] which is no subtype of the others is told
@@ -10253,12 +10253,12 @@ internal class DefaultKotlinIntrospector(
             declared.kind == ClassKind.INTERFACE || declared.kind == ClassKind.ANNOTATION_CLASS -> false
             declared.kind != ClassKind.CLASS || declared.modality == Modality.FINAL -> true
             // of private constructors only, extended only within the class, like by its nested classes, see #411,
-            // so only through a nested subclass which is not private, nor inner, and which a type of it can extend in turn
+            // so only through a nested subclass which is not private, and which a type of it can extend in turn,
+            // also an inner one, which a public subclass of its module, given an outer instance, might extend, see #411
             else -> declared.constructors.isNotEmpty() && declared.constructors.all { it.visibility in PRIVATE_VISIBILITIES } &&
                 depth < MAX_SEALED_DEPTH && visibleNestedClasses(metadataName, declared, nestingDepth = 0).all { nested ->
                     val nestedClass = findClassByMetadataName(nested)?.let { it.kmClass ?: it.javaClassHeader }
-                    nestedClass != null && (!isSubclass(nested, metadataName) || nestedClass.isInner ||
-                        isOnlyDeclaredOtherThan(nested, names, depth + 1))
+                    nestedClass != null && (!isSubclass(nested, metadataName) || isOnlyDeclaredOtherThan(nested, names, depth + 1))
                 }
         }
     }
@@ -10266,7 +10266,7 @@ internal class DefaultKotlinIntrospector(
     /**
      * Whether no type which can be declared, also in its package, is a subtype of the Java class [found] by the given [metadataName],
      * and of all the classes of the [names], see [isOnlyDeclaredOtherThan]: a final class, or an enum one,
-     * or one of private constructors only, but through a nested subclass which is neither private, nor inner, see #411,
+     * or one of private constructors only, but through a nested subclass which is not private, also an inner one, see #411,
      * as far as they can be reflected.
      */
     private fun ClassSupertypes.isOnlyDeclaredOtherThanAsJava(found: FoundClass, metadataName: String, names: Set<String>, depth: Int): Boolean {
@@ -10278,8 +10278,7 @@ internal class DefaultKotlinIntrospector(
                 // but the synthetic one javac for Java 8 adds for the nested classes to call a private one, see #411
                 else -> clazz.declaredConstructors.filterNot { it.isSynthetic }.all { Modifier.isPrivate(it.modifiers) } && depth < MAX_SEALED_DEPTH &&
                     javaNestedClassesOf(clazz, nestingDepth = 0).all { nested ->
-                        !clazz.isAssignableFrom(nested) || (!Modifier.isStatic(nested.modifiers) && !nested.isInterface) ||
-                            isOnlyDeclaredOtherThan(kotlinClassName(nested), names, depth + 1)
+                        !clazz.isAssignableFrom(nested) || isOnlyDeclaredOtherThan(kotlinClassName(nested), names, depth + 1)
                     }
             }
         }

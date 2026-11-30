@@ -283,3 +283,14 @@ interface WitnessStringValueDeeplyBoundedPairMap<
     V,
     W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
 > : Map<V, String>
+
+// also through an inner nested subclass, which a public subclass of its module, given an outer instance, might extend,
+// like the public Java JavaInnerNestedSubclass, see #411, also of a Java class
+
+abstract class WitnessPrivatelyConstructedWithInnerSubclass private constructor() {
+    abstract inner class Inner : WitnessPrivatelyConstructedWithInnerSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithInnerSubclassKeyMap<V : WitnessPrivatelyConstructedWithInnerSubclass> : Map<V, V>
+
+interface WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap<V : JavaPrivatelyConstructedWithInnerSubclass> : Map<V, V>
