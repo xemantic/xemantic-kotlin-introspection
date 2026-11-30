@@ -12708,6 +12708,7 @@ class KotlinIntrospectorTest {
     fun `should hint synthetic property as var on generic subclass of class declaring internal setter`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalSetterMid.p") should {
             have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
         }
     }
 
@@ -12738,9 +12739,45 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint synthetic property as val when internal setter of generic class is given its type argument below generic getter class`() {
+        // kotlinc rejects x.p = 1 in another module: cannot access, it is internal, by the setP(p: Int?) of the class
+        // passing its type parameter to the class of the getter, whatever the type the setter takes
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterDirect.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of generic class below generic getter class is reached through non-generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterThroughMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class below generic getter class is reached through generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterThroughGenericMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class taking its type parameter is below non-generic getter class`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T) given Int
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyIntegerGetterInternalSetterDirect.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
     fun `should hint synthetic property as var when only internal setter is reached through generic subclass`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughKotlin.p") should {
             have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
         }
     }
 
@@ -12749,6 +12786,7 @@ class KotlinIntrospectorTest {
         // kotlinc compiles x.p = 1 in another module, though the Java class of the getter below it is not generic
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterAboveGetter.p") should {
             have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
         }
     }
 

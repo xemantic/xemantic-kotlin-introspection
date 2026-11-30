@@ -2014,6 +2014,31 @@ open class KotlinSyntheticPropertyGenericInternalIntSetter<T> : com.xemantic.kot
 
 class SyntheticPropertyGenericInternalIntSetter : KotlinSyntheticPropertyGenericInternalIntSetter<String>()
 
+// The internal setP(p: Int?) of a generic Kotlin class passing its type parameter to the generic Java class of the getter,
+// which kotlinc takes, and cannot call, from another module, unless through a generic subclass (#405)
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyGenericGetterInternalIntSetterDirect : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetterMid : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+class SyntheticPropertyGenericGetterInternalIntSetterThroughMid : KotlinSyntheticPropertyGenericGetterInternalIntSetterMid()
+
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<W> : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+class SyntheticPropertyGenericGetterInternalIntSetterThroughGenericMid : KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class below the Java class of a getter of Integer, which is not generic,
+// which kotlinc calls from another module, also given its type argument directly (#405)
+open class KotlinSyntheticPropertyIntegerGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyIntegerGetterInternalSetterDirect : KotlinSyntheticPropertyIntegerGetterInternalSetter<Int>()
+
 // The internal setP(p: T) of a generic Kotlin class, the only setter, which kotlinc calls from another module
 // through a generic subclass, also on the subclass itself (#405)
 open class KotlinSyntheticPropertyInternalOnlySetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {

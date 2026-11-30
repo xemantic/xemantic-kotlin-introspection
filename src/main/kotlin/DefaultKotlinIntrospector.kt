@@ -2289,7 +2289,8 @@ internal class DefaultKotlinIntrospector(
     /**
      * The synthetic property named [name] which Kotlin also reads a getter as, see [syntheticProperty],
      * a `var` when the class has a [setter] of it, which only its subclasses can call when the [setter] is protected,
-     * unlike the getter, of the [getterVisibility].
+     * unlike the getter, of the [getterVisibility], or which is no part of the API, though kotlinc calls it anyway,
+     * see [SyntheticSetter.isCalledAnyway], not listed then.
      */
     private class SyntheticProperty(val name: String, private val getterVisibility: Visibility, val setter: SyntheticSetter?) {
 
@@ -2939,6 +2940,8 @@ internal class DefaultKotlinIntrospector(
      * A private function of a generic supertype, which kotlinc does not substitute, see `FirClassSubstitutionScope`,
      * takes no type of a type parameter of the class then, so that the private `setValue(T)` of a `Box<T>` is no setter
      * of the `getValue()` its subclass inherits, unlike a private `setCount(Integer)`.
+     * An internal function of a generic Kotlin class is taken too, but kotlinc 2.4.21 calls it from another module
+     * in some shapes, see `isCalledAnyway`, which makes the property a `var`.
      */
     private fun settersInDeclarationOrder(
         setters: List<SyntheticSetter>,
@@ -2971,20 +2974,52 @@ internal class DefaultKotlinIntrospector(
                 }
             }
         }
+        // whether the class of the getter is a superclass of the class, given one of its type parameters on the way,
+        // like the G<T> of D<T> : G<T>, unlike of D<T> : G<Int>, or a getter class which is not generic
+        fun isGetterClassGivenTypeParameterOf(clazz: Class<*>): Boolean {
+            val getterClass = getterDeclarations.clazz ?: return false
+            if (getterClass == clazz || !getterClass.isAssignableFrom(clazz)) return false
+            return reflectedValue(default = false) {
+                fun JavaType.mentions(variables: Set<TypeVariable<*>>): Boolean = when (this) {
+                    is TypeVariable<*> -> this in variables
+                    is ParameterizedType -> actualTypeArguments.any { it.mentions(variables) }
+                    is WildcardType -> (upperBounds + lowerBounds).any { it.mentions(variables) }
+                    is GenericArrayType -> genericComponentType.mentions(variables)
+                    else -> false
+                }
+                // each class on the way, with its type variables standing for type parameters of the class
+                val pending = ArrayDeque(listOf(clazz to clazz.typeParameters.toSet<TypeVariable<*>>()))
+                while (pending.isNotEmpty()) {
+                    val (type, given) = pending.removeFirst()
+                    for (supertype in listOfNotNull(type.genericSuperclass) + type.genericInterfaces) {
+                        val raw = (if (supertype is ParameterizedType) supertype.rawType else supertype) as? Class<*> ?: continue
+                        if (!getterClass.isAssignableFrom(raw)) continue
+                        val arguments = (supertype as? ParameterizedType)?.actualTypeArguments.orEmpty()
+                        val superGiven = raw.typeParameters.filterIndexed { index, _ ->
+                            arguments.getOrNull(index)?.mentions(given) == true
+                        }.toSet<TypeVariable<*>>()
+                        if (raw == getterClass) {
+                            if (superGiven.isNotEmpty()) return@reflectedValue true
+                        } else if (superGiven.isNotEmpty()) {
+                            pending += raw to superGiven
+                        }
+                    }
+                }
+                false
+            }
+        }
         // whether kotlinc 2.4.21 calls an internal function of a generic Kotlin class from another module anyway,
-        // assigning the synthetic property, as probed (#405): one taking no type of its type parameters, like setP(p: Int?)
-        // of KG<T>, on any class, also KG<Int> itself, and one taking such a type, like setP(p: T), on a class reaching KG
-        // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, or when KG is a superclass
-        // of the class of the getter, unlike X : KG<Int>, or KG<Int>, below the class of the getter, which kotlinc rejects
-        // (cannot access), as it does for an internal function of a class which is not generic
+        // assigning the synthetic property, as probed (#405), whatever type it takes, like setP(p: Int?), or setP(p: T), of D<T>:
+        // when the class of the getter is not given a type parameter of D, see isGetterClassGivenTypeParameterOf,
+        // like a G of Integer getP(), or a Java class below D, on any class, also D<Int> itself,
+        // and else, like D<T> : G<T> of T getP(), only on a class reaching D through a generic subclass of it, Kotlin or Java,
+        // see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>, which kotlinc rejects (cannot access),
+        // as it does for an internal function of a class which is not generic
         fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
             if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
             if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
-            if (function.valueParameters.none { it.type.refersToTypeParameter() }) return true
-            val clazz = classDeclarations.clazz
-            val getterClass = getterDeclarations.clazz
-            return isReachedThroughGenericSubclass(clazz) ||
-                (clazz != null && getterClass != null && clazz != getterClass && clazz.isAssignableFrom(getterClass))
+            val clazz = classDeclarations.clazz ?: return false
+            return !isGetterClassGivenTypeParameterOf(clazz) || isReachedThroughGenericSubclass(clazz)
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,
         // all of them in the order of their declarations, if told

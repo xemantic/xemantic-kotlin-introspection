@@ -277,9 +277,6 @@ com.example.AnnotationTestClass
   like the public `setX(Integer)` of an interface before the protected `setX(int)` of the superclass,
   also a private one, which cannot be called, and leaves the property a `val`,
   like a `private void setHidden(Integer)` next to `Integer getHidden()`, before the `setHidden(int)` of its superclass, also a Kotlin one,
-  but for an internal function of a generic Kotlin class, which kotlinc 2.4.21 calls from another module anyway, leaving the property a `var` with no setter listed:
-  one taking no type of the type parameters of its class, like `internal fun setP(p: Int?)` of `KG<T>`,
-  and one taking such a type, like `setP(p: T)`, reached through a generic subclass, like `KM<W> : KG<W>`, or above the class of the getter,
   a platform type being the type of either nullability, like the `String!` of `setName(String)` for a `@NonNull String getName()`,
   and a `? extends Object` of a class marked by `@NullMarked` the `out Any` it stands for, unlike the `out Any?` of a `?`,
   like the `List<? extends Object>` of a getter set by `setF(List<Object>)`,
@@ -287,6 +284,10 @@ com.example.AnnotationTestClass
   like `setNick(@NonNull String)` of a `@Nullable String getNick()`, for which kotlinc reports `'val' cannot be reassigned`,
   unless the getter overrides one returning a supertype, which the setter sets,
   like `setWide(Object)` of a `String getWide()` overriding `Object getWide()`.
+  An internal setter of a generic Kotlin class `D<T>` is an exception, as kotlinc 2.4.21 calls it from another module anyway in some shapes,
+  whatever type it takes, which leaves the property a `var` with no setter listed:
+  on any class when the class of the getter is not given a type parameter of `D`, like a Java `Integer getP()` above `D`, or a Java class below `D`,
+  and, for a `T getP()` of a `G<T>` above `D<T> : G<T>`, only through a generic subclass of `D`, like `L<W> : D<Int>`, unlike `X : D<Int>` or `D<Int>` itself.
   A generic class is listed for its own type parameters, so a setter of the type a type argument gives,
   like a `setValue(String)` next to the `T getValue()` of a `Box<T>`, leaves the hint of `Box<T>` a `val`,
   while kotlinc assigns the property of a `Box<String>` by it.

@@ -284,6 +284,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - A synthetic property assignment compiling from another module does not tell which setter it calls:
   kotlinc 2.4.21 calls an internal setter of a generic Kotlin class there in some shapes, like `X.setP$module` for `x.p = 1`, see `isCalledAnyway` —
   #372 took it for the public setter of a Java superclass, so read the bytecode (`javap -c`) of a probe telling a setter.
+  Whether it does depends on the class of the getter, not on the type the setter takes.
+
+- An assignment from a subclass in another module, like `class S : L0<Int>() { fun f() { p = 1 } }`, of a property kotlinc sets by the internal `setP` of a generic class,
+  passes the frontend and crashes the JVM backend (`No override for FUN IR_EXTERNAL_DECLARATION_STUB name:setP visibility:internal`) with no `error:` line —
+  a batch of such probes dies whole, so judge by the assignment from outside, and keep subclass probes in batches of their own.
 
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
   is an artifact of the receiver: the hint of the class listing stays `val` for the type parameter (#372), see `settersInDeclarationOrder` —
