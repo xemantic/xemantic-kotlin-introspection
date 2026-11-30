@@ -25,6 +25,7 @@ import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullFirstPair
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullSecondConsumer
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullStringPair
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNullableFirstPair
+import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNullableListWrap
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedThroughNullableNotNullPair
 
 // A type parameter of a class matched against the types of an extension referring to its type parameters,
@@ -222,3 +223,38 @@ interface UnifiedNothingWrap : UnifiedWrap<MutableList<Nothing>>
 interface UnifiedInAnyWrap : UnifiedWrap<MutableList<in Any?>>
 
 interface UnifiedInNothingWrap : UnifiedWrap<MutableList<in Nothing>>
+
+// but not where the type parameter pinned to Nothing in an invariant position is a supertype of a type parameter of the class,
+// like V of UnifiedPinningPair<MutableList<Nothing>, V> for UnifiedPinningPair<MutableList<out T>, T>, then only Nothing, see #403
+
+interface UnifiedPinningPair<A, out B>
+
+interface UnifiedNothingPinningPair<V> : UnifiedPinningPair<MutableList<Nothing>, V>
+
+interface UnifiedOutNothingPinningPair<V> : UnifiedPinningPair<MutableList<out Nothing>, V>
+
+fun <T> UnifiedPinningPair<MutableList<out T>, T>.unifiedPinnedOut() {}
+
+fun <T> UnifiedPinningPair<MutableList<T & Any>, T>.unifiedPinnedNotNull() {}
+
+// the @Nullable T of Java given a Java collection, like (Mutable)List<String!>? of java.util.List<String>, stays either of them, see #403
+
+interface UnifiedJavaNullableListWrap : JavaUnifiedNullableListWrap
+
+fun <T : MutableList<String>> UnifiedWrap<T?>.unifiedWrappedNullableMutableStrings() {}
+
+fun <T : MutableList<String>?> UnifiedWrap<T>.unifiedWrappedMutableStringsOrNull() {}
+
+// the other ones of the nullable types of a contravariant position against V & Any, see #403
+
+fun <T> UnifiedConsumerPair<T, T?>.unifiedNullableSecondOfAnyConsumed() {}
+
+fun <T : Any> UnifiedConsumerPair<T?, T?>.unifiedNullablesConsumed() {}
+
+// a JDK class named in Kotlin tells its class, like java.util.AbstractList, which no V : Number is, see #403
+
+interface UnifiedNumberPair<V : Number> : UnifiedPair<V, V>
+
+fun <T, U> UnifiedPair<T, U>.unifiedSerializableLists() where T : java.io.Serializable, T : java.util.AbstractList<String> {}
+
+fun <T, U> UnifiedPair<T, U>.unifiedSerializableNumbers() where T : java.io.Serializable, T : Number {}

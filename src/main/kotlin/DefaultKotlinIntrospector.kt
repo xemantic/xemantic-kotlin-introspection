@@ -8471,7 +8471,8 @@ internal class DefaultKotlinIntrospector(
      * Not the ones of the `kotlin.*` and `java.*` packages, as the standard library lowers the priority of some of its extensions,
      * with an internal annotation, like `@LowPriorityInOverloadResolution`.
      * Not told is a call giving explicitly the type argument of the shadowed one, which reaches it,
-     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`.
+     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`,
+     * nor two generic ones of which neither is more specific, ambiguous for kotlinc, so that a call of them does not compile.
      */
     @OptIn(ExperimentalContextParameters::class)
     private fun ListedExtensions.withoutLessSpecific(supertypes: ClassSupertypes, isOnlyCalledOnName: Boolean): ListedExtensions {
@@ -10987,8 +10988,8 @@ internal class DefaultKotlinIntrospector(
              * also through the type parameters bounding them, like `T` of `U : T`, but for `Nothing`, a subtype of any type,
              * and the nullable types the nullable subtypes of a type parameter, like `String?` of `T` in a covariant position,
              * also of the type parameters bounding it, and not nullable the subtypes of a not nullable one, like of `T : Any`.
-             * The classes of platform types, which may be the mutable collections, and of Java, which may be built-in types,
-             * tell nothing.
+             * The classes of platform types, which may be the mutable collections, tell nothing,
+             * while a JDK class named in Kotlin, like `java.util.AbstractList`, tells its class, as for the unifier, see #403.
              * The type parameters of the class take the types of the positions telling them, see [isClassTypeParameterTyped],
              * and a type other than `Nothing`, or `Nothing?`, which does not count as a type argument making an extension callable,
              * see #366: a subtype other than `Nothing`, or else a type of a class which is a subtype of all the classes of its supertypes,
@@ -11770,11 +11771,17 @@ internal class DefaultKotlinIntrospector(
             }
             // of an invariant type parameter, kotlinc takes Nothing of the class as the same type argument as out Nothing,
             // like MutableList<Nothing> as MutableList<out T> of T of Nothing, Any? as in Any?, and in Nothing as out Any?,
-            // as it captures them, see alternativeProjectionOf, #403
+            // as it captures them, see alternativeProjectionOf, #403,
+            // but for a type parameter of the extension it pins to Nothing, which occurs elsewhere too, like T of
+            // W2p<MutableList<out T>, T> for W2p<MutableList<Nothing>, V>, where V, a subtype of T, can only be Nothing then
             if (declaredVariance == KmVariance.INVARIANT && actual.type != null) {
                 alternativeProjectionOf(actualVariance, actualType)?.let { (alternativeVariance, alternativeType) ->
-                    if (alternativeVariance == expectedVariance && (!alternativeType.isNothing || !expectedType.isNullable)) {
-                        return matches(expectedType, alternativeType, variance.compose(expectedVariance), isStrict)
+                    val composed = variance.compose(expectedVariance)
+                    if (alternativeVariance == expectedVariance && (!alternativeType.isNothing || !expectedType.isNullable) &&
+                        (!alternativeType.isNothing || composed == KmVariance.OUT ||
+                            typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList()).all { it !in typeParameters || occursOnce(it) })
+                    ) {
+                        return matches(expectedType, alternativeType, composed, isStrict)
                     }
                 }
             }
@@ -16963,7 +16970,6 @@ private fun KmType.javaSignatureType(substitution: Map<Int, KmType>): KmType = c
                 if (type.isNullable) {
                     substituted.isNullable = true
                     substituted.isDefinitelyNonNull = false
-                    substituted.flexibleTypeUpperBound = null
                 } else if (type.isDefinitelyNonNull) {
                     substituted.isNullable = false
                     substituted.flexibleTypeUpperBound = null
