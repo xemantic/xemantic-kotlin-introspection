@@ -65,3 +65,40 @@ interface DeepMap<V : Comparable<V>> : Map<V, V>
 fun <T : Comparable<T>> Map<T, DeepComparable>.deepValues() {}
 
 fun <T : Comparable<T>> Map<T, T>.deepSame() {}
+
+// a type parameter of the class matched in an invariant position against a type of the receiver, see #399,
+// like V of DeepSamePair<V> against the DeepComparable of DeepPair<T, DeepComparable>, can be only that type,
+// so that the extension is callable only when it is on that witness: x.deepSecond() fails on a DeepSamePair<DeepComparable>
+// with "Arguments depth is too high", and on a DeepSamePair of any other type with a receiver type mismatch,
+// also through a MutableList<V>, while x.stringSecond() compiles on a DeepSamePair<String>
+interface DeepPair<A, B>
+
+interface DeepSamePair<V> : DeepPair<V, V>
+
+interface DeepListPair<V> : DeepPair<MutableList<V>, V>
+
+fun <T : Comparable<T>> DeepPair<T, DeepComparable>.deepSecond() {}
+
+fun <T : Comparable<T>> DeepPair<T, String>.stringSecond() {}
+
+fun <T : Comparable<T>> DeepPair<MutableList<DeepComparable>, T>.deepListFirst() {}
+
+// but not of a type parameter of the class matched against a type parameter of the extension, see #399:
+// x.deepMiddle() compiles on a DeepMiddleTriple<String, DeepComparable, Int>, its Y the only one taken as DeepComparable
+interface DeepTriple<A, B, C>
+
+interface DeepMiddleTriple<X, Y, Z> : DeepTriple<X, Y, Z>
+
+fun <T : Comparable<T>, U : Comparable<U>> DeepTriple<T, DeepComparable, U>.deepMiddle() {}
+
+// a witness kotlinc fails on tells nothing of the other ones, see #399: x.markedFirst() fails on
+// a DeepMarkedTriple<MarkedDeepComparable>, but compiles on a DeepMarkedTriple<MarkedComparable>, a witness given after it
+interface DeepMarker
+
+interface MarkedDeepComparable : DeepMarker, Comparable<Comparable<MarkedDeepComparable>>
+
+interface MarkedComparable : DeepMarker, Comparable<MarkedComparable>
+
+interface DeepMarkedTriple<V> : DeepTriple<V, MarkedDeepComparable, MarkedComparable>
+
+fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U> {}
