@@ -1827,6 +1827,83 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should find supertype which class file of owner names by its metadata name next to Java supertype naming another copy of it`() {
+        // given
+        // like an app not relocated, its Java interface, a supertype before lib/sub/Listener, implementing another class
+        // of the metadata name lib/sub/Listener, by its JVM name: a copy relocated to s3/ or s2/, while the class file of the owner
+        // names lib/sub/Listener itself, and lib/Base either so too, or relocated to s1/
+        val owner = kmClass("app/Owner", supertype = "app/JMid").apply {
+            supertypes += type("lib/Base")
+            supertypes += type("lib/sub/Listener")
+        }
+        val classes = mapOf(
+            "lib/Base" to kmClass("lib/Base", null, "base"),
+            "s1/Base" to kmClass("lib/Base", null, "base"),
+            "lib/sub/Listener" to kmClass("lib/sub/Listener", null, "original"),
+            "s2/Listener" to kmClass("lib/sub/Listener", null, "relocated"),
+            "s3/Listener" to kmClass("lib/sub/Listener", null, "third")
+        )
+
+        // when
+        val overrides = listOf("lib/Base", "s1/Base").flatMap { baseName ->
+            val ownerClassFile = classFile("app/Owner", "app/JMid", baseName, "lib/sub/Listener")
+            listOf("s3/Listener", "s2/Listener", "lib/sub/Listener").flatMap { implemented ->
+                listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                    val resolver = overrideResolver(
+                        classes = classes,
+                        classFiles = mapOf("app/Owner" to classFile),
+                        unloadableClassFiles = mapOf(
+                            "app/JMid" to classFile("app/JMid", listOf(), interfaces = listOf(implemented), isInterface = true)
+                        )
+                    )
+                    listOf("base", "original", "relocated", "third").map {
+                        resolver.isOverride(OverrideResolver.Owner(owner), function(it))
+                    }
+                }
+            }
+        }
+
+        // then
+        // the class file of the owner, telling no relocation, names the original lib/sub/Listener, which is then the owner's own
+        assert(overrides == List(12) { listOf(true, true, false, false) })
+    }
+
+    @Test
+    fun `should not translate back name of Java supertype by which a class of that very metadata name is found`() {
+        // given
+        // like a library whose lib/sub/ is relocated to lib/, onto the name of lib/, itself relocated to lib/old/,
+        // next to the original lib/X, found by its own name, which a Java interface of the app, a supertype before it, implements,
+        // and which the relocation would translate back to lib/sub/X, the name of a class relocated to lib/X, found there
+        val owner = kmClass("app/Owner", supertype = "app/JMid").apply {
+            supertypes += type("lib/X")
+            supertypes += type("lib/sub/Y")
+        }
+        val classes = mapOf(
+            "lib/X" to kmClass("lib/X", null, "original"),
+            "lib/old/X" to kmClass("lib/X", null, "relocated"),
+            "lib/Y" to kmClass("lib/sub/Y", null, "y")
+        )
+
+        // when
+        val overrides = listOf("app/Owner", "shaded/app/Owner").flatMap { ownerName ->
+            listOf(listOf("lib/X"), listOf("lib/X", "lib/Y")).map { implemented ->
+                val resolver = overrideResolver(
+                    classes = classes,
+                    classFiles = mapOf(ownerName to classFile(ownerName, "app/JMid", "lib/old/X", "lib/Y")),
+                    unloadableClassFiles = mapOf(
+                        "app/JMid" to classFile("app/JMid", listOf(), interfaces = implemented, isInterface = true)
+                    )
+                )
+                listOf("original", "relocated", "y").map { resolver.isOverride(OverrideResolver.Owner(owner, ownerName), function(it)) }
+            }
+        }
+
+        // then
+        // the class file of the owner names lib/X relocated to lib/old/X, the owner's own, which the original copy is not taken for
+        assert(overrides == List(4) { listOf(false, true, true) })
+    }
+
+    @Test
     fun `should take nested class inherited through Java supertype of prefix relocated owner by the name the Java class refers to it by`() {
         // given
         // like an app relocated by the prefix shaded/, with lib/sub/ relocated alike, and lib/ to s1/, the class file complete,
@@ -2309,6 +2386,40 @@ class OverrideResolverTest {
         // then
         // the class file names shaded/lib/sub/Listener, which the prefix of the owner tells, rather than s1/sub/Listener
         assert(overrides == List(4) { listOf(true, true, false) })
+    }
+
+    @Test
+    fun `should find supertype relocated with prefix of relocated owner next to another supertype of its package relocated elsewhere`() {
+        // given
+        // like an app relocated by the prefix shaded/, with lib/ relocated alike, to shaded/lib/, but for lib/Base, relocated to s1/,
+        // which tells lib/ relocated to s1/, next to no class, a Kotlin class of the metadata name lib/Listener, or a Java class,
+        // in s1/Listener, where the relocation of lib/ to s1/ alone would look lib/Listener up
+        val owner = kmClass("app/Owner", supertype = "lib/Base").apply { supertypes += type("lib/Listener") }
+        val ownerClassFile = classFile("shaded/app/Owner", "s1/Base", "shaded/lib/Listener")
+        val decoys = listOf(
+            emptyMap<String, KmClass>() to emptyMap(),
+            mapOf("s1/Listener" to kmClass("lib/Listener", null, "decoy")) to emptyMap(),
+            emptyMap<String, KmClass>() to mapOf("s1/Listener" to classFile("s1/Listener", listOf("decoy()V"), isInterface = true))
+        )
+
+        // when
+        val overrides = decoys.flatMap { (kotlinDecoy, javaDecoy) ->
+            listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                val resolver = overrideResolver(
+                    classes = mapOf(
+                        "s1/Base" to kmClass("lib/Base", null, "base"),
+                        "shaded/lib/Listener" to kmClass("lib/Listener", null, "listen")
+                    ) + kotlinDecoy,
+                    classFiles = mapOf("shaded/app/Owner" to classFile),
+                    unloadableClassFiles = javaDecoy
+                )
+                listOf("base", "listen", "decoy").map { resolver.isOverride(OverrideResolver.Owner(owner, "shaded/app/Owner"), function(it)) }
+            }
+        }
+
+        // then
+        // the class file names shaded/lib/Listener, which the prefix of the owner tells, rather than s1/Listener
+        assert(overrides == List(6) { listOf(true, true, false) })
     }
 
     @Test
