@@ -286,8 +286,9 @@ com.example.AnnotationTestClass
   like `setWide(Object)` of a `String getWide()` overriding `Object getWide()`.
   An internal setter of a generic Kotlin class `D<T>` is an exception, as kotlinc 2.4.21 calls it from another module anyway in some shapes,
   whatever type it takes, which leaves the property a `var` with no setter listed:
-  on any class when the class of the getter is not given a type parameter of `D`, like a Java `Integer getP()` above `D`, or a Java class below `D`,
-  and, for a `T getP()` of a `G<T>` above `D<T> : G<T>`, only through a generic subclass of `D`, like `L<W> : D<Int>`, unlike `X : D<Int>` or `D<Int>` itself.
+  on any class when the class of the getter is not a generic class above `D`, like a Java `Integer getP()` above `D`, or a Java class below `D`,
+  and, below a generic class of the getter, like the `T getP()` of a `G<T>` above `D<T> : G<T>`, whatever `G` is given,
+  only through a generic subclass of `D`, like `L<W> : D<Int>`, unlike `X : D<Int>` or `D<Int>` itself.
   A generic class is listed for its own type parameters, so a setter of the type a type argument gives,
   like a `setValue(String)` next to the `T getValue()` of a `Box<T>`, leaves the hint of `Box<T>` a `val`,
   while kotlinc assigns the property of a `Box<String>` by it.

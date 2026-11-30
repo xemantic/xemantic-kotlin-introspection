@@ -2909,6 +2909,16 @@ internal class DefaultKotlinIntrospector(
                 // one which is not part of the API, of a supertype, as kotlinc substitutes it, like the protected setP(T)
                 // of a Mid<T> given Int, but a private one, kept unsubstituted, passed over already, see settersInDeclarationOrder
                 val type = if (isUncallable && setterDeclarations !== declarations) {
+                    // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
+                    // like the setP(p: T) of a DN<T> : G<T?> for the T getP() of G<T> given T?, whatever T is given then,
+                    // unless a generic Java class below DN passes its type variable on, read as a platform type then (#405)
+                    if (setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
+                        declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable &&
+                        !declaredType.isDefinitelyNonNull && getterType.type.isNullable &&
+                        !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)
+                    ) {
+                        return false
+                    }
                     inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
                 } else {
                     declaredType.asInherited(isDeclared = setterDeclarations === declarations)
@@ -2922,6 +2932,36 @@ internal class DefaultKotlinIntrospector(
             val setter = settersInDeclarationOrder(setters, setterName, declarations, getterDeclarations, members.scope)
                 .firstOrNull { it.sets() }
             SyntheticProperty(name, function.visibility, setter?.takeUnless { it.isUncallable && !it.isCalledAnyway })
+        }
+    }
+
+    /**
+     * Whether a generic Java class passes a type variable of its own on to the [superclass], on the way from the [inheriting] class,
+     * the classes between passing their type variables too, like `JP<W> extends DN<W>`, unlike `JN extends L0<Integer>`
+     * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
+     * or whether the [superclass] is not one of the superclasses.
+     */
+    private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
+        if (inheriting == null || superclass == null) return false
+        return reflectedValue(default = true) {
+            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
+            if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
+            // from the class right below the superclass down, while each passes a type variable of its own on
+            for (type in chain.asReversed()) {
+                val passes = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty().any { argument ->
+                    fun JavaType.mentionsTypeVariable(): Boolean = when (this) {
+                        is TypeVariable<*> -> true
+                        is ParameterizedType -> actualTypeArguments.any { it.mentionsTypeVariable() }
+                        is WildcardType -> (upperBounds + lowerBounds).any { it.mentionsTypeVariable() }
+                        is GenericArrayType -> genericComponentType.mentionsTypeVariable()
+                        else -> false
+                    }
+                    argument.mentionsTypeVariable()
+                }
+                if (!passes) return@reflectedValue false
+                if (!type.isAnnotationPresent(Metadata::class.java)) return@reflectedValue true
+            }
+            false
         }
     }
 
@@ -2974,52 +3014,21 @@ internal class DefaultKotlinIntrospector(
                 }
             }
         }
-        // whether the class of the getter is a superclass of the class, given one of its type parameters on the way,
-        // like the G<T> of D<T> : G<T>, unlike of D<T> : G<Int>, or a getter class which is not generic
-        fun isGetterClassGivenTypeParameterOf(clazz: Class<*>): Boolean {
-            val getterClass = getterDeclarations.clazz ?: return false
-            if (getterClass == clazz || !getterClass.isAssignableFrom(clazz)) return false
-            return reflectedValue(default = false) {
-                fun JavaType.mentions(variables: Set<TypeVariable<*>>): Boolean = when (this) {
-                    is TypeVariable<*> -> this in variables
-                    is ParameterizedType -> actualTypeArguments.any { it.mentions(variables) }
-                    is WildcardType -> (upperBounds + lowerBounds).any { it.mentions(variables) }
-                    is GenericArrayType -> genericComponentType.mentions(variables)
-                    else -> false
-                }
-                // each class on the way, with its type variables standing for type parameters of the class
-                val pending = ArrayDeque(listOf(clazz to clazz.typeParameters.toSet<TypeVariable<*>>()))
-                while (pending.isNotEmpty()) {
-                    val (type, given) = pending.removeFirst()
-                    for (supertype in listOfNotNull(type.genericSuperclass) + type.genericInterfaces) {
-                        val raw = (if (supertype is ParameterizedType) supertype.rawType else supertype) as? Class<*> ?: continue
-                        if (!getterClass.isAssignableFrom(raw)) continue
-                        val arguments = (supertype as? ParameterizedType)?.actualTypeArguments.orEmpty()
-                        val superGiven = raw.typeParameters.filterIndexed { index, _ ->
-                            arguments.getOrNull(index)?.mentions(given) == true
-                        }.toSet<TypeVariable<*>>()
-                        if (raw == getterClass) {
-                            if (superGiven.isNotEmpty()) return@reflectedValue true
-                        } else if (superGiven.isNotEmpty()) {
-                            pending += raw to superGiven
-                        }
-                    }
-                }
-                false
-            }
-        }
         // whether kotlinc 2.4.21 calls an internal function of a generic Kotlin class from another module anyway,
         // assigning the synthetic property, as probed (#405), whatever type it takes, like setP(p: Int?), or setP(p: T), of D<T>:
-        // when the class of the getter is not given a type parameter of D, see isGetterClassGivenTypeParameterOf,
-        // like a G of Integer getP(), or a Java class below D, on any class, also D<Int> itself,
-        // and else, like D<T> : G<T> of T getP(), only on a class reaching D through a generic subclass of it, Kotlin or Java,
-        // see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>, which kotlinc rejects (cannot access),
-        // as it does for an internal function of a class which is not generic
+        // on any class, also D<Int> itself, unless the class of the getter is a generic class above D, like a G<T> of T getP(),
+        // whatever it is given, like D<T> : G<T>, or G<Int> through a class between, and then only on a class reaching D
+        // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>,
+        // which kotlinc rejects (cannot access), as it does for an internal function of a class which is not generic,
+        // while a getter class which is not generic, like a G of Integer getP(), or a Java class below D, lets it be called anywhere
         fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
             if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
             if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
             val clazz = classDeclarations.clazz ?: return false
-            return !isGetterClassGivenTypeParameterOf(clazz) || isReachedThroughGenericSubclass(clazz)
+            val getterClass = getterDeclarations.clazz
+            val isBelowGenericGetterClass = getterClass != null && getterClass != clazz &&
+                getterClass.typeParameters.isNotEmpty() && getterClass.isAssignableFrom(clazz)
+            return !isBelowGenericGetterClass || isReachedThroughGenericSubclass(clazz)
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,
         // all of them in the order of their declarations, if told

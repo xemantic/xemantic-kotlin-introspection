@@ -2031,6 +2031,40 @@ open class KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<W> : 
 
 class SyntheticPropertyGenericGetterInternalIntSetterThroughGenericMid : KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<Int>()
 
+// The internal setP(p: Int?) of a generic Kotlin class below the generic Java class of the getter, given Int by a class between,
+// which kotlinc takes, and cannot call, from another module, unless through a generic subclass, like when given the type parameter (#405)
+open class KotlinSyntheticPropertyGenericGetterConstantMid<X> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<Int>()
+
+open class KotlinSyntheticPropertyConstantGetterInternalSetter<T> : KotlinSyntheticPropertyGenericGetterConstantMid<T>() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyConstantGetterInternalSetterDirect : KotlinSyntheticPropertyConstantGetterInternalSetter<String>()
+
+open class KotlinSyntheticPropertyConstantGetterInternalSetterGenericMid<W> : KotlinSyntheticPropertyConstantGetterInternalSetter<W>()
+
+class SyntheticPropertyConstantGetterInternalSetterThroughGenericMid : KotlinSyntheticPropertyConstantGetterInternalSetterGenericMid<String>()
+
+// The internal setP(p: T) of a generic Kotlin class passing T? to the generic Java class of the getter,
+// which sets no property of the nullable type, also through a generic subclass, as kotlinc reports 'val' cannot be reassigned (#405)
+open class KotlinSyntheticPropertyNullableGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T?>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyNullableGetterInternalSetterMid<W> : KotlinSyntheticPropertyNullableGetterInternalSetter<W>()
+
+class SyntheticPropertyNullableGetterInternalSetterThroughMid : KotlinSyntheticPropertyNullableGetterInternalSetterMid<Int>()
+
+// through a generic Java subclass, which kotlinc reads the getter of as a platform type, set by the setP(p: T)
+class SyntheticPropertyNullableGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterMid<Int>()
+
+// through a Java class below a generic class giving Int, which passes on no type variable, so that the getter stays nullable
+open class KotlinSyntheticPropertyNullableGetterInternalSetterFixedMid<W> : KotlinSyntheticPropertyNullableGetterInternalSetter<Int>()
+
+class SyntheticPropertyNullableGetterInternalSetterThroughFixedJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterFixedLow()
+
 // The internal setP(p: T) of a generic Kotlin class below the Java class of a getter of Integer, which is not generic,
 // which kotlinc calls from another module, also given its type argument directly (#405)
 open class KotlinSyntheticPropertyIntegerGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
