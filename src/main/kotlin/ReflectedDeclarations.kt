@@ -969,7 +969,11 @@ private fun joinPicks(method: Method, overridden: List<Method>): List<Method> {
 /**
  * The type parameter of its class the value parameter at the [position] of the [method] of a Kotlin class takes,
  * like the `T` of the `put(t: T)` of `GenericPut<T>`, also of a member deprecated as hidden, compiled as a synthetic method
- * of no generic signature, told by the Kotlin metadata of its class then, or `null` of a parameter of another type.
+ * of no generic signature, told by the Kotlin metadata of its class then, or `null` of a parameter of another type,
+ * also of a hidden member a Kotlin class above the [inheriting] Java class joins with another one of the [overridden],
+ * as K2 groups them around the one contributed first, of the types of either, see [isJoinedByKotlinClass].
+ * Not told is a member with context parameters, which the JVM [position] counts, unlike the metadata,
+ * as a Java method overriding such a member is not modelled anyway.
  */
 private fun typeVariableParameterOf(
     method: Method,
@@ -1251,8 +1255,11 @@ internal fun joinPick(join: Class<*>, first: Method, second: Method, fallback: M
 /**
  * Whether K2 joins the members of the [name] and the [parameterCount] the Kotlin class [join] inherits along its paths
  * into one, which [joinPick] tells: two of them, or more, when the first one reached, depth-first in the order of declaration,
- * takes a platform type a Java class gives, which any of them joins, and none is deprecated as hidden. A member is the one of a Kotlin class, also deprecated as hidden,
- * or of a Java class, but an interface, reached first along each path.
+ * takes a platform type a Java class gives, which any of them joins, and its class is reached once,
+ * but none when one of them is deprecated as hidden, which the compiler may group with some of them first (#384),
+ * or when the walk exceeds its budget of supertypes.
+ * A member is the one of a Kotlin class, also deprecated as hidden, or of a Java class, but an interface,
+ * reached first along each path, the JDK classes not walked.
  */
 private fun isPlainJoin(join: Class<*>, name: String, parameterCount: Int): Boolean {
     // the classes declaring them, by each path, and whether the first one takes a platform type

@@ -24149,6 +24149,39 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hide operator extension next to Kotlin member implemented by Java member as operator`() {
+        // the get(String) implementing the get(key: String) of KeyLookup is an operator for the compiler,
+        // which calls it for both javaKeyLookupImpl[""] and javaKeyLookupImpl.get(key = ""), never the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member implemented by default method of Java interface as operator`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaDefaultKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaDefaultKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member contributed before Java member implementing it as no operator`() {
+        // the get(key: String) of KeyLookup, contributed first, is the one the compiler merges the Java get(String) into,
+        // no operator, so that keyLookupFirstJavaKeyLookupImpl[""] calls the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking String implementing Kotlin generic one given String by Kotlin interface and String annotated nullable as taking platform type`() {
         // StringPut gives String along a path of its own, joining no other one, which disagrees with the @Nullable String
         // of the path next to it, so that put(String) takes String!, and put(t = null) compiles

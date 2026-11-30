@@ -1235,3 +1235,25 @@ infix operator fun InfixOperatorCompanionSupertype.plus(other: Int): Int = 1
 infix operator fun InfixOperatorCompanionSupertype.get(index: Int): Int = 1
 
 infix operator fun InfixOperatorCompanionSupertype.invoke(other: Int): Int = 1
+
+// a member no operator, implemented by a Java method, which the compiler takes for an operator,
+// so that every call of the operator extension, also lookup[""], calls the member instead
+interface KeyLookup {
+    fun get(key: String): String
+}
+
+abstract class JavaKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun JavaKeyLookupImpl.lookUp(): String = this[""]
+
+// the same, implemented by a default method of a Java interface
+abstract class JavaDefaultKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaDefaultKeyLookup
+
+fun JavaDefaultKeyLookupImpl.lookUp(): String = this[""]
+
+// but the member of KeyLookup, contributed first, is merged with the Java one, no operator, so that lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupImpl : KeyLookup, com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun KeyLookupFirstJavaKeyLookupImpl.lookUp(): Int = this[""]
+
+operator fun KeyLookup.get(key: String): Int = 0
