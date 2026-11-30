@@ -3749,6 +3749,41 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should tell class left in subpackage of merged package next to static JVM method of companion object naming another one`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ and p/ext/ to s/lib/, but p/lib/Event to p/lib/zz/Event,
+        // and p/lib/JEv to p/lib/yy/JEv, p/lib/Event missing, next to the static JVM method
+        // of @JvmStatic fun jo(e: p.lib.JEv) of the companion object
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            companionObject = "Companion"
+        }
+        val companion = kmClass("p/app/Owner.Companion").apply { functions += functionTaking("jo", "p/lib/JEv") }
+        val methods = listOf("on(Ls/lib/Event;Lp/lib/zz/Event;)V", "sh(Ls/lib/JEvent;Lp/lib/yy/JEv;)V")
+        val delegate = "jo(Lp/lib/yy/JEv;)V"
+        val resolver = overrideResolver(
+            classes = mapOf("p/app/Owner.Companion" to companion) + kotlinClasses(
+                "s/lib/Event" to "p/ext/Event", "s/lib/JEvent" to "p/ext/JEvent", "p/lib/yy/JEv" to "p/lib/JEv",
+                "s/lib/Other" to "p/lib/Other", "s/lib/sub/Event" to "p/lib/sub/Event"
+            ),
+            classFiles = mapOf(
+                "p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("s/lib/JListener"), staticMethods = listOf(delegate)),
+                "p/app/Owner.Companion" to classFile("p/app/Owner\$Companion", listOf(delegate))
+            ),
+            unloadableClassFiles = mapOf("s/lib/JListener" to classFile("s/lib/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // p/lib/JEv, which the static method names, is left out as before, as telling it relocated alone too
+        // would not tell the merged package, so that p/lib/Event is told alone, and the override taking it is matched
+        assert(overrides == listOf(true, true))
+    }
+
+    @Test
     fun `should not take overload for override next to static JVM method of companion object of its shape in swapped packages`() {
         // given
         // like an app shading its dependencies, relocating p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/,

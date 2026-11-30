@@ -1780,7 +1780,7 @@ internal class OverrideResolver(
      * which is then the JVM method of a member of the companion object, never of the class itself,
      * as a class cannot declare two methods of the same name and descriptor:
      * so that they do not keep a class they name from being told relocated alone, see [relocation],
-     * unless the signatures of the companion object do not explain them then,
+     * when no other class is, unless the signatures of the companion object do not explain them then,
      * while they are still JVM methods of the class otherwise, like next to a member of their shape, see [isShrunk].
      * The class file of the companion object is read only when the class declares a static method which might be such one.
      */
@@ -2765,6 +2765,12 @@ internal class OverrideResolver(
         }
 
         if (apartCandidates.isEmpty()) return told(apartCandidates)
+        // the classes the static methods of the companion object name are left out still, like next to any other static method,
+        // see staticClassNames, unless no other class is told relocated alone then, as telling more classes relocated alone
+        // turned the listings of merged packages wrong, like of p/lib/ and p/ext/ relocated to s/lib/,
+        // next to p/lib/Event and p/lib/JEv left in two subpackages of p/lib/
+        val delegateClassNames = delegates.flatMapTo(HashSet()) { methodClassNames(it.name + it.descriptor) }
+        val notDelegateNamed = apartCandidates.filter { it.second !in delegateClassNames }
         val signatureSet = signatures.toHashSet()
         val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloads() }
         val companion by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.companionObject?.let { declaration("${owner.name}.$it").kotlin } }
@@ -2796,7 +2802,7 @@ internal class OverrideResolver(
             if (unexplainedNames.isEmpty()) return relocatedApart
             return toldApart(candidates.filter { it.second !in unexplainedNames })
         }
-        return toldApart(apartCandidates)
+        return toldApart(notDelegateNamed.ifEmpty { apartCandidates })
     }
 
     /**
