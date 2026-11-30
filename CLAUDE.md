@@ -281,6 +281,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   one rejected with the modifier (`overrides nothing`) might be rejected without it too, as an `accidental override` of the same JVM signature,
   while an overload of the same JVM signature might compile, like `where T : Comparable<T>, T : Any` next to `<T : Comparable<T>>`, see `boundsMatch`.
 
+- A synthetic property assignment compiling from another module does not tell which setter it calls:
+  kotlinc 2.4.21 calls an internal setter of a generic Kotlin class there in some shapes, like `X.setP$module` for `x.p = 1`, see `isCalledAnyway` —
+  #372 took it for the public setter of a Java superclass, so read the bytecode (`javap -c`) of a probe telling a setter.
+
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
   is an artifact of the receiver: the hint of the class listing stays `val` for the type parameter (#372), see `settersInDeclarationOrder` —
   and javac rejects a private `setValue(T)` next to a public one of the same substituted signature (`weaker access privileges`),

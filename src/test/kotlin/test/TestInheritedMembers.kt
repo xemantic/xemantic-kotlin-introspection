@@ -1980,7 +1980,7 @@ interface KotlinSyntheticPropertyPrimitiveSetterW {
 abstract class SyntheticPropertyBoxedSetterTwin : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyBoxedSetterTwin()
 
 // The internal setP(p: T) of a generic Kotlin class, taken by kotlinc for the class given its type argument,
-// but not through a generic subclass, Kotlin or Java, passing its type parameter (#372)
+// which it cannot call then, but calls anyway from another module through a generic subclass, Kotlin or Java (#372, #405)
 open class KotlinSyntheticPropertyInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterGetter<T>() {
     internal fun setP(p: T) {}
 }
@@ -1992,6 +1992,45 @@ open class KotlinSyntheticPropertyInternalSetterMid<W> : KotlinSyntheticProperty
 class SyntheticPropertyInternalSetterThroughKotlin : KotlinSyntheticPropertyInternalSetterMid<Int>()
 
 class SyntheticPropertyInternalSetterThroughJava : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterMid<Int>()
+
+// The internal setP(p: Int?) of a Kotlin class which is not generic, which kotlinc takes, and cannot call,
+// also through a generic subclass, Kotlin or Java, so that the public setP(int) of its Java superclass is not taken (#405)
+open class KotlinSyntheticPropertyNonGenericInternalSetter :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterIntegerGetter() {
+    internal fun setP(p: Int?) {}
+}
+
+open class KotlinSyntheticPropertyNonGenericInternalSetterMid<W> : KotlinSyntheticPropertyNonGenericInternalSetter()
+
+class SyntheticPropertyNonGenericInternalSetterThroughKotlin : KotlinSyntheticPropertyNonGenericInternalSetterMid<Int>()
+
+class SyntheticPropertyNonGenericInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNonGenericInternalSetterMid<Int>()
+
+// The internal setP(p: Int?) of a generic Kotlin class, taking no type of its type parameter, which kotlinc calls from another module (#405)
+open class KotlinSyntheticPropertyGenericInternalIntSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyGenericInternalIntSetter : KotlinSyntheticPropertyGenericInternalIntSetter<String>()
+
+// The internal setP(p: T) of a generic Kotlin class, the only setter, which kotlinc calls from another module
+// through a generic subclass, also on the subclass itself (#405)
+open class KotlinSyntheticPropertyInternalOnlySetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyInternalOnlySetterMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W>()
+
+class SyntheticPropertyInternalOnlySetterThroughKotlin : KotlinSyntheticPropertyInternalOnlySetterMid<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class above the Java class of the getter, which gives it Integer,
+// called by kotlinc from another module, though the subclass is not generic (#405)
+open class KotlinSyntheticPropertyInternalSetterAbove<T> {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyInternalSetterAboveGetter : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGetterBelowInternalSetter()
 
 // The private and internal setters of a Kotlin class, taken before the public ones of its Java superclass
 open class SyntheticPropertyKotlinPrivateSetters : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyPrimitiveSetters() {

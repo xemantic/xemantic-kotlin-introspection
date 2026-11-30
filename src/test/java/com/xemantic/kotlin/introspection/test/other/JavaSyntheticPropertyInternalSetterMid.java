@@ -21,7 +21,7 @@ package com.xemantic.kotlin.introspection.test.other;
 import com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalSetter;
 
 /**
- * A generic Java class passing its type variable to a Kotlin class declaring an internal setter, which kotlinc no longer sees then.
+ * A generic Java class passing its type variable to a Kotlin class declaring an internal setter, which kotlinc calls from another module then.
  */
 public class JavaSyntheticPropertyInternalSetterMid<U> extends KotlinSyntheticPropertyInternalSetter<U> {
 

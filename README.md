@@ -277,6 +277,9 @@ com.example.AnnotationTestClass
   like the public `setX(Integer)` of an interface before the protected `setX(int)` of the superclass,
   also a private one, which cannot be called, and leaves the property a `val`,
   like a `private void setHidden(Integer)` next to `Integer getHidden()`, before the `setHidden(int)` of its superclass, also a Kotlin one,
+  but for an internal function of a generic Kotlin class, which kotlinc 2.4.21 calls from another module anyway, leaving the property a `var` with no setter listed:
+  one taking no type of the type parameters of its class, like `internal fun setP(p: Int?)` of `KG<T>`,
+  and one taking such a type, like `setP(p: T)`, reached through a generic subclass, like `KM<W> : KG<W>`, or above the class of the getter,
   a platform type being the type of either nullability, like the `String!` of `setName(String)` for a `@NonNull String getName()`,
   and a `? extends Object` of a class marked by `@NullMarked` the `out Any` it stands for, unlike the `out Any?` of a `?`,
   like the `List<? extends Object>` of a getter set by `setF(List<Object>)`,
@@ -284,6 +287,9 @@ com.example.AnnotationTestClass
   like `setNick(@NonNull String)` of a `@Nullable String getNick()`, for which kotlinc reports `'val' cannot be reassigned`,
   unless the getter overrides one returning a supertype, which the setter sets,
   like `setWide(Object)` of a `String getWide()` overriding `Object getWide()`.
+  A generic class is listed for its own type parameters, so a setter of the type a type argument gives,
+  like a `setValue(String)` next to the `T getValue()` of a `Box<T>`, leaves the hint of `Box<T>` a `val`,
+  while kotlinc assigns the property of a `Box<String>` by it.
   A protected setter of a public getter, which only a subclass can call, is told, like `// also property: var pr (protected set)`,
   unless the class is final, which leaves it a `val`, also when a public setter is declared after the protected one.
   The property is named like kotlinc names it, like `url` of `getURL()`, or `isActive` of `isActive()`, but none of `get` followed by a digit,

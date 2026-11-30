@@ -2300,7 +2300,9 @@ internal class DefaultKotlinIntrospector(
         val hint: String
             get() = buildString {
                 append(if (setter != null) "var " else "val ").append(escapeIdentifier(name))
-                if (setter != null && setter.member.visibility != Visibility.PUBLIC && getterVisibility == Visibility.PUBLIC) {
+                if (setter != null && !setter.isUncallable && setter.member.visibility != Visibility.PUBLIC &&
+                    getterVisibility == Visibility.PUBLIC
+                ) {
                     append(" (protected set)")
                 }
             }
@@ -2310,12 +2312,15 @@ internal class DefaultKotlinIntrospector(
     /**
      * The setter of a [SyntheticProperty], a [member] the class declares, or inherits, as the [candidate],
      * or a function of the class of the [uncallableDeclarations], the class itself, or one of its supertypes,
-     * which is not part of the API, like a private one, see [settersInDeclarationOrder].
+     * which is not part of the API, like a private one, see [settersInDeclarationOrder],
+     * though kotlinc may still call it, when [isCalledAnyway], like some internal functions of a generic Kotlin class,
+     * which makes the property a `var` with no setter to list.
      */
     private class SyntheticSetter(
         val member: Member.Function,
         val candidate: InheritedCandidate?,
-        private val uncallableDeclarations: ClassDeclarations? = null
+        private val uncallableDeclarations: ClassDeclarations? = null,
+        val isCalledAnyway: Boolean = false
     ) {
 
         val isUncallable: Boolean get() = uncallableDeclarations != null
@@ -2369,6 +2374,8 @@ internal class DefaultKotlinIntrospector(
             }
             val setter = property.setter ?: continue
             when {
+                // not part of the API, though kotlinc calls it, see SyntheticSetter.isCalledAnyway
+                setter.isUncallable -> {}
                 setter.candidate != null -> inherited += setter.candidate
                 setter.member.function !in hiddenJvmOnlyFunctions(setter.member.function.name) -> declared += setter.member
             }
@@ -2913,7 +2920,7 @@ internal class DefaultKotlinIntrospector(
             // also a method of a Java class which is not part of the API, like a private one, which cannot be called
             val setter = settersInDeclarationOrder(setters, setterName, declarations, getterDeclarations, members.scope)
                 .firstOrNull { it.sets() }
-            SyntheticProperty(name, function.visibility, setter?.takeUnless { it.isUncallable })
+            SyntheticProperty(name, function.visibility, setter?.takeUnless { it.isUncallable && !it.isCalledAnyway })
         }
     }
 
@@ -2944,23 +2951,40 @@ internal class DefaultKotlinIntrospector(
         fun KmType.refersToTypeParameter(): Boolean =
             classifier is KmClassifier.TypeParameter || arguments.any { it.type?.refersToTypeParameter() == true } ||
                 outerType?.refersToTypeParameter() == true
-        // whether the class is reached through a generic subclass of it, given type arguments, other than the class itself,
-        // like KM<W> of KM<W> : KG<W>, through which kotlinc 2.4.21 no longer sees an internal function of KG, whatever its types,
-        // unlike through a class which is not generic, like KMC : KG<Int>, or by the class itself, like X : KG<Int>, as probed
+        // whether the class is reached through a generic subclass of it, the class itself, or one of its supertypes,
+        // like KM<W> : KG<W>, or KM<W> : KG<Int>, unlike through a class which is not generic, like KMC : KG<Int>
+        val reachedThroughGenericSubclass = HashMap<Class<*>, Boolean>()
         fun isReachedThroughGenericSubclass(clazz: Class<*>?): Boolean {
             if (root == null || clazz == null) return false
-            return reflectedValue(default = false) {
-                val visited = HashSet<Class<*>>()
-                val pending = ArrayDeque(listOf(root))
-                while (pending.isNotEmpty()) {
-                    val type = pending.removeFirst()
-                    if (!visited.add(type)) continue
-                    val supertypes = listOfNotNull(type.superclass) + type.interfaces
-                    if (clazz in supertypes) return@reflectedValue type != root && type.typeParameters.isNotEmpty()
-                    pending += supertypes
+            return reachedThroughGenericSubclass.getOrPut(clazz) {
+                reflectedValue(default = false) {
+                    val visited = HashSet<Class<*>>()
+                    val pending = ArrayDeque(listOf(root))
+                    while (pending.isNotEmpty()) {
+                        val type = pending.removeFirst()
+                        if (!visited.add(type)) continue
+                        val supertypes = listOfNotNull(type.superclass) + type.interfaces
+                        if (clazz in supertypes) return@reflectedValue type.typeParameters.isNotEmpty()
+                        pending += supertypes
+                    }
+                    false
                 }
-                false
             }
+        }
+        // whether kotlinc 2.4.21 calls an internal function of a generic Kotlin class from another module anyway,
+        // assigning the synthetic property, as probed (#405): one taking no type of its type parameters, like setP(p: Int?)
+        // of KG<T>, on any class, also KG<Int> itself, and one taking such a type, like setP(p: T), on a class reaching KG
+        // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, or when KG is a superclass
+        // of the class of the getter, unlike X : KG<Int>, or KG<Int>, below the class of the getter, which kotlinc rejects
+        // (cannot access), as it does for an internal function of a class which is not generic
+        fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
+            if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
+            if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
+            if (function.valueParameters.none { it.type.refersToTypeParameter() }) return true
+            val clazz = classDeclarations.clazz
+            val getterClass = getterDeclarations.clazz
+            return isReachedThroughGenericSubclass(clazz) ||
+                (clazz != null && getterClass != null && clazz != getterClass && clazz.isAssignableFrom(getterClass))
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,
         // all of them in the order of their declarations, if told
@@ -2970,10 +2994,13 @@ internal class DefaultKotlinIntrospector(
             val uncallable = kmClass.functions.filter { function ->
                 function.name == setterName && !scope.isApi(function.visibility) &&
                     !(isInherited && function.visibility == Visibility.PRIVATE && kmClass.typeParameters.isNotEmpty() &&
-                        function.valueParameters.any { it.type.refersToTypeParameter() }) &&
-                    !(isInherited && function.visibility == Visibility.INTERNAL && classDeclarations !is JavaClass &&
-                        isReachedThroughGenericSubclass(classDeclarations.clazz))
-            }.map { SyntheticSetter(Member.Function(it), candidate = null, uncallableDeclarations = classDeclarations) }
+                        function.valueParameters.any { it.type.refersToTypeParameter() })
+            }.map { function ->
+                SyntheticSetter(
+                    Member.Function(function), candidate = null, uncallableDeclarations = classDeclarations,
+                    isCalledAnyway = isCalledAnyway(function, classDeclarations)
+                )
+            }
             if (uncallable.isEmpty() && classDeclarations !is JavaClass) return api
             val positions = IdentityHashMap<KmFunction, Int>()
             if (classDeclarations is JavaClass) {
