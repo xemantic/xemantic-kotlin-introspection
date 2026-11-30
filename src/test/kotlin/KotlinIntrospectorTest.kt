@@ -24195,6 +24195,27 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member merged with Java member implementing unrelated one as no operator when other branch declared first`() {
+        // KeyLookup, contributed first, heads the members merged with the Java get(String), which implements the unrelated
+        // get(key: String) of OtherKeyLookup, so that the member is no operator, and lookup[""] calls the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl.get") should {
+            have(!contains("operator fun get(key: String): String"))
+            have(contains("operator fun KeyLookup.get(key: String): Int"))
+        }
+    }
+
+    @Test
+    fun `should resolve Kotlin member merged with Java member implementing unrelated one as operator when operator declared first`() {
+        // the operator get of OperatorKeyLookup, contributed first, heads the members merged with the Java get(String),
+        // which implements the get(key: String) of OtherKeyLookup, no operator, so that the member is an operator
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorKeyLookupFirstJavaOtherKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.OperatorKeyLookupFirstJavaOtherKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OtherKeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should hide operator extension next to Kotlin member declared again after abstract method of Java interface`() {
         // the get(String) of the Java interface, contributed first, is merged with the get(key: String) of KeyLookupAgain,
         // an operator then, so that javaAbstractKeyLookupAgainJoin[""] calls the member

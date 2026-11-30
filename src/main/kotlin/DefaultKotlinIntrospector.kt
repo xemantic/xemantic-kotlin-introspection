@@ -6003,11 +6003,16 @@ internal class DefaultKotlinIntrospector(
                     kotlin !in implementing && overriddenClosure(kotlin).any { it in candidate.overridden } &&
                         !candidate.refines(kotlin, supertypeNamesOf)
                 }
-                merged.forEach { kotlin ->
-                    val closure = overriddenClosure(kotlin)
-                    val earliest = (kotlinCandidates.filter { it.key in closure }.map { orderOf(it.name) } + orderOf(kotlin.name)).min()
-                    if (javaOrder < earliest) kotlin.isJavaOperatorFirst = true
-                }
+                // compared with every Kotlin member of the group merged, also of another branch, like the get of an unrelated
+                // OtherGet the Java method implements, next to the get of Get, contributed first for `Y : Get, X()`
+                // of `X : JavaOtherGet(), GetAgain`, and with the members they override
+                val group = (merged + kotlinCandidates.filter { candidate.isMergedWith(it) || it.isMergedWith(candidate) }).distinct()
+                val closure = group.flatMapTo(HashSet()) { overriddenClosure(it) }
+                // or with the first one of them, when an operator itself, like the operator get of Get, contributed first,
+                // merged with the get of OtherGet, no operator, which the Java method implements, an operator then too
+                val first = (kotlinCandidates.filter { it.key in closure } + group).minByOrNull { orderOf(it.name) }
+                val isFirstOperator = (first?.member as? Member.Function)?.function?.isOperator == true
+                if (first != null && (javaOrder < orderOf(first.name) || isFirstOperator)) merged.forEach { it.isJavaOperatorFirst = true }
             }
             // the implementation of a Java class wins over the declaration of a Java interface, also walked before it
             (implementing + redeclared).forEach {
