@@ -38,3 +38,10 @@ interface PlatformSink<in T>
 // of a covariant, and a contravariant, type parameter, which a Java interface gives the boxes of platform types
 
 interface PlatformMixed<out A, in B>
+
+// an invariant pair of a nullable, and a definitely not nullable, type argument, which a Java interface gives the platform type,
+// like PlatformPair<V!?, V & Any>, see JavaPlatformNullableAndNotNullPair
+
+interface PlatformPair<A, B>
+
+interface PlatformNullableAndNotNullPair<T> : PlatformPair<T?, T & Any>

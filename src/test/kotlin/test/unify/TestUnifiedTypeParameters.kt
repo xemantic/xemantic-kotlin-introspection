@@ -18,10 +18,14 @@
 
 package com.xemantic.kotlin.introspection.test.unify
 
+import com.xemantic.kotlin.introspection.test.PlatformPair
+import com.xemantic.kotlin.introspection.test.other.JavaPlatformNullableAndNotNullPair
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedListPair
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullFirstPair
+import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullSecondConsumer
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNotNullStringPair
 import com.xemantic.kotlin.introspection.test.other.JavaUnifiedNullableFirstPair
+import com.xemantic.kotlin.introspection.test.other.JavaUnifiedThroughNullableNotNullPair
 
 // A type parameter of a class matched against the types of an extension referring to its type parameters,
 // in invariant positions, takes one type in all of them, like V of UnifiedSame<V> : UnifiedPair<V, V>,
@@ -163,3 +167,58 @@ fun <T> UnifiedWrap<MutableList<T>>.unifiedWrappedMutableList() {}
 fun <T : Comparable<T>> UnifiedWrap<out MutableList<T>>.unifiedWrappedComparableMutableList() {}
 
 fun <T> UnifiedWrap<MutableList<T?>>.unifiedWrappedNullableMutableList() {}
+
+// a nullable type of a contravariant position is no subtype of a type parameter of the class which is never nullable,
+// like T? of V & Any, of the @NotNull V of Java, or of V of V : Any, see #403
+
+interface UnifiedConsumerPair<in A, in B>
+
+interface UnifiedNotNullSecondConsumer<V> : UnifiedConsumerPair<V, V & Any>
+
+interface UnifiedNotNullableConsumer<V : Any> : UnifiedConsumerPair<V, V>
+
+interface UnifiedJavaNotNullSecondConsumer<V> : JavaUnifiedNotNullSecondConsumer<V>
+
+fun <T : Any> UnifiedConsumerPair<T, T?>.unifiedNullableSecondConsumed() {}
+
+fun <T> UnifiedConsumerPair<T?, T>.unifiedNullableFirstConsumed() {}
+
+fun <T> UnifiedConsumerPair<T, T>.unifiedConsumed() {}
+
+// nor is a nullable type of a covariant position a subtype of a type parameter bounded by a definitely not nullable one,
+// like V? of U : T & Any, see #403
+
+interface UnifiedProducerPair<out A, out B>
+
+interface UnifiedNullableProducer<V> : UnifiedProducerPair<V?, V?>
+
+fun <T, U : T & Any> UnifiedProducerPair<T, U>.unifiedNotNullBoundedProduced() {}
+
+fun <T, U : T> UnifiedProducerPair<T, U>.unifiedBoundedProduced() {}
+
+// a platform type made nullable, like V!? of T? of PlatformPair<T?, T & Any> for T of V!, is nullable, V?,
+// like the @Nullable T of Java for T of V!, see #403
+
+interface UnifiedJavaPlatformNullableAndNotNullPair<V> : JavaPlatformNullableAndNotNullPair<V>
+
+fun <T> PlatformPair<T, T>.unifiedPlatformSame() {}
+
+fun <T> PlatformPair<T?, T>.unifiedPlatformNullableFirst() {}
+
+interface UnifiedJavaThroughNullableNotNullPair<V> : JavaUnifiedThroughNullableNotNullPair<V>
+
+// an invariant type parameter of the extension of the type argument of the class of Nothing taken as out Nothing, and the other way round,
+// like T & Any of MutableList<T & Any> for MutableList<out Nothing>, or T of MutableList<out T> for MutableList<Nothing>,
+// and of Any? as in Any?, like T of MutableList<T> for MutableList<in Any?>, and in Nothing as the star projection, out Any?, see #403
+
+fun <T> UnifiedWrap<MutableList<T & Any>>.unifiedWrappedNotNullMutableList() {}
+
+fun <T> UnifiedWrap<MutableList<out T>>.unifiedWrappedOutMutableList() {}
+
+fun <T : Any> UnifiedWrap<MutableList<out T>>.unifiedWrappedOutNotNullMutableList() {}
+
+interface UnifiedNothingWrap : UnifiedWrap<MutableList<Nothing>>
+
+interface UnifiedInAnyWrap : UnifiedWrap<MutableList<in Any?>>
+
+interface UnifiedInNothingWrap : UnifiedWrap<MutableList<in Nothing>>
