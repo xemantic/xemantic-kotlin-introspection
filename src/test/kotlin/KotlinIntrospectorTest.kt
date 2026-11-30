@@ -8712,6 +8712,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java array in its own types next to Java interface array of nullable elements declared before it`() {
+        // the @Nullable String[] contributed first is an Array<(out) String?>!, which takes a value declared Array<String> too,
+        // so that the invariant Array<String?> is not taken for the String[] of the Java class
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array in its own types next to Java interface reached through Java interface giving it array before`() {
+        // kotlinc takes the acceptAll(T) given String[] by the Java interface contributed first, an Array<(out) String!>!,
+        // not the Array<String?> a Kotlin class gives the same Java interface
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaGivenArrayNullableArrayTypedAllJavaArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaGivenArrayNullableArrayTypedAllJavaArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve open Kotlin member in types of Java interface member declared before it below Java subclass`() {
         // like for the class joining them, the List<Integer> contributed first tells the types of the take(values: List<Int>)
         // implementing it, also below a Java subclass of the join: take(null) compiles

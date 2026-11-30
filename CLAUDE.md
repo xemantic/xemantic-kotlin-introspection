@@ -352,6 +352,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   so a sweep judging a listed vararg by a named array call must count it as accepted.
   A reference `val r: Marker = x::go` names a Java array of platform elements as `Array<(out) String!>`, telling it apart from the elements of a Kotlin member merged with it (#388).
 
+- `arrayOf("")` and `mutableListOf(1)` infer their element type from the parameter, so `go(arrayOf(""))` compiles on an `Array<String?>` member too —
+  only a value of a declared type, `val v: Array<String> = arrayOf(""); x.go(v)`, tells `Array<String>` from `Array<String?>`,
+  or the `(out)` of a Java `@Nullable String[]`, an `Array<(out) String?>`, from an invariant `Array<String?>` (#388).
+
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 

@@ -2572,6 +2572,17 @@ abstract class NotNullJavaVarargJavaVarargJoin :
     com.xemantic.kotlin.introspection.test.other.JavaNotNullStringVarargAcceptInterface,
     com.xemantic.kotlin.introspection.test.other.JavaStringVarargAcceptor()
 
+// A Java interface array of elements annotated nullable before a Java class array of platform elements, and a Java interface
+// given an array of platform elements by a Java interface, before the one a Kotlin class gives an array of nullable ones (#388)
+abstract class NullableElementArrayJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+abstract class JavaGivenArrayNullableArrayTypedAllJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface<Array<String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
 // A Java interface member taking a list before an open Kotlin member of its JVM signature, below a Java subclass of the join (#388)
 abstract class OpenIntListTaker {
     open fun take(values: List<Int>) {}
