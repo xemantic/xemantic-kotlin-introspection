@@ -1256,4 +1256,25 @@ abstract class KeyLookupFirstJavaKeyLookupImpl : KeyLookup, com.xemantic.kotlin.
 
 fun KeyLookupFirstJavaKeyLookupImpl.lookUp(): Int = this[""]
 
+// declaring the get(key: String) of KeyLookup again, no operator
+interface KeyLookupAgain : KeyLookup {
+    override fun get(key: String): String
+}
+
+// the Java get(String), contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup(), KeyLookupAgain
+
+fun JavaKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// but KeyLookup, which KeyLookupAgain declares the member of again, is contributed before the Java get(String),
+// so that the member is no operator, and lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupAgainJoinImpl : KeyLookup, JavaKeyLookupAgainJoin()
+
+fun KeyLookupFirstJavaKeyLookupAgainJoinImpl.lookUp(): Int = this[""]
+
+// the abstract get(String) of a Java interface, contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaAbstractKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaAbstractKeyLookup, KeyLookupAgain
+
+fun JavaAbstractKeyLookupAgainJoin.lookUp(): String = this[""]
+
 operator fun KeyLookup.get(key: String): Int = 0

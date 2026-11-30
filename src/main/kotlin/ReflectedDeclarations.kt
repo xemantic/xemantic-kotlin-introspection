@@ -972,7 +972,8 @@ private fun joinPicks(method: Method, overridden: List<Method>): List<Method> {
  * of no generic signature, told by the Kotlin metadata of its class then, or `null` of a parameter of another type,
  * also of a hidden member a Kotlin class above the [inheriting] Java class joins with another one of the [overridden],
  * as K2 groups them around the one contributed first, of the types of either, see [isJoinedByKotlinClass].
- * Not told is a member with context parameters, which the JVM [position] counts, unlike the metadata,
+ * The [position] is the one of the JVM method, which counts the context parameters, unlike the value parameters of the metadata,
+ * which it indexes still, see [kotlinParameterType], misreading the parameters of a member with context parameters,
  * as a Java method overriding such a member is not modelled anyway.
  */
 private fun typeVariableParameterOf(
@@ -2417,8 +2418,10 @@ internal fun Method.toKmJavaFunction(
  * Whether the Java [method] can be called as an operator, as kotlin-reflect tells, see [KFunction.isOperator],
  * by its name and shape, like `get(int)`, `plus(BigInteger)`, or `compareTo(T)` returning `int`,
  * but not one of a single vararg parameter, like `contains(Object...)`, unlike `get(int...)`,
- * the operator conventions of the compiler, but the ones of the delegated properties,
- * and the ones of the members a Java class overrides of the built-in types, see [overridesBuiltinJavaMethod].
+ * the operator conventions of the compiler, and the ones of the members a Java class overrides of the built-in types,
+ * see [overridesBuiltinJavaMethod].
+ * Not told are the conventions of the delegated properties, `getValue`, `setValue`, and `provideDelegate`,
+ * though the compiler takes such a Java method for an operator too, like `val v: String by x` of a Java `getValue(Object, KProperty)`.
  */
 private fun isJavaOperator(method: Method): Boolean {
     val count = method.parameterCount

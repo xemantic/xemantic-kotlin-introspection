@@ -24182,6 +24182,30 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member declared again below Java member implementing it as no operator when declared first above`() {
+        // KeyLookup, contributed first, declares the get(key: String) which KeyLookupAgain declares again,
+        // so that the member is no operator, though the Java get(String) is contributed before KeyLookupAgain
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupAgainJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupAgainJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupAgain
+            open override fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member declared again after abstract method of Java interface`() {
+        // the get(String) of the Java interface, contributed first, is merged with the get(key: String) of KeyLookupAgain,
+        // an operator then, so that javaAbstractKeyLookupAgainJoin[""] calls the member
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaAbstractKeyLookupAgainJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaAbstractKeyLookupAgainJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupAgain
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking String implementing Kotlin generic one given String by Kotlin interface and String annotated nullable as taking platform type`() {
         // StringPut gives String along a path of its own, joining no other one, which disagrees with the @Nullable String
         // of the path next to it, so that put(String) takes String!, and put(t = null) compiles
