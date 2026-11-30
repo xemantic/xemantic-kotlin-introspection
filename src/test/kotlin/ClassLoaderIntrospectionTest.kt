@@ -3418,6 +3418,27 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should not tell generic hidden member implemented by loadable body of another JVM signature in class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val bodyJoin = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericBodyJoin")
+        val defaultJoin = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericDefaultJoin")
+
+        // then
+        // h(t: T) given String is h(t: String), the bridge of the class which cannot be loaded unseen, as kotlinc 2.4.21 tells (#390)
+        bodyJoin sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericBodyJoin [page 1/1]
+            abstract class UnloadableHiddenGenericBodyJoin : LoadableHiddenGenericOpenMid<String>, UnloadableHiddenStringAbstractFace
+        """.trimIndent()
+        defaultJoin sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericDefaultJoin [page 1/1]
+            abstract class UnloadableHiddenGenericDefaultJoin : LoadableHiddenGenericAbstractFace<String>, LoadableHiddenStringDefaultFace, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
     fun `should tell hidden default of interface declared abstract again by interface which cannot be loaded`() {
         // given
         val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")

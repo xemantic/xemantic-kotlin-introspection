@@ -101,6 +101,35 @@ interface UnloadableHiddenGenericImplementingFace : LoadableHiddenGenericFace<St
 
 abstract class UnloadableHiddenGenericImplementedSub : UnloadableHiddenGenericImplementingFace
 
+// a generic hidden member of a body of a loadable superclass, `h(Object)`, implementing the hidden h(t: String) of an interface,
+// `h(String)`, in a class which cannot be loaded, its bridge unseen, so that kotlinc 2.4.21 compiles a concrete subclass
+abstract class LoadableHiddenGenericOpenBase<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    open fun h(t: T): String = ""
+}
+
+abstract class LoadableHiddenGenericOpenMid<T> : LoadableHiddenGenericOpenBase<T>()
+
+interface UnloadableHiddenStringAbstractFace : AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class UnloadableHiddenGenericBodyJoin : LoadableHiddenGenericOpenMid<String>(), UnloadableHiddenStringAbstractFace
+
+// and so a default of a loadable interface, `h(String)`, implementing the generic hidden h(t: T) of another one, `h(Object)`
+interface LoadableHiddenGenericAbstractFace<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+}
+
+interface LoadableHiddenStringDefaultFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String = ""
+}
+
+abstract class UnloadableHiddenGenericDefaultJoin : LoadableHiddenGenericAbstractFace<String>, LoadableHiddenStringDefaultFace, AbsentGreetingMarker
+
 // and the other way round, a hidden default of a loadable interface declared abstract again by an interface which cannot be loaded,
 // "is not abstract and does not implement abstract member", as kotlinc 2.4.21 tells
 interface LoadableHiddenDefaultFace {
