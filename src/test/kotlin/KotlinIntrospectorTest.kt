@@ -3067,6 +3067,164 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of platform type`() {
+        // JavaStringTaskConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to JavaStringTask,
+        // whose run(String) takes a String!, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : StringTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (String) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of int array`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : IntArrayTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (IntArray) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface returning platform type`() {
+        // JavaStringSupplierConstructedCompanionHolder(task) of task: () -> String? calls the constructor, as get() returns a String!, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke [page 1/1]
+            companion object : NullableStringLambdaOperatorCompanionSupertype {
+                fun invoke(task: () -> String?): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface joining two methods`() {
+        // JavaJoinedRunTask inherits run() from two interfaces, merged into its single abstract method, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : LambdaOperatorCompanionSupertype {
+                fun invoke(task: () -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking generic fun interface`() {
+        // GenericConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to GenericConstructedTask<String>
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke [page 1/1]
+            companion object : StringTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (String) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension invoke as operator next to constructor taking generic fun interface of nullable type argument`() {
+        // GenericNullableConstructedCompanionHolder(task) of task: (String) -> Unit calls the extension,
+        // as it is no (String?) -> Unit of GenericConstructedTask<String?>
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericNullableConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as GenericNullableConstructedCompanionHolder(…) */ " +
+                    "operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int"
+            )
+        }
+    }
+
+    @Test
+    fun `should hint operator extension invoke as operator next to constructor taking Java interface of generic method without parameters`() {
+        // GenericNoParameterMethodConstructedCompanionHolder { } calls the extension, as a lambda is not converted to a generic method
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericNoParameterMethodConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as GenericNoParameterMethodConstructedCompanionHolder(…) */ " +
+                    "operator fun LambdaOperatorCompanionSupertype.invoke(task: () -> Unit): Int"
+            )
+        }
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of generic method without extension taking the interface`() {
+        // no lambda is converted to JavaGenericMethodTask, so its every argument goes to the member, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.run [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask> run(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of generic method without parameters without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runWithoutParameters") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runWithoutParameters [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask> runWithoutParameters(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface without extension taking function type of its method`() {
+        // samMemberShadowing.run(task) of task: () -> Unit calls the member, converting it to Runnable, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.run [page 1/1]
+            fun run(x: java.lang.Runnable): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface of platform type without extension taking function type of nullable parameter`() {
+        // a (String?) -> Unit is converted to JavaStringTask, whose run takes a String!
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.accept") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.accept [page 1/1]
+            fun accept(x: com.xemantic.kotlin.introspection.test.other.JavaStringTask): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking generic fun interface without extension taking function type of its method`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.take") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.take [page 1/1]
+            fun take(x: GenericConstructedTask<String>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface with extension taking function type of other return type`() {
+        // samMemberShadowing.supply(task) of task: () -> String calls the extension, as it is not converted to Runnable
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.supply") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.supply [page 1/1]
+            fun supply(x: java.lang.Runnable): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.supply(x: () -> String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking collection of suspend function type without extension taking list of it`() {
+        // a List<suspend () -> Unit> is a Collection<suspend () -> Unit>, also as its supertype tells it, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.all") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.all [page 1/1]
+            fun all(x: Collection<suspend () -> Unit>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking collection of type parameter bounded by suspend function type without extension taking list of it`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.each") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.each [page 1/1]
+            fun <U : suspend () -> Unit> each(x: Collection<U>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking suspend function type without extension taking reference to suspend function`() {
+        // a KSuspendFunction0<Unit> is a suspend () -> Unit
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run [page 1/1]
+            fun run(x: suspend () -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve companion object members without infix operator extension next to members taking both forms`() {
         // InfixOperatorNextToBothHolder + 1 calls the operator member, InfixOperatorNextToBothHolder plus 1, and .plus(1), the infix one:
         // no call reaches the extension

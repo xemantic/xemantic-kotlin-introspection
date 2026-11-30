@@ -7906,6 +7906,10 @@ internal class DefaultKotlinIntrospector(
                     type.isSuspend && argument.isSuspend && type.withSuspendFunctionTypeClass() !== type &&
                         argument.withSuspendFunctionTypeClass() !== argument ->
                         accepts(type.asSuspendFunctionTypeClass(), argument.asSuspendFunctionTypeClass(), visited, isTypeArgument)
+                    // and a type of its own class already, like the SuspendFunction0<Unit> of List<suspend () -> Unit> as a Collection,
+                    // see supertypesOf, or a reference to a suspend function, like KSuspendFunction0<Unit>, its subtype, see #409
+                    type.isSuspend && !argument.isSuspend && type.withSuspendFunctionTypeClass() !== type ->
+                        accepts(type.asSuspendFunctionTypeClass(), argument, visited, isTypeArgument)
                     // an inner class of a class with type arguments, the same one, of an outer type accepting the one of the argument
                     type.outerType != null && !(
                         argumentClassifier.name == classifier.name &&
@@ -7984,6 +7988,15 @@ internal class DefaultKotlinIntrospector(
                     (type.classifier == AT_LEAST_CLASSIFIER && marked != null && isConvertedFromAnyOnly(marked))
             }
         }
+        // whether the parameter of this function, of a functional interface, takes every value of the function type of the extension,
+        // which Kotlin converts to it, like the lambdas, and the references, as of the function type of its abstract method,
+        // see samFunctionType, like `run(x: Runnable)` for `x: () -> Unit`, see #409, when it is of classes only, see isConcrete,
+        // not of a type parameter, nor standing for another type, like what a projection tells of a type argument of the class
+        fun acceptsConverted(type: KmType, shadowedType: KmType): Boolean {
+            if (!shadowedType.isLambdaConverted() || !type.isConcrete()) return false
+            val converted = samFunctionType(type)?.takeIf { it.isConcrete() } ?: return false
+            return accepts(converted, shadowedType, HashSet())
+        }
         return valueParameters.take(givenCount).zip(extension.valueParameters).all { (parameter, shadowed) ->
             val type = parameter.type
             isConverted = isConvertedTo(shadowed.type, extension.typeParameters)
@@ -7992,8 +8005,9 @@ internal class DefaultKotlinIntrospector(
                 isConverted -> convertedTypeArguments
                 else -> classTypeArguments
             }
+            val substituted = type.substituted(substitution)
             parameter.name == shadowed.name && parameter.varargElementType == null &&
-                accepts(type.substituted(substitution), shadowed.type, HashSet())
+                (accepts(substituted, shadowed.type, HashSet()) || acceptsConverted(substituted, shadowed.type))
         }
     }
 
@@ -8049,7 +8063,8 @@ internal class DefaultKotlinIntrospector(
      * like `bar.run { }` of `fun Bar.run(x: Runnable)` next to `fun <U : Runnable> run(x: U)`,
      * or `box.put { it.length }` of `fun Box<in (String) -> Unit>.put(x: (String) -> Unit)` next to `fun put(x: T)` of `class Box<T>`:
      * a function type, to which a lambda is typed, of its shape, and a reference adapted, like one returning a value to return `Unit`,
-     * a suspend function type, a functional interface, and any Java interface, which might be one, or a class which is not found,
+     * a suspend function type, a functional interface, and a Java interface which might be one, see [isNeverJavaFunctionalInterface],
+     * or a class which is not found,
      * or a type parameter which might stand for one of them, bounded by them, or by `Any`, only,
      * unlike any other class, like `String`, or `List<String>`, or a function reference type, like `KFunction0<Unit>`.
      */
@@ -8069,7 +8084,9 @@ internal class DefaultKotlinIntrospector(
                     name == ANY_CLASS_NAME -> false
                     name.replace('/', '.') == FUNCTION_CLASS_NAME -> true
                     else -> (builtinClasses[name] ?: loadKmClass(name))?.let { it.kind == ClassKind.INTERFACE && it.isFunInterface }
-                        ?: findClassByMetadataName(name)?.clazz?.let { reflectedValue(default = true) { it.isInterface } }
+                        ?: findClassByMetadataName(name)?.clazz?.let { clazz ->
+                            reflectedValue(default = true) { clazz.isInterface && !isNeverJavaFunctionalInterface(clazz) }
+                        }
                         ?: true
                 }
             }
@@ -8121,9 +8138,7 @@ internal class DefaultKotlinIntrospector(
         val clazz = findClassByMetadataName(name)?.clazz ?: return false
         return reflectedValue(default = false) {
             clazz.isInterface && clazz.interfaces.isEmpty() &&
-                clazz.methods.filter { java.lang.reflect.Modifier.isAbstract(it.modifiers) }.all { method ->
-                    method.genericParameterTypes.all { it is Class<*> }
-                }
+                javaAbstractMethods(clazz).all { method -> method.genericParameterTypes.all { it is Class<*> } }
         }
     }
 
@@ -8144,7 +8159,8 @@ internal class DefaultKotlinIntrospector(
      * as its supertype of the class of the [type], which no Kotlin metadata tells, or `null` if it has none:
      * `Function<R>`, like `Function<String>` of `() -> String`, or of `suspend () -> String`, see #376,
      * and of a function reference type also `KFunction<R>`, `KCallable<R>`, like of `KSuspendFunction0<String>`,
-     * and its function type, like `Function1<String, Unit>` of `KFunction1<String, Unit>`, of the shape of the [type],
+     * and its function type, like `Function1<String, Unit>` of `KFunction1<String, Unit>`, or `SuspendFunction0<Unit>`
+     * of `KSuspendFunction0<Unit>`, see #409, of the shape of the [type],
      * see [isFunctionTypeShapedLike], as a function reference is no lambda.
      * A function type returning `Unit` has none but `Function<*>` and `Function<Any?>`, as a reference to a function returning anything
      * is coerced to it, like `bar.on(::describe)` of `fun Bar.on(x: () -> Unit)`, while a `KFunction0<String>` is no `Function<Unit>`,
@@ -8166,7 +8182,7 @@ internal class DefaultKotlinIntrospector(
             isCoercedToUnit -> null
             typeName == FUNCTION_CLASS_NAME || (isReference && (typeName == KFUNCTION_CLASS_NAME || typeName == KCALLABLE_CLASS_NAME)) ->
                 classType(typeName.replace('.', '/')).also { it.arguments += told.arguments.last() }
-            isReference && !functionTypeClass.kind.isSuspend && typeName == FunctionTypeKind.FUNCTION.kotlinName(functionTypeClass.arity) ->
+            isReference && typeName == functionTypeClass.kind.functionTypeKind.kotlinName(functionTypeClass.arity) ->
                 classType(typeName.replace('.', '/')).also {
                     it.arguments += argument.arguments
                     it.annotations += type.annotations
@@ -14297,21 +14313,26 @@ internal class DefaultKotlinIntrospector(
     /**
      * The function type of the abstract method of the functional interface of the [type], see [isConstructedInsteadOf],
      * which Kotlin converts a lambda, a function reference, and a value of a function type to,
-     * like `() -> Unit` of `Runnable`, or of `fun interface Task { fun run() }`, of no type parameters,
+     * like `() -> Unit` of `Runnable`, or of `fun interface Task { fun run() }`, or `(String) -> Unit` of `Task<String>` of
+     * `fun interface Task<T> { fun run(t: T) }`, of the type arguments substituted, invariant ones only,
      * or `null` if it is not one, like an interface which is no fun interface, or its abstract method is not told:
-     * of a Java interface, of a method which is not generic, taking only primitive types, and returning one, or nothing, whose types are no platform types,
+     * of a Java interface, see [javaSamFunctionType],
      * of a Kotlin fun interface, declaring it, extending `Any` only, without a receiver, context parameters, or type parameters.
      */
     private fun samFunctionType(type: KmType): KmType? {
         val name = (type.classifier as? KmClassifier.Class)?.name ?: return null
-        if (type.arguments.isNotEmpty() || FunctionTypeClass.of(name.replace('/', '.')) != null) return null
+        if (FunctionTypeClass.of(name.replace('/', '.')) != null) return null
         fun functionType(parameters: List<KmType>, returnType: KmType) =
             classType(FunctionTypeKind.FUNCTION.metadataName(parameters.size)).also { functionType ->
                 (parameters + returnType).mapTo(functionType.arguments) { KmTypeProjection(KmVariance.INVARIANT, it) }
             }
+        // the type arguments of the type, by the positions of the type parameters, invariant ones only, as given
+        val typeArguments = type.arguments.map { projection ->
+            projection.type?.takeIf { projection.variance == KmVariance.INVARIANT } ?: return null
+        }
         val kmClass = builtinClasses[name] ?: loadKmClass(name)
         if (kmClass != null) {
-            if (kmClass.kind != ClassKind.INTERFACE || !kmClass.isFunInterface || kmClass.typeParameters.isNotEmpty() ||
+            if (kmClass.kind != ClassKind.INTERFACE || !kmClass.isFunInterface || kmClass.typeParameters.size != typeArguments.size ||
                 kmClass.supertypes.any { (it.classifier as? KmClassifier.Class)?.name != ANY_CLASS_NAME }
             ) {
                 return null
@@ -14323,22 +14344,83 @@ internal class DefaultKotlinIntrospector(
             ) {
                 return null
             }
-            return functionType(abstract.valueParameters.map { it.type }, abstract.returnType)
+            // like (String) -> Unit of `fun interface Task<T> { fun run(t: T) }` given as Task<String>
+            val substitution = kmClass.typeParameters.map { it.id }.zip(typeArguments).toMap()
+            return functionType(abstract.valueParameters.map { it.type.substituted(substitution) }, abstract.returnType.substituted(substitution))
         }
         val clazz = findClassByMetadataName(name)?.clazz ?: return null
-        return reflectedValue(default = null) {
-            if (!clazz.isInterface || clazz.typeParameters.isNotEmpty()) return@reflectedValue null
-            val method = clazz.methods.filter { method ->
-                Modifier.isAbstract(method.modifiers) &&
-                    runCatching { Any::class.java.getMethod(method.name, *method.parameterTypes) }.isFailure
-            }.singleOrNull() ?: return@reflectedValue null
-            // a generic method, to which Kotlin converts no lambda
-            if (method.typeParameters.isNotEmpty()) return@reflectedValue null
-            fun Class<*>.primitiveType() = JAVA_PRIMITIVE_TYPE_NAMES[this.name]?.let { classType(it) }
-            val parameters = method.parameterTypes.map { it.primitiveType() ?: return@reflectedValue null }
-            functionType(parameters, method.returnType.primitiveType() ?: return@reflectedValue null)
-        }
+        return reflectedValue(default = null) { javaSamFunctionType(clazz, typeArguments)?.let { (parameters, returnType) -> functionType(parameters, returnType) } }
     }
+
+    /**
+     * The types of the parameters, and the return type, of the abstract method of the Java functional interface, the [clazz],
+     * given the [typeArguments], see [samFunctionType], or `null` if it is not told to be one, like of a generic method,
+     * to which Kotlin converts no lambda, also of no parameters, like `<T> void run()`, see #409.
+     * The same method inherited from several interfaces, like `run()` of `JAB extends JA, JB`, is one,
+     * of the most specific return type, but of no types of the type variables then.
+     * A platform type, like the `String!` of `void run(String)`, is the type of the most values it is converted from:
+     * not nullable as a parameter, nullable as the return type, like of `(String) -> Unit`, or `() -> String?`,
+     * but the platform types of a JDK class, of a method overriding another one, and of a method a Kotlin interface declares,
+     * whose nullability might be told otherwise, are of the nullability which the conversion accepts anyway, see [toKmJavaFunction],
+     * nullable as a parameter, not nullable as the return type, unless they nest other types, like `List<String>`, which are not told then,
+     * while a type nested in a platform type, like the `String!` of `List<String!>`, is of either nullability.
+     */
+    private fun javaSamFunctionType(clazz: Class<*>, typeArguments: List<KmType>): Pair<List<KmType>, KmType>? {
+        if (!clazz.isInterface || clazz.typeParameters.size != typeArguments.size) return null
+        val abstract = javaAbstractMethods(clazz)
+        val first = abstract.firstOrNull() ?: return null
+        // a generic method, to which Kotlin converts no lambda
+        if (abstract.any { it.typeParameters.isNotEmpty() || it.name != first.name || !it.parameterTypes.contentEquals(first.parameterTypes) }) {
+            return null
+        }
+        val method = if (abstract.size == 1) first else {
+            if (abstract.any { it.declaringClass.typeParameters.isNotEmpty() }) return null
+            abstract.firstOrNull { candidate -> abstract.all { it.returnType.isAssignableFrom(candidate.returnType) } } ?: return null
+        }
+        // the type variables of the clazz only, which the type arguments are given for
+        if (method.declaringClass != clazz && method.declaringClass.typeParameters.isNotEmpty()) return null
+        val scope = ReflectedTypeParameters(clazz.typeParameters.withIndex().associate { (index, typeVariable) -> typeVariable.name to index })
+        val function = method.toKmJavaFunction(scope, isFinalClass = false)
+        val declaring = method.declaringClass
+        val isPlatformTold = !declaring.isJdkClass && !declaring.isAnnotationPresent(Metadata::class.java) &&
+            declaring.interfaces.none { overridesIn(it, method) }
+        // the nested types, which the nullability of either side might not be told for then
+        if (!isPlatformTold && (function.valueParameters.map { it.type } + function.returnType).any { it.arguments.isNotEmpty() }) return null
+        fun KmType.converted(position: Int?): KmType {
+            val isPlatform = isPlatformTold && !javaNullabilityTold(method, position)("")
+            return if (isPlatform) copy().also { it.isNullable = position == null } else this
+        }
+        val substitution = typeArguments.withIndex().associate { (index, type) -> index to type }
+        val parameters = function.valueParameters.mapIndexed { position, parameter -> parameter.type.converted(position).substituted(substitution) }
+        return parameters to function.returnType.converted(position = null).substituted(substitution)
+    }
+
+    // the abstract methods of the Java interface, but the ones of the public methods of Object, like equals(Object) of Comparator,
+    // the one of a functional interface, see javaSamFunctionType
+    private fun javaAbstractMethods(clazz: Class<*>): List<Method> = clazz.methods.filter { method ->
+        Modifier.isAbstract(method.modifiers) && runCatching { Any::class.java.getMethod(method.name, *method.parameterTypes) }.isFailure
+    }
+
+    /**
+     * Whether the Java interface, the [clazz], is surely no functional interface, see [isConvertedTo], so that no lambda,
+     * nor a function reference, is converted to it: one of no abstract methods, see [javaAbstractMethods],
+     * of abstract methods of different names, or numbers of parameters, or whose only abstract method is generic,
+     * like `<T> void run(int)`, or `<T> void run()`, see #409,
+     * unlike one of the methods of a Kotlin interface, which might have bodies not told on the JVM, like of `DefaultImpls`,
+     * or of the same name and number of parameters, which an override of a generic method might merge into one, see [javaSamFunctionType].
+     */
+    private fun isNeverJavaFunctionalInterface(clazz: Class<*>): Boolean {
+        val abstract = javaAbstractMethods(clazz)
+        val first = abstract.firstOrNull() ?: return true
+        if (abstract.any { it.declaringClass.isAnnotationPresent(Metadata::class.java) }) return false
+        if (abstract.any { it.name != first.name || it.parameterCount != first.parameterCount }) return true
+        return abstract.all { it.typeParameters.isNotEmpty() }
+    }
+
+    // whether a method of the name, and of the number of parameters, of the method is declared by the interface, or its superinterfaces
+    private fun overridesIn(type: Class<*>, method: Method): Boolean =
+        type.declaredMethods.any { it.name == method.name && it.parameterCount == method.parameterCount } ||
+            type.interfaces.any { overridesIn(it, method) }
 
     private fun formatSupertypes(
         kmClass: KmClass,
@@ -16618,12 +16700,6 @@ private class TypeProjections(val projections: Map<Int, KmTypeProjection>) {
 
 // a property invoked through an infix invoke, called by an infix call too, see membersCalledByName
 private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = true }
-
-// the Kotlin types of the Java primitive types, by their names, and of void, see samFunctionType
-private val JAVA_PRIMITIVE_TYPE_NAMES = mapOf(
-    "boolean" to "kotlin/Boolean", "char" to "kotlin/Char", "byte" to "kotlin/Byte", "short" to "kotlin/Short", "int" to "kotlin/Int",
-    "float" to "kotlin/Float", "long" to "kotlin/Long", "double" to "kotlin/Double", "void" to UNIT_CLASS_NAME
-)
 
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }

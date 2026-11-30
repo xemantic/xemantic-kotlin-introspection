@@ -19,6 +19,8 @@
 package com.xemantic.kotlin.introspection.test
 
 import com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask
+import com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask
+import com.xemantic.kotlin.introspection.test.other.JavaIntArrayTask
 import com.xemantic.kotlin.introspection.test.other.JavaInfixInvokedGetterBase
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedGenericTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedGetterBase
@@ -27,6 +29,9 @@ import com.xemantic.kotlin.introspection.test.other.JavaInvokedKotlinSubTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTaskOf
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedVarargTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedRunTask
+import com.xemantic.kotlin.introspection.test.other.JavaStringSupplier
+import com.xemantic.kotlin.introspection.test.other.JavaStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaSyntheticShadowingBase
 import kotlin.reflect.KCallable
 import kotlin.reflect.KFunction
@@ -1170,6 +1175,121 @@ class PlainInterfaceConstructedCompanionHolder(val task: PlainConstructedTask) {
         fun invoke(task: () -> Unit): Int = 0
     }
 }
+
+// and ones whose constructor takes a functional interface of other types, see #409:
+// a Java one taking a platform type, String!, to which a (String) -> Unit is converted, or an int[],
+// one returning a platform type, to which a () -> String? is converted,
+// one inheriting the same run() from two interfaces, and a generic fun interface, of the type argument substituted,
+// while GenericNullableConstructedCompanionHolder(task) of task: (String) -> Unit calls the extension, taking no String?,
+// and so does GenericNoParameterMethodConstructedCompanionHolder { }, as no lambda is converted to a generic method
+interface StringTakingLambdaOperatorCompanionSupertype
+
+operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int = 1
+
+interface IntArrayTakingLambdaOperatorCompanionSupertype
+
+operator fun IntArrayTakingLambdaOperatorCompanionSupertype.invoke(task: (IntArray) -> Unit): Int = 1
+
+interface NullableStringLambdaOperatorCompanionSupertype
+
+operator fun NullableStringLambdaOperatorCompanionSupertype.invoke(task: () -> String?): Int = 1
+
+fun interface GenericConstructedTask<T> {
+    fun run(t: T)
+}
+
+class JavaStringTaskConstructedCompanionHolder(val task: JavaStringTask) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class JavaIntArrayTaskConstructedCompanionHolder(val task: JavaIntArrayTask) {
+    companion object : IntArrayTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (IntArray) -> Unit): Int = 0
+    }
+}
+
+class JavaStringSupplierConstructedCompanionHolder(val task: JavaStringSupplier) {
+    companion object : NullableStringLambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> String?): Int = 0
+    }
+}
+
+class JavaJoinedRunTaskConstructedCompanionHolder(val task: JavaJoinedRunTask) {
+    companion object : LambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> Unit): Int = 0
+    }
+}
+
+class GenericConstructedCompanionHolder(val task: GenericConstructedTask<String>) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class GenericNullableConstructedCompanionHolder(val task: GenericConstructedTask<String?>) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class GenericNoParameterMethodConstructedCompanionHolder(val task: JavaGenericNoParameterMethodTask) {
+    companion object : LambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> Unit): Int = 0
+    }
+}
+
+// members taking a type parameter bounded by a Java interface which is no functional interface, see #409:
+// of a generic method, also without parameters, or of no abstract method, to which no lambda is converted,
+// so that genericMethodSamShadowing.run { } calls neither, and every argument of the extension is taken by the member
+interface GenericMethodSamShadowedSupertype
+
+class GenericMethodSamShadowing : GenericMethodSamShadowedSupertype {
+    fun <U : JavaGenericMethodTask> run(x: U): Int = 0
+    fun <U : JavaGenericNoParameterMethodTask> runWithoutParameters(x: U): Int = 0
+}
+
+fun GenericMethodSamShadowedSupertype.run(x: JavaGenericMethodTask): Int = 1
+
+fun GenericMethodSamShadowedSupertype.runWithoutParameters(x: JavaGenericNoParameterMethodTask): Int = 1
+
+// members taking a functional interface, which Kotlin converts every value of the function type of the extension to, see #409,
+// like samMemberShadowing.run(task) of task: () -> Unit, also a lambda, or a reference,
+// unlike the function type of another return type, like samMemberShadowing.supply(task) of task: () -> String
+interface SamMemberShadowedSupertype
+
+class SamMemberShadowing : SamMemberShadowedSupertype {
+    fun run(x: Runnable): Int = 0
+    fun accept(x: JavaStringTask): Int = 0
+    fun take(x: GenericConstructedTask<String>): Int = 0
+    fun supply(x: Runnable): Int = 0
+}
+
+fun SamMemberShadowedSupertype.run(x: () -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.accept(x: (String?) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.take(x: (String) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.supply(x: () -> String): Int = 1
+
+// members taking suspend function types nested in a type argument, or given a reference to a suspend function, see #409,
+// like suspendTypeArgumentShadowing.all(tasks) of tasks: List<suspend () -> Unit>, or .run(::suspending), or .run(reference)
+// of reference: KSuspendFunction0<Unit>
+interface SuspendTypeArgumentShadowedSupertype
+
+class SuspendTypeArgumentShadowing : SuspendTypeArgumentShadowedSupertype {
+    fun all(x: Collection<suspend () -> Unit>): Int = 0
+    fun <U : suspend () -> Unit> each(x: Collection<U>): Int = 0
+    fun run(x: suspend () -> Unit): Int = 0
+}
+
+fun SuspendTypeArgumentShadowedSupertype.all(x: List<suspend () -> Unit>): Int = 1
+
+fun SuspendTypeArgumentShadowedSupertype.each(x: List<suspend () -> Unit>): Int = 1
+
+fun SuspendTypeArgumentShadowedSupertype.run(x: KSuspendFunction0<Unit>): Int = 1
 
 operator fun OperatorCompanionSupertype.plus(other: Int): Int = 1
 
