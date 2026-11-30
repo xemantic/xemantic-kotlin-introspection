@@ -9610,6 +9610,42 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve member of subclass of Java implementation of its interface declared again next to Kotlin member of less specific return type`() {
+        // the class has the single member of its single supertype, which kotlinc implements, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve implementation of Java class as member of its interface reached through Kotlin interface next to Kotlin member of less specific return type`() {
+        // like the interface declared again, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationStringFunctionWithNullableMember.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationStringFunctionWithNullableMember.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class giving type argument to Java implementation of its interface declared again next to generic Kotlin member`() {
+        // the join of the superclass merges the three, of the types of the Function, which kotlinc implements, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedGenericJavaFunctionImplementationDiamondWithNullableGenericMember.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedGenericJavaFunctionImplementationDiamondWithNullableGenericMember.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.TypeApplier
+            open fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve implementation of Java class as member of its interface declared again next to generic Kotlin member of less specific return type`() {
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableGenericMember.apply"
