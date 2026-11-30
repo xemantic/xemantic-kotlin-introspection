@@ -79,6 +79,42 @@ abstract class UnloadableInternalGenericImplementing : LoadableInternalGenericAb
 
 abstract class UnloadableInternalGenericImplementingSub : UnloadableInternalGenericImplementing()
 
+// a generic abstract member declared abstract again by a class which cannot be loaded, told once,
+// though of two JVM signatures, `ia(Object)` and `ia(String)`
+abstract class UnloadableInternalGenericReabstracting : LoadableInternalGenericAbstractBase<String>(), AbsentGreetingMarker {
+    internal abstract override fun ia(t: String): String
+}
+
+abstract class UnloadableInternalGenericReabstractingSub : UnloadableInternalGenericReabstracting()
+
+// a generic hidden member of a loadable interface, given a default by an interface which cannot be loaded,
+// of another JVM signature, `h(String)` of `h(Object)`, so that kotlinc 2.4.21 compiles a concrete subclass
+interface LoadableHiddenGenericFace<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+}
+
+interface UnloadableHiddenGenericImplementingFace : LoadableHiddenGenericFace<String>, AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: String): String = ""
+}
+
+abstract class UnloadableHiddenGenericImplementedSub : UnloadableHiddenGenericImplementingFace
+
+// and the other way round, a hidden default of a loadable interface declared abstract again by an interface which cannot be loaded,
+// "is not abstract and does not implement abstract member", as kotlinc 2.4.21 tells
+interface LoadableHiddenDefaultFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(): String = ""
+}
+
+interface UnloadableHiddenReabstractingFace : LoadableHiddenDefaultFace, AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(): String
+}
+
+abstract class UnloadableHiddenReabstractedSub : UnloadableHiddenReabstractingFace
+
 // a hidden member of a body of a loadable superclass, which implements the abstract one of an interface which cannot be loaded,
 // so that kotlinc compiles a concrete subclass, and the other way round, the default of such an interface next to an abstract one
 // of a loadable superclass, which kotlinc demands, "does not implement abstract base class member: fun h(): String"

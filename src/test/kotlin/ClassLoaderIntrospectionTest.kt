@@ -3372,6 +3372,77 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should tell generic internal member declared abstract again by class which cannot be loaded once`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val reabstracting = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstracting")
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstractingSub")
+
+        // then
+        // ia(t: String) of `ia(String)` and the ia(t: T) of the superclass, `ia(Object)`, are one member (#390)
+        reabstracting sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstracting [page 1/1]
+            abstract class UnloadableInternalGenericReabstracting : LoadableInternalGenericAbstractBase<String>, AbsentGreetingMarker {
+                // must implement internal: fun ia(t: String): String
+            }
+        """.trimIndent()
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstractingSub [page 1/1]
+            abstract class UnloadableInternalGenericReabstractingSub : UnloadableInternalGenericReabstracting {
+                // must implement internal: fun ia(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell generic hidden member of interface implemented by interface which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val face = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericImplementingFace")
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericImplementedSub")
+
+        // then
+        // h(t: String) implements h(t: T) of the interface given String, though of another JVM signature (#390)
+        face sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericImplementingFace [page 1/1]
+            interface UnloadableHiddenGenericImplementingFace : LoadableHiddenGenericFace<String>, AbsentGreetingMarker
+        """.trimIndent()
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenGenericImplementedSub [page 1/1]
+            abstract class UnloadableHiddenGenericImplementedSub : UnloadableHiddenGenericImplementingFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden default of interface declared abstract again by interface which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val face = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractingFace")
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractedSub")
+
+        // then
+        // kotlinc 2.4.21: "is not abstract and does not implement abstract member: fun h(): String" (#390)
+        face sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractingFace [page 1/1]
+            interface UnloadableHiddenReabstractingFace : LoadableHiddenDefaultFace, AbsentGreetingMarker {
+                // must implement hidden: fun h(): String
+            }
+        """.trimIndent()
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractedSub [page 1/1]
+            abstract class UnloadableHiddenReabstractedSub : UnloadableHiddenReabstractingFace {
+                // must implement hidden: fun h(): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not tell hidden member of interface which cannot be loaded implemented by body of superclass`() {
         // given
         val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
