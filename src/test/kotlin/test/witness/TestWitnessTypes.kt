@@ -253,3 +253,33 @@ interface WitnessComparableLeafKeyMap<V : WitnessComparableLeaf> : Map<V, V>
 abstract class WitnessComparableListLeaf : Comparable<WitnessComparableListLeaf>, List<WitnessComparableListLeaf>
 
 interface WitnessComparableListLeafKeyMap<V : WitnessComparableListLeaf> : Map<V, V>
+
+// also through an internal, or a protected, nested subclass, which a public subclass of its module might extend,
+// like the public Java JavaInternallyNestedSubclass of WitnessPrivatelyConstructedWithInternalSubclass.Nested, see #411,
+// as the internal constructors, see isOnlyDeclaredOtherThan
+
+abstract class WitnessPrivatelyConstructedWithInternalSubclass private constructor() {
+    internal abstract class Nested : WitnessPrivatelyConstructedWithInternalSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithInternalSubclassKeyMap<V : WitnessPrivatelyConstructedWithInternalSubclass> : Map<V, V>
+
+abstract class WitnessPrivatelyConstructedWithProtectedSubclass private constructor() {
+    protected abstract class Nested : WitnessPrivatelyConstructedWithProtectedSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithProtectedSubclassKeyMap<V : WitnessPrivatelyConstructedWithProtectedSubclass> : Map<V, V>
+
+// a V of List<String> makes a Map<V, String> a Map<List<T>, T> also next to a bound referring to more types
+// than the witnesses taken of them past MAX_WITNESS_TYPES, see #411
+
+interface WitnessThirdClosed
+
+interface WitnessFourthClosed
+
+interface WitnessFifthClosed
+
+interface WitnessStringValueDeeplyBoundedPairMap<
+    V,
+    W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
+> : Map<V, String>

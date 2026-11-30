@@ -14270,6 +14270,39 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver next to bound of five interfaces`() {
+        // V of List<String>, also past the witnesses taken of the many types the bound of W refers to, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueDeeplyBoundedPairMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of internal nested subclass`() {
+        // like abstract class Y : JavaInternallyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithInternalSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of protected nested subclass`() {
+        // like abstract class Y : JavaProtectedlyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithProtectedSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of privately constructed class keys without extension callable only on declared subclass`() {
         // no type can extend a class whose constructors are all private, see #386
         resolver.resolve(

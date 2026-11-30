@@ -9746,12 +9746,16 @@ internal class DefaultKotlinIntrospector(
                 .filter { it.refersOnlyTo { false } }
         }
         // the ones derived from the receiver last, not to push a type of a bound past MAX_WITNESS_TYPES
-        val allCandidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + receiverDerivedTypes())
+        val derivedTypes = receiverDerivedTypes()
+        val allCandidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + derivedTypes)
             .distinctBy { it.structureKey() }
         val candidates = allCandidates.take(MAX_WITNESS_TYPES)
-        // the ones past MAX_WITNESS_TYPES, like a type derived from the receiver next to many types of the bounds, see #411,
+        // the ones past MAX_WITNESS_TYPES, the ones derived from the receiver first, so that the many types of the bounds,
+        // like of W : Pair<Comparable<A>, Pair<Comparable<B>, …>>, leave room for them, see #411,
         // given only to the type parameters whose bounds referring to no type parameter they satisfy
-        val overflowCandidates = allCandidates.drop(MAX_WITNESS_TYPES).take(MAX_WITNESS_TYPES)
+        val overflowCandidates = allCandidates.drop(MAX_WITNESS_TYPES)
+            .sortedBy { candidate -> derivedTypes.none { it.structureKey() == candidate.structureKey() } }
+            .take(MAX_WITNESS_TYPES)
         // told once for these candidates, like the witnesses, as the supertypes they are matched with are the same
         return witnessed.getOrPut((candidates + overflowCandidates).joinToString(" ") { it.structureKey() }) {
             // the classes the supertypes, and the witnesses, refer to, other than the built-in types
@@ -10219,7 +10223,7 @@ internal class DefaultKotlinIntrospector(
      * unless it is a subtype of all of them, nor a class extending it, like of a sealed class, or interface,
      * as kotlinc rejects extending one from another module, but through its sealed subclasses,
      * nor of a final class, an enum class, an object, nor of a class whose constructors are all private, see #386,
-     * unless a nested class another module can see, which is no inner one, extends it, and can be extended in turn, see #411,
+     * unless a nested class which is not private, nor inner, extends it, and can be extended in turn, see #411,
      * also of a Java class, see [isOnlyDeclaredOtherThanAsJava], while one whose constructors are internal is not told,
      * as a public open subclass its module declares, which no index tells, makes it extendable, like `abstract class Sub : Base()`,
      * as far as the classes can be loaded, while a final class of the [names] which is no subtype of the others is told
@@ -10229,7 +10233,7 @@ internal class DefaultKotlinIntrospector(
         if (names.all { isSubclass(metadataName, it) }) return false
         val found = findClassByMetadataName(metadataName) ?: return false
         val declared = found.kmClass ?: return isOnlyDeclaredOtherThanAsJava(found, metadataName, names, depth)
-        // the nested classes, also the ones nested in them, which another module can see, see nestedSubclassesOf
+        // the nested classes, also the ones nested in them, but the private ones, and the ones nested in them
         fun visibleNestedClasses(outer: String, kmClass: KmClass, nestingDepth: Int): List<String> =
             if (nestingDepth >= MAX_SEALED_DEPTH) emptyList() else kmClass.nestedClasses.flatMap { simpleName ->
                 val name = "$outer.$simpleName"
@@ -10237,7 +10241,9 @@ internal class DefaultKotlinIntrospector(
                 when {
                     // one which cannot be loaded might extend it
                     nested == null -> listOf(name)
-                    nested.visibility != Visibility.PUBLIC -> emptyList()
+                    // but an internal, or a protected, one, which a public subclass of its module might extend,
+                    // like a Java one, as the internal constructors, see #411
+                    nested.visibility in PRIVATE_VISIBILITIES -> emptyList()
                     else -> listOf(name) + visibleNestedClasses(name, nested, nestingDepth + 1)
                 }
             }
@@ -10247,7 +10253,7 @@ internal class DefaultKotlinIntrospector(
             declared.kind == ClassKind.INTERFACE || declared.kind == ClassKind.ANNOTATION_CLASS -> false
             declared.kind != ClassKind.CLASS || declared.modality == Modality.FINAL -> true
             // of private constructors only, extended only within the class, like by its nested classes, see #411,
-            // so only through a nested subclass another module can see, which is no inner one, and which a type of it can extend in turn
+            // so only through a nested subclass which is not private, nor inner, and which a type of it can extend in turn
             else -> declared.constructors.isNotEmpty() && declared.constructors.all { it.visibility in PRIVATE_VISIBILITIES } &&
                 depth < MAX_SEALED_DEPTH && visibleNestedClasses(metadataName, declared, nestingDepth = 0).all { nested ->
                     val nestedClass = findClassByMetadataName(nested)?.let { it.kmClass ?: it.javaClassHeader }
@@ -10269,7 +10275,8 @@ internal class DefaultKotlinIntrospector(
             when {
                 clazz.isInterface || clazz.isAnnotation -> false
                 Modifier.isFinal(clazz.modifiers) || clazz.isEnum -> true
-                else -> clazz.declaredConstructors.all { Modifier.isPrivate(it.modifiers) } && depth < MAX_SEALED_DEPTH &&
+                // but the synthetic one javac for Java 8 adds for the nested classes to call a private one, see #411
+                else -> clazz.declaredConstructors.filterNot { it.isSynthetic }.all { Modifier.isPrivate(it.modifiers) } && depth < MAX_SEALED_DEPTH &&
                     javaNestedClassesOf(clazz, nestingDepth = 0).all { nested ->
                         !clazz.isAssignableFrom(nested) || (!Modifier.isStatic(nested.modifiers) && !nested.isInterface) ||
                             isOnlyDeclaredOtherThan(kotlinClassName(nested), names, depth + 1)

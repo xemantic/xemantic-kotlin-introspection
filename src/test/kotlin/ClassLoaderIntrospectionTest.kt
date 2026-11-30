@@ -1755,6 +1755,35 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should resolve map of keys of privately constructed Java class compiled for Java 8 without extension callable only on declared subclass`() {
+        // given
+        val classLoader = URLClassLoader(
+            (isolatedTestFixtures + testFixtures("java8TestFixtures")).map { it.toURI().toURL() }.toTypedArray(),
+            javaClass.classLoader
+        )
+        val introspector = KotlinIntrospector(classLoader)
+
+        // when
+        val privatelyConstructed = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.Java8PrivatelyConstructedKeyMap",
+            pageSize = 10000
+        )
+        val withOpenSubclass = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.Java8PrivatelyConstructedWithOpenSubclassKeyMap",
+            pageSize = 10000
+        )
+
+        // then - the synthetic constructor javac adds for the final nested subclass, which is not private,
+        // does not make the class extendable, see #411, unlike its open nested subclass
+        privatelyConstructed should {
+            have(lines().none { ".absentSameComparables()" in it })
+        }
+        withOpenSubclass should {
+            have(lines().any { ".absentSameComparables()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve map whose other supertype refers to a class missing from the classpath without witnesses`() {
         // given
         val introspector = introspectorWithoutAbsentClass()

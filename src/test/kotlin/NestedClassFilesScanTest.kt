@@ -244,7 +244,12 @@ class NestedClassFilesScanTest {
     fun `should skip nested class files of Java class compiled for Java 8 declared by class files read`() {
         // given
         val root = tempDir.resolve("classes")
-        java8TestFixtures.forEach { dir -> dir.copyRecursively(root.toFile()) }
+        // only the class files of Java8Outer, not of the other Java 8 fixtures
+        java8TestFixtures.forEach { dir ->
+            dir.walkTopDown().filter { it.isFile && it.name.startsWith("Java8Outer") }.forEach {
+                it.copyTo(root.resolve(it.relativeTo(dir).path).toFile())
+            }
+        }
 
         // when
         val skipping = scan(root)
