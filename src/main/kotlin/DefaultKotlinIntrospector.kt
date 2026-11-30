@@ -14317,7 +14317,8 @@ internal class DefaultKotlinIntrospector(
      * `fun interface Task<T> { fun run(t: T) }`, of the type arguments substituted, invariant ones only,
      * or `null` if it is not one, like an interface which is no fun interface, or its abstract method is not told:
      * of a Java interface, see [javaSamFunctionType],
-     * of a Kotlin fun interface, declaring it, extending `Any` only, without a receiver, context parameters, or type parameters.
+     * of a Kotlin fun interface, also of type parameters, declaring it, extending `Any` only,
+     * the method of no receiver, context parameters, or type parameters of its own.
      */
     private fun samFunctionType(type: KmType): KmType? {
         val name = (type.classifier as? KmClassifier.Class)?.name ?: return null
@@ -14357,7 +14358,9 @@ internal class DefaultKotlinIntrospector(
      * given the [typeArguments], see [samFunctionType], or `null` if it is not told to be one, like of a generic method,
      * to which Kotlin converts no lambda, also of no parameters, like `<T> void run()`, see #409.
      * The same method inherited from several interfaces, like `run()` of `JAB extends JA, JB`, is one,
-     * of the most specific return type, but of no types of the type variables then.
+     * of the most specific return type, but of no types of the type variables then, and only when the joined methods
+     * agree on the nullability of their types, as K2 types it by the one telling it, like `() -> String` of `String get()`
+     * joined with `@NotNull String get()`, see #409.
      * A platform type, like the `String!` of `void run(String)`, is the type of the most values it is converted from:
      * not nullable as a parameter, nullable as the return type, like of `(String) -> Unit`, or `() -> String?`,
      * but the platform types of a JDK class, of a method overriding another one, and of a method a Kotlin interface declares,
@@ -14380,6 +14383,25 @@ internal class DefaultKotlinIntrospector(
         // the type variables of the clazz only, which the type arguments are given for
         if (method.declaringClass != clazz && method.declaringClass.typeParameters.isNotEmpty()) return null
         val scope = ReflectedTypeParameters(clazz.typeParameters.withIndex().associate { (index, typeVariable) -> typeVariable.name to index })
+        // the types of each of the joined methods, which K2 merges by the nullability one of them tells, see #409
+        val joined = abstract.map { javaSamTypes(it, scope) ?: return null }
+        val (parameters, returnType) = joined[abstract.indexOf(method)]
+        val isAgreed = joined.all { (otherParameters, otherReturnType) ->
+            otherParameters.map { it.structureKey() } == parameters.map { it.structureKey() } &&
+                otherReturnType.isNullable == returnType.isNullable &&
+                (otherReturnType.classifier != returnType.classifier || otherReturnType.structureKey() == returnType.structureKey()) &&
+                (otherReturnType.classifier == returnType.classifier || (otherReturnType.arguments.isEmpty() && returnType.arguments.isEmpty()))
+        }
+        if (!isAgreed) return null
+        val substitution = typeArguments.withIndex().associate { (index, type) -> index to type }
+        return parameters.map { it.substituted(substitution) } to returnType.substituted(substitution)
+    }
+
+    /**
+     * The types of the parameters, and the return type, of the abstract [method] of a Java functional interface,
+     * see [javaSamFunctionType], of the type variables of its class in the [scope], or `null` if they are not told.
+     */
+    private fun javaSamTypes(method: Method, scope: ReflectedTypeParameters): Pair<List<KmType>, KmType>? {
         val function = method.toKmJavaFunction(scope, isFinalClass = false)
         val declaring = method.declaringClass
         val isPlatformTold = !declaring.isJdkClass && !declaring.isAnnotationPresent(Metadata::class.java) &&
@@ -14390,9 +14412,8 @@ internal class DefaultKotlinIntrospector(
             val isPlatform = isPlatformTold && !javaNullabilityTold(method, position)("")
             return if (isPlatform) copy().also { it.isNullable = position == null } else this
         }
-        val substitution = typeArguments.withIndex().associate { (index, type) -> index to type }
-        val parameters = function.valueParameters.mapIndexed { position, parameter -> parameter.type.converted(position).substituted(substitution) }
-        return parameters to function.returnType.converted(position = null).substituted(substitution)
+        return function.valueParameters.mapIndexed { position, parameter -> parameter.type.converted(position) } to
+            function.returnType.converted(position = null)
     }
 
     // the abstract methods of the Java interface, but the ones of the public methods of Object, like equals(Object) of Comparator,

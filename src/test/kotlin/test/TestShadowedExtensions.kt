@@ -29,10 +29,14 @@ import com.xemantic.kotlin.introspection.test.other.JavaInvokedKotlinSubTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTaskOf
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedVarargTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedRunTask
+import com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaStringSupplier
 import com.xemantic.kotlin.introspection.test.other.JavaStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaSyntheticShadowingBase
+import com.xemantic.kotlin.introspection.test.other.JavaTwoMethodTask
 import kotlin.reflect.KCallable
 import kotlin.reflect.KFunction
 import kotlin.reflect.KFunction1
@@ -1241,22 +1245,30 @@ class GenericNoParameterMethodConstructedCompanionHolder(val task: JavaGenericNo
 }
 
 // members taking a type parameter bounded by a Java interface which is no functional interface, see #409:
-// of a generic method, also without parameters, or of no abstract method, to which no lambda is converted,
+// of a generic method, also without parameters, of no abstract method, or of two abstract methods, to which no lambda is converted,
 // so that genericMethodSamShadowing.run { } calls neither, and every argument of the extension is taken by the member
 interface GenericMethodSamShadowedSupertype
 
 class GenericMethodSamShadowing : GenericMethodSamShadowedSupertype {
     fun <U : JavaGenericMethodTask> run(x: U): Int = 0
     fun <U : JavaGenericNoParameterMethodTask> runWithoutParameters(x: U): Int = 0
+    fun <U : JavaNoAbstractMethodTask> runNone(x: U): Int = 0
+    fun <U : JavaTwoMethodTask> runEither(x: U): Int = 0
 }
 
 fun GenericMethodSamShadowedSupertype.run(x: JavaGenericMethodTask): Int = 1
 
 fun GenericMethodSamShadowedSupertype.runWithoutParameters(x: JavaGenericNoParameterMethodTask): Int = 1
 
+fun GenericMethodSamShadowedSupertype.runNone(x: JavaNoAbstractMethodTask): Int = 1
+
+fun GenericMethodSamShadowedSupertype.runEither(x: JavaTwoMethodTask): Int = 1
+
 // members taking a functional interface, which Kotlin converts every value of the function type of the extension to, see #409,
 // like samMemberShadowing.run(task) of task: () -> Unit, also a lambda, or a reference,
-// unlike the function type of another return type, like samMemberShadowing.supply(task) of task: () -> String
+// unlike the function type of another return type, like samMemberShadowing.supply(task) of task: () -> String,
+// or of the nullability the other one of the joined methods of a functional interface tells, see #409,
+// like samMemberShadowing.getJoined(task) of task: () -> String?, or .acceptJoined(task) of task: (String) -> Unit
 interface SamMemberShadowedSupertype
 
 class SamMemberShadowing : SamMemberShadowedSupertype {
@@ -1264,6 +1276,8 @@ class SamMemberShadowing : SamMemberShadowedSupertype {
     fun accept(x: JavaStringTask): Int = 0
     fun take(x: GenericConstructedTask<String>): Int = 0
     fun supply(x: Runnable): Int = 0
+    fun getJoined(x: JavaJoinedNotNullStringGetter): Int = 0
+    fun acceptJoined(x: JavaJoinedNullableStringTask): Int = 0
 }
 
 fun SamMemberShadowedSupertype.run(x: () -> Unit): Int = 1
@@ -1273,6 +1287,10 @@ fun SamMemberShadowedSupertype.accept(x: (String?) -> Unit): Int = 1
 fun SamMemberShadowedSupertype.take(x: (String) -> Unit): Int = 1
 
 fun SamMemberShadowedSupertype.supply(x: () -> String): Int = 1
+
+fun SamMemberShadowedSupertype.getJoined(x: () -> String?): Int = 1
+
+fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int = 1
 
 // members taking suspend function types nested in a type argument, or given a reference to a suspend function, see #409,
 // like suspendTypeArgumentShadowing.all(tasks) of tasks: List<suspend () -> Unit>, or .run(::suspending), or .run(reference)

@@ -3199,6 +3199,46 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve member of type parameter bounded by Java interface of no abstract method without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runNone") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runNone [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask> runNone(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of two abstract methods without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runEither") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runEither [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaTwoMethodTask> runEither(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining platform and not null return types with extension taking nullable return type`() {
+        // samMemberShadowing.getJoined(task) of task: () -> String? calls the extension,
+        // as K2 types the joined get() by the @NotNull one, () -> String, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.getJoined") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.getJoined [page 1/1]
+            fun getJoined(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.getJoined(x: () -> String?): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining platform and nullable parameter types with extension taking not null parameter`() {
+        // samMemberShadowing.acceptJoined(task) of task: (String) -> Unit calls the extension,
+        // as K2 types the joined run(String) by the @Nullable one, (String?) -> Unit, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptJoined") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptJoined [page 1/1]
+            fun acceptJoined(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve member taking collection of suspend function type without extension taking list of it`() {
         // a List<suspend () -> Unit> is a Collection<suspend () -> Unit>, also as its supertype tells it, see #409
         resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.all") sameAsKotlin """
