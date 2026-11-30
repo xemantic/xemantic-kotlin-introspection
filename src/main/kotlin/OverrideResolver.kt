@@ -1678,23 +1678,18 @@ internal class OverrideResolver(
 
     /**
      * Reads the JVM methods of the [owner], see [Overridables.ownerJvmMethods], from its [classFile], if already read,
-     * or else when needed, capturing only its name, whether it might have DefaultImpls, the name of its companion object,
-     * the [relocation], and the [classFile],
+     * or else when needed, capturing only its name, whether it might have DefaultImpls, the [relocation], and the [classFile],
      * as the overridables are cached.
      */
     private fun ownerJvmMethods(owner: Owner, relocation: Relocation?, classFile: OwnerClassFile?): FinalOnce<OwnerJvmMethods?> {
         val ownerName = owner.name
         val hasDefaultImpls = owner.kmClass.mayHaveDefaultImpls
-        val companionObject = owner.kmClass.companionObject
         return FinalOnce {
             // a transient failure is marked on this thread by the lookup failing, telling the caller not to cache
             val failureCount = transientFailures.count()
             // the descriptors of a relocated class file, compared with the JVM signatures of its metadata, which are not,
             // also as they are, as a type of a package starting like the relocation prefix might not be relocated
-            val ownerClassFile = classFile ?: readClassBytesByMetadataName(ownerName).let { bytes ->
-                val declared = declaredMethods(ownerName, bytes?.let { readClass(it)?.methods })
-                ownerClassFile(ownerName, bytes, withoutCompanionDelegates(ownerName, companionObject, declared))
-            }
+            val ownerClassFile = classFile ?: ownerClassFile(ownerName)
             val jvmMethods = jvmMethods(ownerName, hasDefaultImpls, ownerClassFile)?.let { methods ->
                 OwnerJvmMethods(
                     if (relocation == null) methods else methods.flatMapTo(HashSet()) { listOf(it, relocation.unlocatedDescriptor(it)) },
@@ -1784,9 +1779,9 @@ internal class OverrideResolver(
      * also of their `@JvmOverloads`, each delegating to the method of the companion object of the same name and descriptor,
      * which is then the JVM method of a member of the companion object, never of the class itself,
      * as a class cannot declare two methods of the same name and descriptor:
-     * so that they are neither the JVM methods of no member, see [hasOwnerJvmMethodOfNoMember],
-     * nor keep a class they name from being told relocated alone, see [relocation],
-     * unless the signatures of the companion object do not explain them then.
+     * so that they do not keep a class they name from being told relocated alone, see [relocation],
+     * unless the signatures of the companion object do not explain them then,
+     * while they are still JVM methods of the class otherwise, like next to a member of their shape, see [isShrunk].
      * The class file of the companion object is read only when the class declares a static method which might be such one.
      */
     private fun withoutCompanionDelegates(
@@ -2541,7 +2536,10 @@ internal class OverrideResolver(
     ): OwnerRelocation {
         val own = owner.relocation
         if (builtinClasses()[owner.kmClass.name] === owner.kmClass) return OwnerRelocation(own)
-        fun classFile(declared: List<DeclaredMethod>?) = if (reader.isRead) ownerClassFile(owner.name, reader.bytes, declared) else null
+        // the JVM methods of the owner, compared with its members, keep the static methods of the companion object,
+        // which keep a member next to one of its shape from being taken for a shrunk override, see isShrunk
+        fun classFile(declared: List<DeclaredMethod>?) =
+            if (reader.isRead) ownerClassFile(owner.name, reader.bytes, declared?.plus(reader.companionDelegates())) else null
         val jvmSupertypes = jvmSupertypeNames(owner.name) { reader.content() }
             ?: return OwnerRelocation(own, classFile(reader.declaredMethods()))
         val metadataSupertypes = owner.kmClass.relocatableSupertypes()
@@ -2766,31 +2764,39 @@ internal class OverrideResolver(
             return OwnerRelocation(relocation, classFile(declared), hasDependencies = true)
         }
 
-        val relocatedApart = told(apartCandidates)
-        if (apartCandidates.isEmpty()) return relocatedApart
-        // only when every JVM method naming such a class is the one of a signature then: when the relocation tells too little
-        // of its other classes, like of on(Ls/ext/Event;Ls/lib/ev/Event;)V, with nothing telling p/ext/ relocated to s/ext/,
-        // or when a JVM method naming it is the one of no member, but for a compiler helper, the class is not told, as before
-        // a JVM method of a @JvmOverloads function, or constructor, is the one of a member too, see jvmOverloads
-        val apartNames = apartCandidates.mapTo(HashSet()) { it.second }
+        if (apartCandidates.isEmpty()) return told(apartCandidates)
         val signatureSet = signatures.toHashSet()
         val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloads() }
-        val isExplaining = declared.orEmpty().asSequence().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
-            .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
-            .all { jvmMethod ->
-                relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
-            }
-        // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature
         val companion by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.companionObject?.let { declaration("${owner.name}.$it").kotlin } }
         val companionSignatures by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmSignatures().orEmpty().toHashSet() }
         val companionOverloads by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmOverloads() }
-        val isExplainingDelegates = isExplaining && delegates.asSequence().map { it.name + it.descriptor }
-            .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
-            .all { jvmMethod ->
-                relocatedApart.relocation?.unlocatedDescriptor(jvmMethod)
-                    .let { it in companionSignatures || companionOverloads?.contains(it) == true }
-            }
-        return if (isExplainingDelegates) relocatedApart else told(emptyList())
+        fun toldApart(candidates: List<Pair<String, String>>): OwnerRelocation {
+            val relocatedApart = told(candidates)
+            // only when every JVM method naming such a class is the one of a signature then: when the relocation tells too little
+            // of its other classes, like of on(Ls/ext/Event;Ls/lib/ev/Event;)V, with nothing telling p/ext/ relocated to s/ext/,
+            // or when a JVM method naming it is the one of no member, but for a compiler helper, the class is not told, as before
+            // a JVM method of a @JvmOverloads function, or constructor, is the one of a member too, see jvmOverloads
+            val apartNames = candidates.mapTo(HashSet()) { it.second }
+            val isExplaining = declared.orEmpty().asSequence().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
+                .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
+                .all { jvmMethod ->
+                    relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
+                }
+            if (!isExplaining) return told(emptyList())
+            // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature,
+            // or else the classes such a static method names are not told relocated alone, like next to any other static method,
+            // see staticClassNames, while the other ones still are
+            val unexplainedNames = delegates.asSequence().map { it.name + it.descriptor }
+                .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
+                .filter { jvmMethod ->
+                    relocatedApart.relocation?.unlocatedDescriptor(jvmMethod)
+                        .let { it !in companionSignatures && companionOverloads?.contains(it) != true }
+                }
+                .flatMapTo(HashSet()) { methodClassNames(it) }
+            if (unexplainedNames.isEmpty()) return relocatedApart
+            return toldApart(candidates.filter { it.second !in unexplainedNames })
+        }
+        return toldApart(apartCandidates)
     }
 
     /**
@@ -3386,7 +3392,9 @@ internal class OverrideResolver(
             if (jvmMethod in overloads) return true
             if (mangledOverloads.isEmpty()) return false
             if (jvmMethod in mangledOverloads) return true
-            val descriptor = jvmMethod.substring(jvmMethod.indexOf('('))
+            val descriptorStart = jvmMethod.indexOf('(')
+            if (descriptorStart < 0) return false
+            val descriptor = jvmMethod.substring(descriptorStart)
             return mangledOverloads.any { overload ->
                 overload.endsWith(descriptor) && jvmMethod.startsWith(overload.removeSuffix(descriptor) + "-")
             }
