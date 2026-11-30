@@ -2912,12 +2912,23 @@ internal class DefaultKotlinIntrospector(
                     // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
                     // like the setP(p: T) of a DN<T> : G<T?> for the T getP() of G<T> given T?, whatever T is given then,
                     // unless a generic Java class below DN passes its type variable on, read as a platform type then (#405)
+                    // and a definitely non-null one, like setP(p: T & Any), also none of an unbounded type parameter
+                    // of the class, like the W of LB<W> : DB<W>, read as a platform type, unlike of a W : Any, whatever passes it on
                     if (setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
-                        declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable &&
-                        !declaredType.isDefinitelyNonNull && getterType.type.isNullable &&
-                        !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)
+                        declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable
                     ) {
-                        return false
+                        // and a bare one sets none of an unbounded type parameter of the class told not null,
+                        // like the W & Any of a @NotNull T getP() of G<T> given W, which kotlinc sets only by a setP(p: T & Any)
+                        val getter = getterType.type
+                        val isGetterNotNull = getter.isDefinitelyNonNull || (getterType.isJava && getterType.isNullabilityTold(""))
+                        val isOfNullableTypeParameter = getter.isNullableTypeParameterOf(members.kmClass)
+                        val isRejected = if (declaredType.isDefinitelyNonNull) {
+                            getter.isNullable || (isOfNullableTypeParameter && !isGetterNotNull)
+                        } else {
+                            (getter.isNullable && !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
+                                (isOfNullableTypeParameter && isGetterNotNull)
+                        }
+                        if (isRejected) return false
                     }
                     inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
                 } else {
@@ -2941,6 +2952,17 @@ internal class DefaultKotlinIntrospector(
      * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
      * or whether the [superclass] is not one of the superclasses.
      */
+    /**
+     * Whether the type is of a type parameter of the [kmClass], which may stand for a nullable type,
+     * like an unbounded `W`, or a `W : CharSequence?`, unlike a `W : Any`,
+     * referred to by the id standing for it in a member the class inherits, see [inheritingTypeParameterId].
+     */
+    private fun KmType.isNullableTypeParameterOf(kmClass: KmClass): Boolean {
+        val id = (classifier as? KmClassifier.TypeParameter)?.id ?: return false
+        val typeParameter = kmClass.typeParameters.firstOrNull { inheritingTypeParameterId(it.id) == id } ?: return false
+        return typeParameter.upperBounds.all { it.isNullable }
+    }
+
     private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
         if (inheriting == null || superclass == null) return false
         return reflectedValue(default = true) {
