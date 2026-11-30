@@ -11773,13 +11773,18 @@ internal class DefaultKotlinIntrospector(
             // like MutableList<Nothing> as MutableList<out T> of T of Nothing, Any? as in Any?, and in Nothing as out Any?,
             // as it captures them, see alternativeProjectionOf, #403,
             // but for a type parameter of the extension it pins to Nothing, which occurs elsewhere too, like T of
-            // W2p<MutableList<out T>, T> for W2p<MutableList<Nothing>, V>, where V, a subtype of T, can only be Nothing then
+            // W2p<MutableList<out T>, T> for W2p<MutableList<Nothing>, V>, where V, a subtype of T, can only be Nothing then,
+            // or for a type parameter of the class, like V of MutableList<V> compared with the MutableList<out Nothing>
+            // T of W2<T & Any, T> is inferred from too, for W2<MutableList<out Nothing>, MutableList<V>>, see typeMatcher,
+            // also while the bounds are checked, whose types of the class take the place of the ones of the extension
             if (declaredVariance == KmVariance.INVARIANT && actual.type != null) {
                 alternativeProjectionOf(actualVariance, actualType)?.let { (alternativeVariance, alternativeType) ->
                     val composed = variance.compose(expectedVariance)
                     if (alternativeVariance == expectedVariance && (!alternativeType.isNothing || !expectedType.isNullable) &&
                         (!alternativeType.isNothing || composed == KmVariance.OUT ||
-                            typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList()).all { it !in typeParameters || occursOnce(it) })
+                            (!isRememberingTypesMatched && boundsChecked.isEmpty() &&
+                                typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList())
+                                    .all { it in typeParameters && it != receiverTypeParameterId && occursOnce(it) }))
                     ) {
                         return matches(expectedType, alternativeType, composed, isStrict)
                     }

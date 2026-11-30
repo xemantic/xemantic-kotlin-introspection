@@ -14840,6 +14840,17 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of pair of out Nothing and list of type parameter without extension pinning type parameter of class to Nothing`() {
+        // T & Any of MutableList<out Nothing>, and T of MutableList<V>, make V only Nothing, which does not count, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingThroughPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNotNullFirstPair()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of same type parameter without extension callable only with Nothing`() {
         // V is a T : Enum<T>, and a subtype of the final String, which only Nothing is, while V of String is a T : Comparable<T>
         resolver.resolve(

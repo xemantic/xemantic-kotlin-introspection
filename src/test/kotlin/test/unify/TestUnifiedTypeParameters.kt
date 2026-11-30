@@ -258,3 +258,10 @@ interface UnifiedNumberPair<V : Number> : UnifiedPair<V, V>
 fun <T, U> UnifiedPair<T, U>.unifiedSerializableLists() where T : java.io.Serializable, T : java.util.AbstractList<String> {}
 
 fun <T, U> UnifiedPair<T, U>.unifiedSerializableNumbers() where T : java.io.Serializable, T : Number {}
+
+// nor where it pins a type parameter of the class to Nothing, like V of MutableList<V>, the T of UnifiedPair<T & Any, T>,
+// which is the MutableList<out Nothing> as well, see #403
+
+interface UnifiedOutNothingThroughPair<V> : UnifiedPair<MutableList<out Nothing>, MutableList<V>>
+
+fun <T> UnifiedPair<T & Any, T>.unifiedNotNullFirstPair() {}
