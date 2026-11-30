@@ -8734,6 +8734,39 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java array in its own types next to Java interface reached twice through Java interface passing its type parameter`() {
+        // kotlinc takes the acceptAll(T) given String[] along the first path through JavaTypedAllAcceptorMidInterface,
+        // an Array<(out) String!>!, not the Array<String?> a Kotlin class gives along the second one
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaGivenArrayMidNullableArrayMidNotNullArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaGivenArrayMidNullableArrayMidNotNullArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member given array in its own types next to Java interface reached first through Kotlin interface`() {
+        // kotlinc takes the invariant Array<String?>! given along the first path, through the Kotlin interface,
+        // not the String @Nullable [] a Java interface gives along the second, nearer one: an Array<String> value is rejected
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor
+            open fun acceptAll(arg0: Array<String?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve open Kotlin member in its own types next to Java interface array of nullable elements below Java subclass`() {
+        // the @Nullable String[] contributed first is an Array<(out) String?>!, whose (out) the Array<out String?> keeps,
+        // unlike the invariant Array<String?>, which an Array<String> value is not passed to, though kotlinc accepts acceptAll(null) too
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OpenOutNullableStringArrayAcceptor
+            open fun acceptAll(values: Array<out String?>)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve open Kotlin member in types of Java interface member declared before it below Java subclass`() {
         // like for the class joining them, the List<Integer> contributed first tells the types of the take(values: List<Int>)
         // implementing it, also below a Java subclass of the join: take(null) compiles

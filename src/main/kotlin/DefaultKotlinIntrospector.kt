@@ -4099,6 +4099,14 @@ internal class DefaultKotlinIntrospector(
          */
         var kotlinClassGivenPositions: Set<Int> = emptySet()
 
+        // whether a value parameter of the member is a Java array of nullable elements, which kotlinc takes projected (out),
+        // see isFlexibleArrayAt, like the Array<(out) String?>! of a @Nullable String[]
+        val hasFlexibleNullableArray: Boolean
+            get() = (member as? Member.Function)?.function?.valueParameters?.indices?.any { position ->
+                isFlexibleArrayAt(position) &&
+                    (member as Member.Function).function.valueParameters[position].type.arguments.singleOrNull()?.type?.isNullable == true
+            } == true
+
         // whether the value parameter at the position of the member of a Java class is an array of Java, no vararg, which kotlinc
         // takes projected (out), like the Array<(out) String?>! of a @Nullable String[], also of a type parameter of its class
         // given by a Java class, unlike one given by a Kotlin class, see kotlinClassGivenPositions
@@ -5720,6 +5728,24 @@ internal class DefaultKotlinIntrospector(
         // the classes of the targets reached from the inheriting class, depth-first in the order of declaration
         // of the direct supertypes, by the first path to each, by the positions among the direct supertypes,
         // once passing a platform giver, and once not, not walked through
+        // whether the class of the [target] name is reached along more than one path of the direct supertypes,
+        // or the walk is too long to tell
+        fun isReachedAlongSeveralPaths(target: String): Boolean {
+            var paths = 0
+            var steps = 0
+            fun walk(name: String): Boolean {
+                for (supertype in directSupertypes[name].orEmpty()) {
+                    if (++steps > 10_000) return true
+                    if (supertype == target) {
+                        if (++paths > 1) return true
+                    } else if (walk(supertype)) {
+                        return true
+                    }
+                }
+                return false
+            }
+            return walk(kmClass.name)
+        }
         fun reaches(targets: Set<String>): List<Reach> {
             val reaches = ArrayList<Reach>()
             val visited = HashSet<Pair<String, Boolean>>()
@@ -6576,7 +6602,7 @@ internal class DefaultKotlinIntrospector(
                 // joining them, like the List<Integer> of a Java interface the take(values: List<Int>) of an open Kotlin class,
                 // so that take(null) compiles, unlike the member of a Kotlin interface, which keeps its own types there
                 val isAbove = mergedAbove.any { it === head }
-                val picked = if (!isAbove || !head.isVarargLike(candidate) || isKotlinClassMember(candidate)) head else {
+                val picked = if (!isAbove || !head.isVarargLike(candidate) || isKotlinClassMember(candidate) && !head.hasFlexibleNullableArray) head else {
                     ordered.firstOrNull { it !== head && groups[it] === head } ?: return@forEach
                 }
                 if (picked === candidate || candidate.jvmMethod != null || candidate.declarations is BuiltinClass ||
@@ -6639,9 +6665,10 @@ internal class DefaultKotlinIntrospector(
             // like the @Nullable String[] of a Java interface next to the String[] of a Java class, which an Array<String> is passed to
             fun isTakingTypesOfSameForm(picked: InheritedCandidate, candidate: InheritedCandidate): Boolean {
                 if (picked.isKeptApartByGivenElementsFrom(candidate) || picked.isKeptApartByToldNullabilityFrom(candidate)) return false
-                // nor of a generic class reached through several classes, which may give it other type arguments, as kotlinc takes
-                // the ones of the first path, like the JI_G of `JIG_A, JI_G<Array<String?>>`, where JIG_A extends JI_G<String[]>
-                if (reaches(setOf(picked.name)).mapTo(HashSet()) { it.giver }.size > 1) return false
+                // nor of a generic class reached along several paths, which may give it other type arguments, as kotlinc takes
+                // the ones of the first path, like the JI_G of `JIG_A, JI_G<Array<String?>>`, where JIG_A extends JI_G<String[]>,
+                // also through the same Java class passing its type parameter on, like JMid of `JIMG_A, JMid<Array<String?>>`
+                if (isReachedAlongSeveralPaths(picked.name)) return false
                 val parameters = (picked.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
                 val own = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
                 if (parameters.size != own.size) return false
