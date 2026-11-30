@@ -200,9 +200,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `C01<K, V : K> : Box<K>` with `fun <T : List<T>?> Box<T?>.f()` compiles only as `C01<SL1?, SL1>` (`interface SL1 : List<SL1>`),
   and 36 rows of the #334 sweep judged callable only with `Nothing` compile with such types, or a self-referring `interface Y : A29<Y>, Comparable<Y>` (#386).
 
-- A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module:
-  `abstract class Base internal constructor()` next to `abstract class Sub : Base()` lets a user declare `Y : Sub(), List<Y>, Comparable<Y>` for a `V : Base`,
-  and no index tells such subclasses, so only private constructors make a class undeclarable elsewhere, see `isOnlyDeclaredOtherThan` (#386).
+- A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module, see `isOnlyDeclaredOtherThan` (#386).
+
+- A probe declaring a type of both `CharSequence` and a `Collection`, like `interface Y : L, Set<Y>, CharSequence`, fails with `must override 'isEmpty'`,
+  as `isEmpty()` is a member of both — declare it, `{ override fun isEmpty(): Boolean }`, or the sweep judges the row as rejected (#411).
+
+- kotlinc running out of memory on a large probe file, like 39000 lines, prints `exception: java.lang.OutOfMemoryError` and no `error:` line,
+  so a judge taking the probes with no error as compiling takes all of them — keep the batches to a few thousand probes, and stop on `exception:`.
 
 - Kotlin never passes named arguments to a Java method of its own, even one compiled with `-parameters`, so a Java method taking parameters never shadows an extension — see `isShadowingJavaMethod`;
   a Java method overriding a Kotlin member, or merged with one, takes the names of the Kotlin one though, like `k.over(x = 1)`, see the entry on `namedByKotlinMembers` below —

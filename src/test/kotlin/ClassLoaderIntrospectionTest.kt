@@ -1667,6 +1667,94 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should list extensions on recursively bounded type parameters by witnesses when they name class on the classpath`() {
+        // given
+        val root = isolatedTestFixturesCopy("withAbsentNaming")
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentNamingKeyMap",
+            pageSize = 10000
+        )
+
+        // then - V and W of String make a Map<V, W> a Map<T, T>, and W of Absent a Map<T, A> of A : Absent
+        signature should {
+            have(lines().any { ".absentNamedSameComparables(absent: A)" in it })
+            have(lines().any { ".absentBoundedKeyComparables: Int" in it })
+            have(lines().any { ".absentOverloadedSameComparables(absent: A)" in it })
+            have(lines().any { ".absentOverloadedSameComparables(name: String)" in it })
+        }
+    }
+
+    @Test
+    fun `should withhold extensions naming class missing from the classpath by JVM names of their own methods`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass()
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentNamingKeyMap",
+            pageSize = 10000
+        )
+
+        // then - kotlinc cannot access the Absent of the bound of A, told by the method of the @JvmName,
+        // of the getter of the property, and of the one of the overloads taking the Absent, see #386, #411
+        signature should {
+            have(lines().none { ".absentNamedSameComparables(" in it })
+            have(lines().none { ".absentBoundedKeyComparables" in it })
+            have(lines().none { ".absentOverloadedSameComparables(absent: A)" in it })
+            have(lines().any { ".absentOverloadedSameComparables(name: String)" in it })
+        }
+    }
+
+    @Test
+    fun `should withhold extension naming class missing from the classpath of relocated facade by descriptor of its own overload`() {
+        // given
+        // like by shading, relocating the class and the facade together with Absent, which is then missing,
+        // the descriptors of the metadata still naming the Absent of the original package
+        val classFiles = arrayOf("AbsentNamingKeyMap.class", "AbsentNamingKt.class", "Absent.class")
+        val root = isolatedTestFixturesCopy("relocatedWithoutAbsentNaming", *classFiles)
+        relocatedCopy(root, *classFiles)
+        root.resolve("shaded/com/xemantic/kotlin/introspection/isolated/Absent.class").toFile().delete()
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signature = introspector.resolve(
+            "shaded.com.xemantic.kotlin.introspection.isolated.AbsentNamingKeyMap",
+            pageSize = 10000
+        )
+
+        // then - the overload taking the Absent is told by its descriptor up to the relocated names,
+        // as both methods are of the same name and number of parameters, see #411
+        signature should {
+            have(lines().none { ".absentOverloadedSameComparables(absent: A)" in it })
+            have(lines().any { ".absentOverloadedSameComparables(name: String)" in it })
+        }
+    }
+
+    @Test
+    fun `should list extension naming class relocated with its facade by descriptor of its own overload`() {
+        // given
+        val classFiles = arrayOf("AbsentNamingKeyMap.class", "AbsentNamingKt.class", "Absent.class")
+        val root = isolatedTestFixturesCopy("relocatedAbsentNaming", *classFiles)
+        relocatedCopy(root, *classFiles)
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signature = introspector.resolve(
+            "shaded.com.xemantic.kotlin.introspection.isolated.AbsentNamingKeyMap",
+            pageSize = 10000
+        )
+
+        // then - the Absent of the metadata is found by its relocated name the descriptor of the overload tells
+        signature should {
+            have(lines().any { ".absentOverloadedSameComparables(absent: A)" in it })
+            have(lines().any { ".absentOverloadedSameComparables(name: String)" in it })
+        }
+    }
+
+    @Test
     fun `should resolve map whose other supertype refers to a class missing from the classpath without witnesses`() {
         // given
         val introspector = introspectorWithoutAbsentClass()
