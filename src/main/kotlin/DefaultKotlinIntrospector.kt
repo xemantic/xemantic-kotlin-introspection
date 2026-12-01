@@ -3793,9 +3793,9 @@ internal class DefaultKotlinIntrospector(
             pickedMember: Member = picked.effectiveMember,
             isTakingReturnType: Boolean = false,
             isReturningPlatformType: Boolean = false
-        ) {
-            val function = member as? Member.Function ?: return
-            val pickedFunction = (pickedMember as? Member.Function)?.function ?: return
+        ): Boolean {
+            val function = member as? Member.Function ?: return false
+            val pickedFunction = (pickedMember as? Member.Function)?.function ?: return false
             val parameters = function.function.valueParameters
             val pickedParameters = pickedFunction.valueParameters
             val typeParameters = function.function.typeParameters
@@ -3803,7 +3803,7 @@ internal class DefaultKotlinIntrospector(
             if (parameters.size != pickedParameters.size || typeParameters.size != pickedTypeParameters.size ||
                 (isTakingReturnType && (parameters + pickedParameters).any { it.varargElementType != null })
             ) {
-                return
+                return false
             }
             val own = pickedTypeParameters.indices.associate { pickedTypeParameters[it].id to typeParameterType(typeParameters[it].id) }
             val types = IdentityHashMap<KmType, KmType>()
@@ -3832,6 +3832,7 @@ internal class DefaultKotlinIntrospector(
             takenReturnType = if (isTakingReturnType) pickedFunction.returnType.substituted(own).also { typed.returnType = it } else null
             isTakenReturnTypePlatform = isTakingReturnType && isReturningPlatformType
             javaTypedMember = Member.Function(typed, function.declaration)
+            return true
         }
 
         // the return type taken of the method of a Java supertype picked in place of the member, see takeTypesOf,
@@ -4424,11 +4425,21 @@ internal class DefaultKotlinIntrospector(
 
         /**
          * The classes a Kotlin class above reaches, merging the [member] with the others of them into one member,
-         * of the types of the one it picks, given by Kotlin, see [isTakingKotlinTypes], and the nullability of its value parameters,
-         * which keeps it apart from the members of Kotlin classes it does not reach, taking null where it does not,
-         * or the other way round, see [inheritedCandidates], or null.
+         * of the types of the one it picks, given by Kotlin, see [isTakingKotlinTypes], and the nullability of its value parameters
+         * which take a type parameter of the class of the Java method, as given, or null at the other positions, like of a `List<T>`,
+         * which stays a platform type, which keeps it apart from the members of Kotlin classes it does not reach,
+         * taking null where it does not, or the other way round, see [inheritedCandidates], or null.
          */
-        var joinTold: Pair<Set<String>, List<Boolean>>? = null
+        var joinTold: Pair<Set<String>, List<Boolean?>>? = null
+
+        // whether the value parameter at the position takes a type parameter of the class itself, whatever its type argument,
+        // not a type wrapping it, like a List<T>, nor a vararg of it, see joinTold
+        fun takesClassTypeParameterAt(position: Int): Boolean {
+            val declaration = (member as? Member.Function)?.declaration ?: return false
+            val parameter = declaration.valueParameters.getOrNull(position)?.takeIf { it.varargElementType == null } ?: return false
+            val id = (parameter.type.classifier as? KmClassifier.TypeParameter)?.id ?: return false
+            return declaration.typeParameters.none { it.id == id }
+        }
 
         // whether the member, merged by a Kotlin class above, see joinTold, is kept apart from the member of the other candidate,
         // of a Kotlin class the join does not reach, by the nullability of a value parameter which is no platform type
@@ -4438,8 +4449,9 @@ internal class DefaultKotlinIntrospector(
             val parameters = (other.member as? Member.Function)?.function?.valueParameters ?: return false
             if (parameters.size != nullability.size || parameters.any { it.varargElementType != null }) return false
             return parameters.indices.any { position ->
-                !(position in other.classTypeParameterPositions && other.takesPlatformTypes) &&
-                    parameters[position].type.isNullable != nullability[position]
+                val isNullable = nullability[position]
+                isNullable != null && !(position in other.classTypeParameterPositions && other.takesPlatformTypes) &&
+                    parameters[position].type.isNullable != isNullable
             }
         }
 
@@ -6172,8 +6184,7 @@ internal class DefaultKotlinIntrospector(
                 // while a Kotlin member the joining class does not reach, named next to it by a class below, still competes
                 // when it takes null where the picked one does not, or the other way round, like the apply(x: String?)
                 // of `X : Join(), NullableStringApplier` for `Join : JavaFunctionImpl<String>(), Function<String, String>`,
-                // which kotlinc keeps apart from the one member of the join, which is not told
-
+                // which kotlinc keeps apart from the one member of the join, told below by the join itself, see joined (#429)
                 // whether the Kotlin member takes null at each position the function does, and only there
                 fun InheritedCandidate.takesNullAsIn(function: Member.Function): Boolean {
                     val parameters = (member as Member.Function).function.valueParameters
@@ -6203,20 +6214,31 @@ internal class DefaultKotlinIntrospector(
                 // so that apply(null) does not compile, kept apart from the members of the Kotlin classes the join does not reach,
                 // taking null where it does not, or the other way round, see InheritedCandidate.joinTold,
                 // like the apply(x: String?) of NullableStringApplier for `X : Join(), NullableStringApplier`, abstract (#429)
-                val joined = joining?.takeIf { join ->
+                // the class where the paths of all the contributions part, also of the picked one reached through an interface
+                // named before the Java class, like `interface StringFunction : Function<String, String>` of `Join : StringFunction, JavaFunctionImpl<String>()`
+                val joinPath = contributions.map { it.first.path }.reduce { common, path ->
+                    common.zip(path).takeWhile { (a, b) -> a == b }.map { it.first }
+                }
+                val join = if (joinPath.isEmpty()) null else classesAlong(joinPath)?.last()
+                val joined = join?.takeIf {
                     join !in javaClasses && declaredSupertypes[join]?.first?.typeParameters?.isEmpty() == true &&
-                        contributions.all { (reach) -> reach.path.size > parting.size && reach.path.take(parting.size) == parting } &&
-                        isReachedOnlyThrough(related.keys, join)
-                }?.let { join ->
+                        contributions.all { (reach) -> reach.path.size > joinPath.size } && isReachedOnlyThrough(related.keys, join)
+                }?.let {
                     joinCandidates(join)?.firstOrNull { it.className == candidate.className && it.key == candidate.key }
                         ?.takeIf { it.isTakingKotlinTypes }
                 }
-                if (joined != null && joining != null) {
-                    candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)
+                if (joined != null && join != null && candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)) {
                     candidate.isTakingKotlinTypes = true
-                    val nullability = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters?.map { it.type.isNullable }
-                    if (nullability != null) {
-                        val classes = contributionOrderOf(joining).keys + joining
+                    val parameters = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters
+                    if (parameters != null) {
+                        // told at the positions of a type parameter of the class of one of the methods merged, as given,
+                        // like the T of the apply(T) of Function, not of a type wrapping it, like a List<T>, which stays a platform type
+                        val nullability = parameters.indices.map { position ->
+                            parameters[position].type.isNullable.takeIf {
+                                related.values.any { members -> members.any { it.takesClassTypeParameterAt(position) } }
+                            }
+                        }
+                        val classes = contributionOrderOf(join).keys + join
                         walked.filter { it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate) }
                             .forEach { it.joinTold = classes to nullability }
                     }
@@ -6235,8 +6257,7 @@ internal class DefaultKotlinIntrospector(
                 candidate.takeTypesOf(
                     picked, if (reach.isPlatform) picked.withPlatformTypes(reached) else reached,
                     isTakingReturnType = true, isReturningPlatformType = isPlatform
-                )
-                candidate.isTakingKotlinTypes = !reach.isPlatform && !isPlatform
+                ).also { isTaken -> candidate.isTakingKotlinTypes = isTaken && !reach.isPlatform && !isPlatform }
             }
         }
         // the compiler merges a Kotlin member with the Java methods overriding it, or a member it overrides,

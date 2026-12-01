@@ -1697,6 +1697,10 @@ abstract class InheritedJavaFunctionImplementationDiamondWithNullableMember :
 abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
     InheritedJavaFunctionImplementationDiamond(), NullableStringApplier
 
+// which a subclass inherits as it is, the single member of its single supertype (#397)
+abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
+    InheritedJavaFunctionImplementationDiamondWithNullableMember()
+
 // and so does a subclass of it, both members (#429)
 abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass :
     InheritedJavaFunctionImplementationDiamondNullableStringApplier()
@@ -1714,10 +1718,6 @@ abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
 // kept apart from the Kotlin member taking no null (#429)
 abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
     InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
-
-// which a subclass inherits as it is, the single member of its single supertype (#397)
-abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
-    InheritedJavaFunctionImplementationDiamondWithNullableMember()
 
 interface TypeApplier<T> {
     fun apply(x: T): T
@@ -1758,6 +1758,14 @@ abstract class InheritedJavaFunctionImplementationApplierNullableMemberJoin :
     NullableStringApplier
 
 interface StringFunction : java.util.function.Function<String, String>
+
+// the join of the Function reached through a Kotlin interface named first, of the same one member (#429)
+abstract class StringFunctionJavaImplementationJoin :
+    StringFunction, com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below keeps apart from the apply(x: String?), abstract (#429)
+abstract class StringFunctionJavaImplementationJoinNullableStringApplier :
+    StringFunctionJavaImplementationJoin(), NullableStringApplier
 
 // the same join of the Function reached through a Kotlin interface passing it on (#397)
 abstract class InheritedJavaFunctionImplementationStringFunctionWithNullableMember :
@@ -2993,3 +3001,17 @@ abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.int
 
 abstract class JavaIntegerDefinitelyNotNullPutImplementation :
     com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface
+
+interface NullableStringListTaker {
+    fun take(a: List<String?>): String?
+}
+
+// a Java interface given a nullable type argument, joined with its Java implementation, taking it within a List,
+// which stays a platform type
+abstract class JavaListTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTaker<String?>,
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTakerImplementation<String?>()
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NullableStringListTakerJavaListTakerImplementationJoin :
+    NullableStringListTaker, JavaListTakerImplementationJoin()
