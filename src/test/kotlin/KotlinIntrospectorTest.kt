@@ -19028,6 +19028,63 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on`() {
+        // V can be only DeepComparable for x.deepSecond(), on which kotlinc fails with: Arguments depth is too high,
+        // while x.stringSecond() compiles for a DeepSamePair<String>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepSamePair [page 1/1]
+            interface DeepSamePair<V> : DeepPair<V, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on within invariant type argument`() {
+        // the MutableList<V> can be only a MutableList<DeepComparable> for x.deepListFirst(), on which kotlinc fails
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepListPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepListPair [page 1/1]
+            interface DeepListPair<V> : DeepPair<MutableList<V>, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of three type parameters with extension callable next to witness kotlinc fails on`() {
+        // x.deepMiddle() compiles for a DeepMiddleTriple<String, DeepComparable, Int>, only Y taken as DeepComparable
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepMiddleTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepMiddleTriple [page 1/1]
+            interface DeepMiddleTriple<X, Y, Z> : DeepTriple<X, Y, Z>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>, U : Comparable<U>> DeepTriple<T, DeepComparable, U>.deepMiddle()
+            fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class with extension callable on witness given after one kotlinc fails on`() {
+        // kotlinc fails on x.markedFirst() for a DeepMarkedTriple<MarkedDeepComparable>, but it compiles for a DeepMarkedTriple<MarkedComparable>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepMarkedTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepMarkedTriple [page 1/1]
+            interface DeepMarkedTriple<V> : DeepTriple<V, MarkedDeepComparable, MarkedComparable>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U>
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve class comparable to what is comparable to it without recursing endlessly`() {
         // kotlinc fails on x.selfComparable() with: Arguments depth is too high
         resolver.resolve(

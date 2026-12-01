@@ -9839,7 +9839,8 @@ internal class DefaultKotlinIntrospector(
                 // given each of the witnesses, see witnessed, also next to a function type, see #376,
                 // the extension callable when kotlinc infers its type parameters for one of them, which is not Nothing, see #366
                 if (!isInferredByCall && isNotModelled && isModelled && isBoundedByEachOther && !isWitness && kmClass.typeParameters.isNotEmpty()) {
-                    val isWitnessedCallable = witnessed(receiver, typeParameters.flatMap { it.upperBounds }, located, isFunctionTypeTold = true)
+                    val witnesses = witnessed(receiver, typeParameters.flatMap { it.upperBounds }, located, isFunctionTypeTold = true)
+                    val isWitnessedCallable = witnesses
                         .any { witnessed ->
                             val witnessedReached = witnessed.types[classReceiverIndexKey(receiver)]
                             // kotlinc failing on one of them, see TypeArgumentsTooDeep, tells nothing of the other ones
@@ -9851,6 +9852,17 @@ internal class DefaultKotlinIntrospector(
                                 }
                         }
                     if (isWitnessedCallable) return true
+                    // each type parameter of the class matched in an invariant position against a type of the receiver,
+                    // which is then the only type it can take, so that the extension is callable only when it is on that witness,
+                    // also when kotlinc fails on it, see TypeArgumentsTooDeep, see #399
+                    val pinned = pinnedTypeArguments(receiver, reached)
+                    if (pinned != null) {
+                        val pinnedReached = reached.map { it.substituted(pinned).structureKey() }
+                        val witness = witnesses.firstOrNull { witnessed ->
+                            witnessed.types[classReceiverIndexKey(receiver)]?.map { it.structureKey() } == pinnedReached
+                        }
+                        if (witness != null && !witness.isCallableOn(receiver, typeParameters, returnType, otherTypes)) return false
+                    }
                 }
                 // a function type matched leniently, like before #319, where the inference of type parameters
                 // bounded by each other is not modelled, like next to Nothing, or with a value parameter referring to one
@@ -9884,6 +9896,49 @@ internal class DefaultKotlinIntrospector(
      * which is not told then: one of more than one bound, or in a contravariant position, taking only upper types.
      * Matched leniently, the function types match any class otherwise, see [ClassSupertypes.lenientToFunctionTypes].
      */
+    /**
+     * The types each type parameter of the class can only take for the [receiver] of an extension to be matched against
+     * the single one of the [reached] supertypes, as matched in an invariant position against a type of the receiver
+     * referring to no type parameter, like `DeepComparable` for `V` of `DeepPair<V, V>` against `DeepPair<T, DeepComparable>`,
+     * also within an invariant type argument, like the `MutableList<V>` of `DeepPair<MutableList<V>, V>`, see #399,
+     * or `null` unless each type parameter of the class is pinned so, to one type, which is neither nullable nor `Nothing`,
+     * also when a type parameter is nullable there, or a platform type, which another type might match.
+     */
+    private fun ClassSupertypes.pinnedTypeArguments(receiver: KmType, reached: List<KmType>): Map<Int, KmType>? {
+        val supertype = reached.singleOrNull() ?: return null
+        val ids = kmClass.typeParameters.mapTo(HashSet()) { it.id }
+        val pinned = HashMap<Int, KmType>()
+        // whether nothing contradicts a pin, each type parameter of the class pinned to one type at most
+        fun pin(expected: KmType, actual: KmType, variance: KmVariance): Boolean {
+            if (expected.flexibleTypeUpperBound != null || actual.flexibleTypeUpperBound != null ||
+                expected.platformMarkers != 0 || actual.platformMarkers != 0
+            ) {
+                return true
+            }
+            val actualClassifier = actual.classifier
+            if (actualClassifier is KmClassifier.TypeParameter) {
+                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids || actual.isNullable || actual.isDefinitelyNonNull) return true
+                val name = (expected.classifier as? KmClassifier.Class)?.name ?: return true
+                if (expected.isNullable || name == NOTHING_CLASS_NAME || !expected.refersOnlyTo { false }) return true
+                val previous = pinned.putIfAbsent(actualClassifier.id, expected)
+                return previous == null || previous.structureKey() == expected.structureKey()
+            }
+            val name = (actualClassifier as? KmClassifier.Class)?.name ?: return true
+            if ((expected.classifier as? KmClassifier.Class)?.name != name || expected.arguments.size != actual.arguments.size) return true
+            val variances = declaredVariances(name)?.takeIf { it.size == actual.arguments.size } ?: return true
+            return expected.arguments.indices.all { index ->
+                val expectedArgument = expected.arguments[index]
+                val actualArgument = actual.arguments[index]
+                val expectedType = expectedArgument.type ?: return@all true
+                val actualType = actualArgument.type ?: return@all true
+                if (expectedArgument.variance != KmVariance.INVARIANT || actualArgument.variance != KmVariance.INVARIANT) return@all true
+                pin(expectedType, actualType, variance.compose(variances[index]))
+            }
+        }
+        if (!pin(receiver, supertype, KmVariance.OUT)) return null
+        return pinned.takeIf { it.keys == ids }
+    }
+
     private fun ClassSupertypes.contradictsFunctionTypeBounds(
         receiver: KmType,
         reached: List<KmType>,
