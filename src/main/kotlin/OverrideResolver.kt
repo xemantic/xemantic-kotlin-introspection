@@ -1501,7 +1501,9 @@ internal class OverrideResolver(
             val unlocated = supertype.unlocated(relocation)
             val metadataName = kotlinNameOf(supertype.name) ?: return unlocated
             if (metadataName in ownerSupertypeNames) {
-                if (metadataName == supertype.name) return unlocated
+                // not translated back, like lib/X of a Java supertype, the name of lib/sub/X relocated to lib/, next to lib/ to lib/old/,
+                // as the class found there tells its own name
+                if (metadataName == supertype.name) return unlocated.copy(name = metadataName)
                 reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name)
             } else if (reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
                 javaNamedSupertypes += metadataName
@@ -1530,7 +1532,9 @@ internal class OverrideResolver(
 
             val reflectedName = reflectedSupertypeNames[supertype.name]
             // unless the class file of the owner itself tells the name it is found by, or that it is not relocated
-            val told = if (reflectedName == null || supertype.name in javaNamedSupertypes || relocation?.tells(supertype.name) != true) null else {
+            // like lib/sub/Listener of app/Owner, which the class file names so, next to a Java supertype naming another copy, s3/Listener
+            val isOwnerNamed = relocation?.tells(supertype.name) ?: (supertype.name in ownerRelocation.metadataNamedSupertypes)
+            val told = if (reflectedName == null || supertype.name in javaNamedSupertypes || !isOwnerNamed) null else {
                 foundDeclaration(relocation, supertype.name).takeIf { (name, declaration) ->
                     declaration.isFound && (name != supertype.name || located(relocation, supertype.name) == null)
                 }
@@ -2596,7 +2600,8 @@ internal class OverrideResolver(
                     emptyMap(), excluded + misplaced.keys + declaredTopLevelClasses,
                     excludedOuters = declaredTopLevelClasses, untoldOuters = misplaced.keys
                 ),
-                if (reader.isRead) classFile(reader.declaredMethods()) else null
+                if (reader.isRead) classFile(reader.declaredMethods()) else null,
+                metadataNamedSupertypes = excluded
             )
         }
         val declared = reader.declaredMethods()
@@ -2699,7 +2704,7 @@ internal class OverrideResolver(
             val dependencies = (toldSupertypeDependencies.toList() + signatureDependencies.toList() +
                 supertypeClassDependencies.toList()).uniquePairs()
             if (dependencies.isEmpty() && apartDependencies.isEmpty()) {
-                return OwnerRelocation(own?.withDependencies(emptyMap(), excluded), classFile(declared))
+                return OwnerRelocation(own?.withDependencies(emptyMap(), excluded), classFile(declared), metadataNamedSupertypes = excluded)
             }
             // the root package, containing every other one, is relocated class by class, like a class relocated apart from its package
             val rootDependencies = dependencies.toList().filter { (metadataName, jvmName) ->
@@ -2732,8 +2737,14 @@ internal class OverrideResolver(
             // by the names the class file refers to them by, when it names each of its supertypes by the name of a class,
             // as one left out, or named like an array type, might be of the simple name of a class paired, like an interface added,
             // see JvmSupertypes.relocatedFrom
+            // and so is one which the prefix of the owner guesses where the class file names it, left out of the dependencies,
+            // like lib/Listener named shaded/lib/Listener by shaded/app/Owner, next to lib/Base named s1/Base,
+            // as the package told would look it up in s1/ otherwise
             val splitDependencies = if (!namesEachSupertype) emptyMap() else directSupertypeDependencies.filter { (metadataName, jvmName) ->
-                dependencies[metadataName] == jvmName && packageOf(metadataName).let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
+                val metadataPackage = packageOf(metadataName)
+                val isDependency = dependencies[metadataName] == jvmName ||
+                    (metadataName !in dependencies && packages[metadataPackage] != null && own?.located(metadataName) == jvmName)
+                isDependency && metadataPackage.let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
                     packageOf(jvmName).isNotEmpty()
             }
             val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
@@ -2812,11 +2823,14 @@ internal class OverrideResolver(
      * @param hasDependencies whether the class file tells relocated dependencies, by the names of the supertypes,
      *   or of the JVM methods, which are then always compared with the JVM signatures of the metadata,
      *   see [relocatedSignatureNames].
+     * @param metadataNamedSupertypes the direct supertypes the class file names by their metadata names, when it tells no relocation,
+     *   which are then the ones its class links, see [collectOverridables].
      */
     private class OwnerRelocation(
         val relocation: Relocation?,
         val classFile: OwnerClassFile? = null,
-        val hasDependencies: Boolean = false
+        val hasDependencies: Boolean = false,
+        val metadataNamedSupertypes: Set<String> = emptySet()
     )
 
     /**
