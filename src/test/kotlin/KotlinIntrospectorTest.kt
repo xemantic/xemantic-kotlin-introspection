@@ -14457,6 +14457,72 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver next to many bound types`() {
+        // V of List<String>, though the bound of W refers to more types than the witnesses taken of the bounds, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueBoundedPairMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver next to bound of five interfaces`() {
+        // V of List<String>, also past the witnesses taken of the many types the bound of W refers to, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueDeeplyBoundedPairMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of internal nested subclass`() {
+        // like abstract class Y : JavaInternallyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithInternalSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of protected nested subclass`() {
+        // like abstract class Y : JavaProtectedlyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithProtectedSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of inner nested subclass`() {
+        // like abstract class Y : JavaInnerNestedSubclass(null), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithInnerSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys with extension callable on declared subclass of inner nested subclass`() {
+        // like abstract class Y : JavaInnerNestedSubclassOfJava(null), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of privately constructed class keys without extension callable only on declared subclass`() {
         // no type can extend a class whose constructors are all private, see #386
         resolver.resolve(
@@ -14464,6 +14530,95 @@ class KotlinIntrospectorTest {
             pageSize = 10000
         ) should {
             have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with companion object without extension callable only on declared subclass`() {
+        // no type can extend a class whose constructors are all private through its companion object, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithFactoryKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with final nested subclass without extension callable only on declared subclass`() {
+        // nor through its final nested subclass, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithFinalSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with privately constructed nested subclass without extension callable only on declared subclass`() {
+        // nor through its nested subclass whose constructors are all private, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithPrivatelyConstructedSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys without extension callable only on declared subclass`() {
+        // no type can extend a Java class whose constructors are all private, but for its final nested subclass, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of open nested subclass`() {
+        // like abstract class Y : WitnessPrivatelyConstructedWithOpenSubclass.Holder.Open(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithOpenSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys with extension callable on declared subclass of open nested subclass`() {
+        // like abstract class Y : JavaPrivatelyConstructedWithOpenSubclass.Open(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedWithOpenSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of keys of class comparable to itself with extensions callable on declared subclass`() {
+        // V of abstract class Y : WitnessComparableLeaf(), List<Y>, a Comparable<Y> by contravariance, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessComparableLeafKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+            have(lines().any { ".witnessComparableKeysOfSets()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of keys of list comparable to itself without extension requiring set of itself`() {
+        // V would be a Collection<WitnessComparableListLeaf>, and a Collection<V> of a Set<V>, which kotlinc rejects, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessComparableListLeafKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfSets()" in it })
         }
     }
 

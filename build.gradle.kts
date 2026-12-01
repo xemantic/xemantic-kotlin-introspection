@@ -120,6 +120,8 @@ listOf(defaultModuleTestFixtures, otherDefaultModuleTestFixtures).forEach { sour
 
 dependencies {
     "otherDefaultModuleTestFixturesImplementation"(defaultModuleTestFixtures.output)
+    // the isolated maps of keys of the Java classes compiled for Java 8, which tests put next to them
+    "isolatedTestFixturesCompileOnly"(java8TestFixtures.output)
 
     implementation(libs.kotlin.metadata.jvm)
     implementation(libs.kotlin.reflect)
