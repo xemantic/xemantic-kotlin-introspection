@@ -63,3 +63,8 @@ open class UnreflectableOpenSameModuleSubclass : InternalBase() {
     public override fun mark(marker: OtherModuleMarker) {}
     fun take(marker: OtherModuleMarker) {}
 }
+
+// An internal interface given its type argument by Java interfaces, reached along two paths by a subclass in another module (#431)
+internal interface InternalTypedAcceptor<T> {
+    fun go(a: T)
+}

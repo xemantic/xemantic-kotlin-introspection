@@ -2926,3 +2926,15 @@ interface StringArrayTypedAllAcceptorMid : com.xemantic.kotlin.introspection.tes
 
 abstract class StringArrayTypedAllAcceptorMidJavaStringArrayJoin :
     StringArrayTypedAllAcceptorMid, com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface
+
+// An internal interface of another module given its type argument by Kotlin along the first path, through a Java interface,
+// and by Java along the other one (#431)
+interface InternalTypedArrayMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<Array<String>>
+
+abstract class InternalTypedArrayMidJavaStringArrayJoin :
+    InternalTypedArrayMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedStringArrayAcceptor
+
+interface InternalTypedListMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<List<Int>>
+
+abstract class InternalTypedListMidJavaIntegerListJoin :
+    InternalTypedListMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedIntegerListAcceptor

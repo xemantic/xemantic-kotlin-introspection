@@ -374,6 +374,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   over a Kotlin `Array<String>?`, though the widest rendering of the former, `Array<out String?>`, listed since #431, is no subtype of the latter —
   so a sweep judge resolving the listed types as Kotlin types predicts ambiguities kotlinc does not report; count such rows apart.
 
+- kotlinc rejects a mutable collection of a subtype of the element of a Java collection with `Java type mismatch … Use explicit cast`,
+  like a `MutableList<Int?>`, or a `MutableList<Int>`, for a `List<Object>`, a `(Mutable)List<Any!>!`, or a `MutableList<ArrayList<Int>>` for a `List<List<Integer>>`,
+  though it accepts a `List<Int?>` there, and a `MutableList<Int?>` for a `List<? extends Object>` —
+  so the elements of a class which is not final are not rendered nullable, see `renderedParameterType`.
+
 - kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array: `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`,
   while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]` — tell a Java array by the Java types, see `markJavaPlatformTypes`.
 

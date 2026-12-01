@@ -870,30 +870,17 @@ internal fun KmType.withoutPlatformMarks(): KmType {
 }
 
 /**
- * This type without the `out` projections of the covariant type parameters of the read-only collection types,
- * see [COVARIANT_COLLECTION_ARGUMENTS], like `List<Int>` of `List<out Int>`, which tell nothing, or this very type.
- */
-internal fun KmType.withoutRedundantProjections(): KmType {
-    val covariant = COVARIANT_COLLECTION_ARGUMENTS[(classifier as? KmClassifier.Class)?.name].orEmpty()
-    var isChanged = false
-    val arguments = arguments.mapIndexed { index, argument ->
-        val type = argument.type ?: return@mapIndexed argument
-        val plain = type.withoutRedundantProjections()
-        val variance = if (index in covariant && argument.variance == KmVariance.OUT) KmVariance.INVARIANT else argument.variance
-        if (plain === type && variance == argument.variance) argument else KmTypeProjection(variance, plain).also { isChanged = true }
-    }
-    return if (isChanged) copy(arguments = arguments) else this
-}
-
-/**
  * This type of a value parameter as rendered, the widest type kotlinc accepts for its platform types of Java (#431),
  * see [JAVA_PLATFORM_MARKER], or this very type when it takes none:
  * a Java array covariant, see [JAVA_FLEXIBLE_ARRAY_MARKER], like `Array<out String?>` of `Array<(out) String!>`,
  * and a platform type nullable where it is nested in covariant positions only, of a covariant Java array,
  * or of a read-only collection type, see [COVARIANT_COLLECTION_ARGUMENTS], like `Collection<Int?>` of `(Mutable)Collection<Int!>`,
- * as an invariant position, like the key of `Map<String!, Int!>`, takes both nullabilities, which no Kotlin type tells.
+ * as an invariant position, like the key of `Map<String!, Int!>`, takes both nullabilities, which no Kotlin type tells,
+ * but the element of a collection the [isWidenedElement] tells not, not projected `out`, like of a class which is not final,
+ * like the `Any!` of `(Mutable)List<Any!>`, which kotlinc takes as its lower bound for a mutable collection, rejecting a
+ * `MutableList<Int?>` as a "Java type mismatch", which a `List<Any?>` would show as taken, unlike for `(Mutable)List<out Any!>`.
  */
-internal fun KmType.widenedParameterType(): KmType {
+internal fun KmType.widenedParameterType(isWidenedElement: (KmType) -> Boolean = { true }): KmType {
     val classifier = classifier as? KmClassifier.Class ?: return this
     val isFlexibleArray = isJavaFlexibleArray
     val covariant = if (isFlexibleArray) setOf(0) else COVARIANT_COLLECTION_ARGUMENTS[classifier.name] ?: return this
@@ -901,8 +888,12 @@ internal fun KmType.widenedParameterType(): KmType {
     val widened = arguments.mapIndexed { index, argument ->
         val type = argument.type
         if (type == null || index !in covariant || argument.variance == KmVariance.IN) return@mapIndexed argument
-        val widenedType = type.widenedParameterType().let { nested ->
-            if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull) nested else nested.copy().also { it.isNullable = true }
+        val widenedType = type.widenedParameterType(isWidenedElement).let { nested ->
+            if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull || (!isFlexibleArray && argument.variance != KmVariance.OUT && !isWidenedElement(nested))) {
+                nested
+            } else {
+                nested.copy().also { it.isNullable = true }
+            }
         }
         val variance = if (isFlexibleArray) KmVariance.OUT else argument.variance
         if (widenedType === type && variance == argument.variance) argument else {

@@ -8245,7 +8245,8 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve Java method taking collections as the widest types kotlinc accepts`() {
         // kotlinc takes a Collection<Integer> as (Mutable)Collection<Int!>!, accepting a List<Int?>, a Collection<@NotNull Integer>
-        // as (Mutable)Collection<Int>!, and a Map<String, Integer> as (Mutable)Map<String!, Int!>!, of an invariant key
+        // as (Mutable)Collection<Int>!, and a Map<String, Integer> as (Mutable)Map<String!, Int!>!, of an invariant key,
+        // and a Collection<? extends Number> as (Mutable)Collection<out Number!>!, accepting a MutableList<Int?>
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collections") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collections [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
@@ -8291,6 +8292,27 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.StringArrayTypedAllAcceptorMidJavaStringArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface
             fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of internal interface reached along two paths in array given along first one`() {
+        // kotlinc takes the Array<String>! given by Kotlin along the first path, so that go(arrayOf<String?>(null)) does not compile,
+        // also when the member is inherited through the internal interface of another module, which is not part of the API
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalTypedArrayMidJavaStringArrayJoin.go") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalTypedArrayMidJavaStringArrayJoin.go [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaInternalTypedStringArrayAcceptor
+            fun go(a: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of internal interface reached along two paths in list given along first one`() {
+        // kotlinc takes the List<Int>! given by Kotlin along the first path, so that go(listOf<Int?>(null)) does not compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalTypedListMidJavaIntegerListJoin.go") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalTypedListMidJavaIntegerListJoin.go [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaInternalTypedIntegerListAcceptor
+            fun go(a: List<Int>?)
         """.trimIndent()
     }
 
@@ -8488,7 +8510,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.NestedMutableMapTaker
-            open fun big(m: Map<List<List<String>>, List<List<String?>?>?>?)
+            open fun big(m: Map<List<List<String>>, List<List<String?>>>?)
         """.trimIndent()
     }
 
@@ -8775,9 +8797,9 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NullableArrayHiddenNullableArrayNotNullElementArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NullableArrayHiddenNullableArrayNotNullElementArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableArrayAcceptInterface
-            open fun acceptAll(arg0: Array<out String?>?)
+            open fun acceptAll(arg0: Array<out String?>?) // acceptAll(String[]) on the JVM
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface
-            fun acceptAll(arg0: Array<out String?>?)
+            fun acceptAll(arg0: Array<out String?>?) // acceptAll(Object) on the JVM
         """.trimIndent()
     }
 
@@ -12978,9 +13000,10 @@ class KotlinIntrospectorTest {
     @Test
     fun `should hint synthetic property as var when setter takes platform Object for star projection of getter`() {
         // the List<*> of getStars() is the (Mutable)List<Any!>! of setStars(List<Object>), hinted `val stars` before #341
+        // whose elements stay rendered not nullable, as kotlinc rejects a MutableList<Int?> there, a "Java type mismatch" (#431)
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertySetters.stars") should {
             have("// also property: var stars" in lines())
-            have("open fun setStars(arg0: List<Any?>?)" in lines())
+            have("open fun setStars(arg0: List<Any>?)" in lines())
         }
     }
 
