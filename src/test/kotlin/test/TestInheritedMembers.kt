@@ -1766,6 +1766,15 @@ abstract class CharSequenceApplierJavaFunctionImplementationNullableMemberJoin :
 abstract class CharSequenceApplierJavaFunctionImplementationNullableMemberJoinSubclass :
     CharSequenceApplierJavaFunctionImplementationNullableMemberJoin()
 
+interface RenamedCharSequenceApplier {
+    fun apply(c: String): CharSequence
+}
+
+// the same, the apply of the Java class taking the name of the apply(c: String) it is merged with, so that apply(c = null) compiles,
+// and apply(x = null) calls the apply(x: String?) apart from it (#425)
+abstract class RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin :
+    RenamedCharSequenceApplier, com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(), NullableStringApplier
+
 // A Kotlin interface of two members, the apply of Function<String?, String?>, and the apply(x: String): CharSequence
 interface NullableFunctionCharSequenceApplierJoin : java.util.function.Function<String?, String?>, CharSequenceApplier
 
@@ -2908,6 +2917,28 @@ interface RenamingOverrideOtherJoin : RenamingOverrideFace, RenamingOtherFace
 
 // unlike along a single path
 interface RenamingOverrideSingleSub : RenamingOverrideFace
+
+// but a member of a generic class, which the compiler substitutes, counts the names it overrides also along a single path (#425)
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+interface RenamingGenericPut<T> : GenericPut<T> {
+    override fun put(r: T): String
+}
+
+interface RenamingGenericPutSub : RenamingGenericPut<Int>
+
+// like the member of a class given the type argument, which the compiler does not substitute
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+interface RenamingIntPut : GenericPut<Int> {
+    override fun put(r: Int): String
+}
+
+interface RenamingIntPutSub : RenamingIntPut
+
+// An internal member of another module merged with a public one of its signature, which still names its parameter (#425)
+abstract class InternalGenericPutJoin : com.xemantic.kotlin.introspection.othermodule.InternalGenericPut<Int>(), GenericPut<Int>
+
+// but not the internal member overridden by the public one along a single path, so that put(x = 1) compiles (#425)
+abstract class RenamingInternalIntPutSub : com.xemantic.kotlin.introspection.othermodule.RenamingInternalIntPut()
 
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()

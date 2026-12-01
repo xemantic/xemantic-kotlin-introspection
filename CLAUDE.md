@@ -76,6 +76,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `java.util.List` and `java.util.Set` have the `size` property and no `size()`, and `java.util.Map.Entry` has both `key` and `getKey()` —
   so `reflectedJavaClass` keeps a table of the Java-viewed ones (`JAVA_VIEWED_BUILTIN_INTERFACES`), verified with kotlinc 2.4.21.
 
+- A mistyped `val x: Int = x.put(z = 1)` reports only the type mismatch, hiding `no parameter with name 'z' found` and the prohibited names —
+  probe a named call with `val x: Any? = …`, and its type by a call of its own.
+
 - When probing kotlinc, a probe file with many errors can leave out some of them, like an `unresolved reference` of a later call,
   so a call reported as compiling there may not compile — confirm such a shape in a file of its own,
   assigning the call to a mistyped `val x: Int = …`, whose error names the type it resolves to.
@@ -375,6 +378,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - `arrayOf("")` and `mutableListOf(1)` infer their element type from the parameter, so `go(arrayOf(""))` compiles on an `Array<String?>` member too —
   only a value of a declared type, `val v: Array<String> = arrayOf(""); x.go(v)`, tells `Array<String>` from `Array<String?>`,
   or the `(out)` of a Java `@Nullable String[]`, an `Array<(out) String?>`, from an invariant `Array<String?>` (#388).
+
+- The `operator` of a merged member depends on the specificity of the return types of the members merged, see `contributedOperator` —
+  sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
+  A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
