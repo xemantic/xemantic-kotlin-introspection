@@ -1373,3 +1373,82 @@ infix operator fun InfixOperatorCompanionSupertype.plus(other: Int): Int = 1
 infix operator fun InfixOperatorCompanionSupertype.get(index: Int): Int = 1
 
 infix operator fun InfixOperatorCompanionSupertype.invoke(other: Int): Int = 1
+
+// a member no operator, implemented by a Java method, which the compiler takes for an operator,
+// so that every call of the operator extension, also lookup[""], calls the member instead
+interface KeyLookup {
+    fun get(key: String): String
+}
+
+abstract class JavaKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun JavaKeyLookupImpl.lookUp(): String = this[""]
+
+// the same, implemented by a default method of a Java interface
+abstract class JavaDefaultKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaDefaultKeyLookup
+
+fun JavaDefaultKeyLookupImpl.lookUp(): String = this[""]
+
+// but the member of KeyLookup, contributed first, is merged with the Java one, no operator, so that lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupImpl : KeyLookup, com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun KeyLookupFirstJavaKeyLookupImpl.lookUp(): Int = this[""]
+
+// declaring the get(key: String) of KeyLookup again, no operator
+interface KeyLookupAgain : KeyLookup {
+    override fun get(key: String): String
+}
+
+// the Java get(String), contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup(), KeyLookupAgain
+
+fun JavaKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// but KeyLookup, which KeyLookupAgain declares the member of again, is contributed before the Java get(String),
+// so that the member is no operator, and lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupAgainJoinImpl : KeyLookup, JavaKeyLookupAgainJoin()
+
+fun KeyLookupFirstJavaKeyLookupAgainJoinImpl.lookUp(): Int = this[""]
+
+// the abstract get(String) of a Java interface, contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaAbstractKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaAbstractKeyLookup, KeyLookupAgain
+
+fun JavaAbstractKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// a get(key: String) unrelated to the one of KeyLookup, no operator
+interface OtherKeyLookup {
+    fun get(key: String): String
+}
+
+// the Java get(String) implementing the one of OtherKeyLookup, contributed first, is merged with the one of KeyLookupAgain,
+// an operator then
+abstract class JavaOtherKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaOtherKeyLookup(), KeyLookupAgain
+
+fun JavaOtherKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// but KeyLookup, contributed before the Java get(String), heads the members merged, so that the member is no operator,
+// though the Java get(String) is contributed before OtherKeyLookup and KeyLookupAgain
+abstract class KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl : KeyLookup, JavaOtherKeyLookupAgainJoin()
+
+fun KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl.lookUp(): Int = this[""]
+
+// the get(key: String) of KeyLookup, as an operator
+interface OperatorKeyLookup {
+    operator fun get(key: String): String
+}
+
+// declaring the operator get of OperatorKeyLookup again, without the modifier
+interface OperatorKeyLookupAgain : OperatorKeyLookup {
+    override fun get(key: String): String
+}
+
+abstract class JavaOtherKeyLookupOperatorAgainJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaOtherKeyLookup(), OperatorKeyLookupAgain
+
+// the operator get of OperatorKeyLookup, contributed first, heads the members merged with the Java get(String)
+// implementing the one of OtherKeyLookup, no operator, so that the member is an operator, and lookup[""] calls it
+abstract class OperatorKeyLookupFirstJavaOtherKeyLookupImpl : OperatorKeyLookup, JavaOtherKeyLookupOperatorAgainJoin()
+
+fun OperatorKeyLookupFirstJavaOtherKeyLookupImpl.lookUp(): String = this[""]
+
+operator fun KeyLookup.get(key: String): Int = 0

@@ -3533,6 +3533,26 @@ internal class DefaultKotlinIntrospector(
         var implementingCandidate: InheritedCandidate? = null
 
         /**
+         * Whether the [member] is an operator for the compiler, though not declared as one, as a method of a Java class,
+         * or interface, implementing it, or declaring it again, is contributed before it and the members it overrides,
+         * see [inheritedCandidates], which the compiler takes for an operator, like any Java method of the name and shape of one,
+         * like the `get(String)` of `JavaGet implements Get` for `X : JavaGet()`, or `X : JavaGet(), Get`,
+         * but not for `X : Get, JavaGet()`, as K2 merges them into the member contributed first,
+         * nor for `Y : Get, X()` of `X : JavaGet(), GetAgain`, where `GetAgain` declares the `get` of `Get` again.
+         */
+        var isJavaOperatorFirst: Boolean = false
+
+        /**
+         * The [member] as an operator, when it [isJavaOperatorFirst].
+         */
+        fun operatorMember(member: Member): Member {
+            val function = (member as? Member.Function)?.function
+            return if (!isJavaOperatorFirst || function == null || function.isOperator) member else {
+                Member.Function(function.withModality(function.modality).also { it.isOperator = true }, member.declaration)
+            }
+        }
+
+        /**
          * The JVM method of a Java class merged with the listed [member], which stands for it, see [inheritedCandidates],
          * or implementing a member merged with it, see [implementingJvmMethod], like the `put(int)` of a Java class
          * merged with the `put(key: Int)` of an unrelated Kotlin interface, called in place of a `put(@NotNull Integer)`
@@ -3857,15 +3877,9 @@ internal class DefaultKotlinIntrospector(
          * only when [isInheritedByOpenClass], as otherwise no member is rendered open, nor final.
          */
         fun renderedMember(isInheritedByOpenClass: Boolean): Member {
-            val member = effectiveMember.let { member ->
-                // the method of a Java class implementing the member is an operator for the compiler, like a get(String),
-                // which a call like x[""] takes then, also when the Kotlin member is not declared as one
-                val function = (member as? Member.Function)?.function
-                val isJavaOperator = (implementingCandidate?.effectiveMember as? Member.Function)?.function?.isOperator == true
-                if (function == null || function.isOperator || !isJavaOperator) member else {
-                    Member.Function(function.withModality(function.modality).also { it.isOperator = true }, (member as Member.Function).declaration)
-                }
-            }
+            // the method of a Java class implementing the member, contributed first, is an operator for the compiler,
+            // like a get(String), which a call like x[""] takes then, also when the Kotlin member is not declared as one
+            val member = operatorMember(effectiveMember)
             val modality = (implementationModality ?: interfaceModality)?.takeUnless { it == member.modality } ?: return member
             val isRendered = modality == Modality.ABSTRACT || kmClass.kind != ClassKind.INTERFACE || isInheritedByOpenClass
             return if (isRendered) member.withModality(modality) else member
@@ -5974,6 +5988,31 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 if (reabstracting != null) Modality.ABSTRACT else modality
+            }
+            // a Kotlin member the method is merged with, implemented, or declared again, also by a Kotlin interface next to a Java one,
+            // like `X : JavaAbstractGet, GetAgain`, is an operator, as the compiler takes the operator modifier of the member contributed first,
+            // in the order of declaration of the direct supertypes, depth-first, see contributionOrderOf, also the ones of a Java class,
+            // its superclass first, like for `X : JavaGet(), Get`, unlike `X : Get, JavaGet()`, or `JavaJoin implements Get, JavaDefaultGet`,
+            // when it comes before the Kotlin member, and the ones it overrides, like the get of Get, which GetAgain declares again,
+            // contributed first for `Y : Get, X()`, so that the member is no operator then
+            if ((candidate.member as? Member.Function)?.function?.isOperator == true) {
+                val order = contributionOrderOf(kmClass.name)
+                fun orderOf(name: String) = if (name == kmClass.name) -1 else order[name] ?: Int.MAX_VALUE
+                val javaOrder = orderOf(candidate.name)
+                val merged = implementing + kotlinCandidates.filter { kotlin ->
+                    kotlin !in implementing && overriddenClosure(kotlin).any { it in candidate.overridden } &&
+                        !candidate.refines(kotlin, supertypeNamesOf)
+                }
+                // compared with every Kotlin member of the group merged, also of another branch, like the get of an unrelated
+                // OtherGet the Java method implements, next to the get of Get, contributed first for `Y : Get, X()`
+                // of `X : JavaOtherGet(), GetAgain`, and with the members they override
+                val group = (merged + kotlinCandidates.filter { candidate.isMergedWith(it) || it.isMergedWith(candidate) }).distinct()
+                val closure = group.flatMapTo(HashSet()) { overriddenClosure(it) }
+                // or with the first one of them, when an operator itself, like the operator get of Get, contributed first,
+                // merged with the get of OtherGet, no operator, which the Java method implements, an operator then too
+                val first = (kotlinCandidates.filter { it.key in closure } + group).minByOrNull { orderOf(it.name) }
+                val isFirstOperator = (first?.member as? Member.Function)?.function?.isOperator == true
+                if (first != null && (javaOrder < orderOf(first.name) || isFirstOperator)) merged.forEach { it.isJavaOperatorFirst = true }
             }
             // the implementation of a Java class wins over the declaration of a Java interface, also walked before it
             (implementing + redeclared).forEach {
@@ -8454,7 +8493,8 @@ internal class DefaultKotlinIntrospector(
             declarations !is JavaClass || (member as? Member.Function)?.function?.isShadowingJavaMethod != false
         } +
             inheritedCandidates(kmClass, declarations, name, apiClass, hidingExtensions = mutableListOf()).mapNotNull { candidate ->
-                candidate.member.takeUnless {
+                // an operator for the compiler, also when implemented by a Java method, see InheritedCandidate.isJavaOperatorFirst
+                candidate.operatorMember(candidate.member).takeUnless {
                     (candidate.declarations is JavaClass || (candidate.declarations is BuiltinClass && candidate.jvmMethod != null)) &&
                         (it as? Member.Function)?.function?.isShadowingJavaMethod == false
                 }
@@ -8677,7 +8717,8 @@ internal class DefaultKotlinIntrospector(
         scope: ApiClass
     ): List<KmFunction> = names.flatMap { name ->
         inheritedCandidates(kmClass, declarations, name, scope, hidingExtensions = mutableListOf()).mapNotNull { candidate ->
-            (candidate.member as? Member.Function)?.function?.takeUnless {
+            // an operator for the compiler, also when implemented by a Java method, see InheritedCandidate.isJavaOperatorFirst
+            (candidate.operatorMember(candidate.member) as? Member.Function)?.function?.takeUnless {
                 it.receiverParameterType != null || (candidate.declarations is BuiltinClass && candidate.jvmMethod != null) ||
                     (candidate.declarations is JavaClass && !it.isShadowingJavaMethod)
             }
