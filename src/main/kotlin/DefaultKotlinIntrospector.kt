@@ -3459,6 +3459,7 @@ internal class DefaultKotlinIntrospector(
      * @param nullableArgumentPositions the positions of the value parameters of the [member] of a Java class declared of a type parameter
      *   of its class, which a Kotlin class gives a nullable type argument for, like the `T` of `accept(T)` of a Java `JavaAcceptor<T>`
      *   for `X : JavaAcceptor<String?>()`, a `String?`, not a platform type, see [InheritedCandidate.isNullabilityClash],
+     *   and the ones of its parameters annotated nullable, see [InheritedCandidate.annotatedNullableArgumentPositions],
      *   none when another member is of its JVM signature, see [inheritedCandidates].
      */
     private inner class InheritedCandidate(
@@ -5343,7 +5344,8 @@ internal class DefaultKotlinIntrospector(
             }
         }
         orderContributions(kmClass.name, if (declarations is JavaClass) 0 else null)
-        // a member of a Java class given a nullable type argument is kept apart from the members which are not nullable,
+        // a member of a Java class given a nullable type argument, or taking a parameter annotated nullable,
+        // is kept apart from the members which are not nullable,
         // see InheritedCandidate.isNullabilityClash, only when no Kotlin member is of its JVM signature, overriding it on the JVM,
         // like the accept(t: T) of a Kotlin `GenericAcceptor<String>` the accept(T) of a Java class given String?,
         // which are told as merged then, also with the other members, like without the nullable type argument
@@ -5509,8 +5511,8 @@ internal class DefaultKotlinIntrospector(
         // which stay one member, whatever the members of the other classes they are merged with, as the class inherits
         // the single member of the class merging them, like the apply(x: String?) of a Kotlin interface merged by
         // `Join : JavaStringApplier(), Function<String?, String?>, StringApplier, NullableStringApplier`,
-        // also for `X : StringApplier, Join()`, though not merged with the apply(x: String) of StringApplier on its own
-        // the groups of several candidates sharing a member joined, as one
+        // also for `X : StringApplier, Join()`, though not merged with the apply(x: String) of StringApplier on its own,
+        // and so do the groups of several candidates sharing a member joined, united as one, see InheritedCandidate.joinUnit
         joinedMembers.forEach { (candidate, members) ->
             val joined = listOf(candidate) + members
             val units = joined.mapNotNullTo(Collections.newSetFromMap(IdentityHashMap())) { it.joinUnit }
@@ -5901,14 +5903,44 @@ internal class DefaultKotlinIntrospector(
                 // so that the Java method, of the types of the picked one, wins over them, see listed,
                 // told only of a Java class named first, as a direct supertype, next to the picked one, a direct supertype too:
                 // its method, taking platform types, is merged with all of them then, while declared after the picked one,
-                // or joined with it by a class below, it leaves the Kotlin member apart, which is not told
-                val isFirstDirectSupertype = contributions.first().let { (first, member) -> member === candidate && first.path.size == 1 } &&
-                    reach.path.size == 1
+                // or joined with it by a class below, it leaves the Kotlin member apart, which is not told —
+                // also when both are direct supertypes of a class above, whose one member a class below inherits,
+                // like the join of `Join : JavaFunctionImpl<String>(), Function<String, String>, NullableStringApplier`
+                // for `X : Join()`, and when the picked one is reached through Kotlin interfaces passing it on,
+                // declaring no member of the name, like `interface StringFunction : Function<String, String>` (#397),
+                // while a Kotlin member the joining class does not reach, named next to it by a class below, still competes
+                // when it takes null where the picked one does not, or the other way round, like the apply(x: String?)
+                // of `X : Join(), NullableStringApplier` for `Join : JavaFunctionImpl<String>(), Function<String, String>`,
+                // which kotlinc keeps apart from the one member of the join, which is not told
+
+                // whether the Kotlin member takes null at each position the function does, and only there
+                fun InheritedCandidate.takesNullAsIn(function: Member.Function): Boolean {
+                    val parameters = (member as Member.Function).function.valueParameters
+                    val others = function.function.valueParameters
+                    return parameters.size == others.size && parameters.indices.all { parameters[it].type.isNullable == others[it].type.isNullable }
+                }
+                // the classes along the path from the kmClass, the one reached last
+                fun classesAlong(path: List<Int>): List<String>? {
+                    var name = kmClass.name
+                    return path.map { index -> directSupertypes[name]?.getOrNull(index)?.also { name = it } ?: return null }
+                }
+                val parting = contributions.first().first.path.dropLast(1)
+                // the class joining the Java class and the picked one, or null of the kmClass itself
+                val joining = if (parting.isEmpty()) null else classesAlong(parting)?.last()
+                val isFirstDirectSupertype = contributions.first().let { (first, member) ->
+                    member === candidate && reach.path.size > parting.size && reach.path.take(parting.size) == parting &&
+                        (parting.isEmpty() || joining != null) &&
+                        classesAlong(reach.path)?.drop(parting.size)?.dropLast(1)?.all { through ->
+                            through !in javaClasses && walked.none { it.name == through } &&
+                                directSupertypes[through].orEmpty().count(::contributesMember) == 1
+                        } == true
+                }
                 val isCompeting = kotlinFunctions.any { kotlin ->
                     kotlin.arity() == candidate.arity() && related.values.any { members ->
                         members.any { it.overrides(kotlin) || kotlin.overrides(it) || it.isMergedWith(kotlin) || kotlin.isMergedWith(it) }
                     } && (
                         isPlatform || !isFirstDirectSupertype ||
+                            (joining != null && kotlin.name !in contributionOrderOf(joining) && !kotlin.takesNullAsIn(reached)) ||
                             (compareSpecificity(returnType, kotlin.member.returnType, supertypeNamesOf) ?: 0) <= 0
                         )
                 }
