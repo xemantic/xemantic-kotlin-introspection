@@ -3995,8 +3995,8 @@ class OverrideResolverTest {
         val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
 
         // then
-        // the JVM methods of the overloads of one shape might pair p/lib/Event with m/Event, which would tell p/ext/ colliding,
-        // so p/ext/ is told relocated to m/ as a whole, as no JVM method of a single member of its shape pairs the two
+        // p/ext/ stays told relocated to m/ as a whole, though the JVM methods of the overloads of one shape might pair
+        // p/lib/Event with m/Event, so that m/Event is still found as p/ext/Event, and the override is matched, as before
         assert(overrides == listOf(true, true, false, false))
     }
 
@@ -4040,9 +4040,8 @@ class OverrideResolverTest {
         val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
 
         // then
-        // p/ext/ told relocated to p/lib/old/ would locate p/ext/Event at p/lib/old/Event, the name of p/lib/Event,
-        // but the JVM method of the overload names p/lib/Event, which is named p/lib/old/Event, so p/ext/ is not told class by class,
-        // which would let p/lib/old/ translate back, taking the overload for an override, see #355
+        // p/ext/ and p/lib/ both told relocated to p/lib/old/ keep it from being translated back, so that the JVM method
+        // of the overload, naming p/lib/Event by the metadata name of p/lib/Event, is not taken for the one of an override, as before, see #355
         assert(overrides == listOf(true, true, true, false))
     }
 
