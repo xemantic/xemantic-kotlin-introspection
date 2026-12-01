@@ -2765,8 +2765,18 @@ internal class OverrideResolver(
             // next to p/ext/Event, named as it is, and p/lib/Event named m/Event, is not relocated as a whole,
             // its classes told one by one, as two classes cannot be of one JVM name,
             // unless a direct supertype tells the package, whose JVM methods might pair another class wrong,
-            // like of the swapped packages p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/
-            val collidingPackages = run {
+            // like of the swapped packages p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/,
+            // and unless a JVM method names a class by the metadata name of a class paired with another JVM name,
+            // like on(Lp/ext/Event;Lp/lib/Event;)V of the overload on(p/ext/Event, p/lib/sub/Event), next to p/lib/Event named
+            // p/lib/old/Event, as of the swapped packages p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/: once the package merged there,
+            // like p/ext/ by p/ext/JEvent named p/lib/old/JEvent, is told class by class, the JVM package translates back,
+            // so that such a JVM method might be taken for the one of an override, see #355
+            val namesPairedMetadataName = declared.orEmpty().any { method ->
+                !method.isCompilerHelper && methodClassNames(method.name + method.descriptor).any { name ->
+                    dependencies[name].let { it != null && it != name }
+                }
+            }
+            val collidingPackages = if (namesPairedMetadataName) emptySet() else run {
                 val pairedMetadataNames = dependencies.entries.associate { (metadataName, jvmName) -> jvmName to metadataName }
                 val apartNames = apartDependencies.mapTo(HashSet()) { it.first }
                 signatures.asSequence().flatMap { methodClassNames(it) }.filter { it.isRelocatable }.distinct().mapNotNullTo(HashSet()) { name ->
