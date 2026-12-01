@@ -4124,7 +4124,8 @@ internal class DefaultKotlinIntrospector(
                 (joinUnit != null && joinUnit === other.joinUnit || other.overridden.any { it in overridden } ||
                     (other.signature == signature && (!isNullablyJoined && !other.isNullablyJoined || !isNullabilityClash(other)) ||
                         (isJavaRivalry(other) || isNullablyJoined || other.isNullablyJoined) && isRival(other) && !isNullabilityClash(other)) &&
-                    isMergedOnJvm(other) && !isOverloadOf(other) && !other.isOverloadOf(this))
+                    isMergedOnJvm(other) && !isOverloadOf(other) && !other.isOverloadOf(this) &&
+                    !isKeptApartByJoinFrom(other) && !other.isKeptApartByJoinFrom(this))
 
         // whether the member is a generic function of a Kotlin class which its type parameters tell an overload
         // of the method of the [other] candidate, see OverrideResolver.typeParametersTellOverride, though of its JVM signature,
@@ -4401,6 +4402,33 @@ internal class DefaultKotlinIntrospector(
          * as the class inherits them as one member, or null.
          */
         var joinUnit: Any? = null
+
+        /**
+         * Whether the [member] of a Java class took the types of the method of a Java supertype picked in its place,
+         * see [takeTypesOf], as given by Kotlin, no platform types, like the `String` of the `apply` of `Function<String, String>`.
+         */
+        var isTakingKotlinTypes: Boolean = false
+
+        /**
+         * The classes a Kotlin class above reaches, merging the [member] with the others of them into one member,
+         * of the types of the one it picks, given by Kotlin, see [isTakingKotlinTypes], and the nullability of its value parameters,
+         * which keeps it apart from the members of Kotlin classes it does not reach, taking null where it does not,
+         * or the other way round, see [inheritedCandidates], or null.
+         */
+        var joinTold: Pair<Set<String>, List<Boolean>>? = null
+
+        // whether the member, merged by a Kotlin class above, see joinTold, is kept apart from the member of the other candidate,
+        // of a Kotlin class the join does not reach, by the nullability of a value parameter which is no platform type
+        private fun isKeptApartByJoinFrom(other: InheritedCandidate): Boolean {
+            val (classes, nullability) = joinTold ?: return false
+            if (other.name in classes || other.declarations is JavaClass || other.declarations is BuiltinClass) return false
+            val parameters = (other.member as? Member.Function)?.function?.valueParameters ?: return false
+            if (parameters.size != nullability.size || parameters.any { it.varargElementType != null }) return false
+            return parameters.indices.any { position ->
+                !(position in other.classTypeParameterPositions && other.takesPlatformTypes) &&
+                    parameters[position].type.isNullable != nullability[position]
+            }
+        }
 
         /**
          * Whether the [member] is kept apart from the one of the [other] candidate by a nullable type argument,
@@ -5911,6 +5939,19 @@ internal class DefaultKotlinIntrospector(
             }
             return walk(kmClass.name)
         }
+        // whether every path of the direct supertypes to the classes of the [targets] names runs through the class [through],
+        // or false when the walk is too long to tell
+        fun isReachedOnlyThrough(targets: Set<String>, through: String): Boolean {
+            val reached = HashSet<String>()
+            val pending = ArrayDeque(directSupertypes[kmClass.name].orEmpty())
+            while (pending.isNotEmpty()) {
+                val name = pending.removeFirst()
+                if (name == through || !reached.add(name)) continue
+                if (name in targets || reached.size > 10_000) return false
+                pending += directSupertypes[name].orEmpty()
+            }
+            return true
+        }
         // whether the candidates may be given other type arguments along other paths, see InheritedCandidate.isReachedAlongSeveralPaths,
         // also through the supertypes of their classes, whose members they may override, told of all the ones returned,
         // also of the ones inherited through a class which is not part of the API, see withInheritedThroughApi
@@ -6130,6 +6171,32 @@ internal class DefaultKotlinIntrospector(
                                 directSupertypes[through].orEmpty().count(::contributesMember) == 1
                         } == true
                 }
+                // but a Kotlin class above joining them, every path to them running through it, of no type parameters,
+                // whose own candidate of the Java method takes the Kotlin types of the picked one, has one member of these types,
+                // which the class inherits as it is, whatever the order of the supertypes of the join,
+                // like the apply(x: String) of `Join : Function<String, String>, JavaFunctionImpl<String>()` for `X : Join(), CharSequenceApplier`,
+                // so that apply(null) does not compile, kept apart from the members of the Kotlin classes the join does not reach,
+                // taking null where it does not, or the other way round, see InheritedCandidate.joinTold,
+                // like the apply(x: String?) of NullableStringApplier for `X : Join(), NullableStringApplier`, abstract (#429)
+                val joined = joining?.takeIf { join ->
+                    join !in javaClasses && declaredSupertypes[join]?.first?.typeParameters?.isEmpty() == true &&
+                        contributions.all { (reach) -> reach.path.size > parting.size && reach.path.take(parting.size) == parting } &&
+                        isReachedOnlyThrough(related.keys, join)
+                }?.let { join ->
+                    joinCandidates(join)?.firstOrNull { it.className == candidate.className && it.key == candidate.key }
+                        ?.takeIf { it.isTakingKotlinTypes }
+                }
+                if (joined != null && joining != null) {
+                    candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)
+                    candidate.isTakingKotlinTypes = true
+                    val nullability = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters?.map { it.type.isNullable }
+                    if (nullability != null) {
+                        val classes = contributionOrderOf(joining).keys + joining
+                        walked.filter { it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate) }
+                            .forEach { it.joinTold = classes to nullability }
+                    }
+                    return@forEach
+                }
                 val isCompeting = kotlinFunctions.any { kotlin ->
                     kotlin.arity() == candidate.arity() && related.values.any { members ->
                         members.any { it.overrides(kotlin) || kotlin.overrides(it) || it.isMergedWith(kotlin) || kotlin.isMergedWith(it) }
@@ -6144,6 +6211,7 @@ internal class DefaultKotlinIntrospector(
                     picked, if (reach.isPlatform) picked.withPlatformTypes(reached) else reached,
                     isTakingReturnType = true, isReturningPlatformType = isPlatform
                 )
+                candidate.isTakingKotlinTypes = !reach.isPlatform && !isPlatform
             }
         }
         // the compiler merges a Kotlin member with the Java methods overriding it, or a member it overrides,

@@ -1697,6 +1697,24 @@ abstract class InheritedJavaFunctionImplementationDiamondWithNullableMember :
 abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
     InheritedJavaFunctionImplementationDiamond(), NullableStringApplier
 
+// and so does a subclass of it, both members (#429)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass :
+    InheritedJavaFunctionImplementationDiamondNullableStringApplier()
+
+// the join of the Function named first has the same one member, taking no null (#429)
+abstract class InheritedFunctionJavaImplementationDiamond :
+    java.util.function.Function<String, String>,
+    com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below merges with a Kotlin member taking no null either (#429)
+abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
+    InheritedFunctionJavaImplementationDiamond(), CharSequenceApplier
+
+// while the one member of the join of the Function given nullable type arguments takes null,
+// kept apart from the Kotlin member taking no null (#429)
+abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
+    InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
+
 // which a subclass inherits as it is, the single member of its single supertype (#397)
 abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
     InheritedJavaFunctionImplementationDiamondWithNullableMember()
