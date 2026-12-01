@@ -383,6 +383,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
   A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
+- A listing driver given a classpath ending in `:` takes the current directory as a root, and the extension index scans every class file below it —
+  run such a driver from an empty directory, and check that an extension name pattern of the driver matches the sweep's names,
+  as a sweep listed by no row reads as every callable extension missed (#419).
+
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 

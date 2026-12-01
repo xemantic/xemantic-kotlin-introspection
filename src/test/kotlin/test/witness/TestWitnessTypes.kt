@@ -294,3 +294,21 @@ abstract class WitnessPrivatelyConstructedWithInnerSubclass private constructor(
 interface WitnessPrivatelyConstructedWithInnerSubclassKeyMap<V : WitnessPrivatelyConstructedWithInnerSubclass> : Map<V, V>
 
 interface WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap<V : JavaPrivatelyConstructedWithInnerSubclass> : Map<V, V>
+
+// a V of List<String> and a U of Set<String>, of the List<T> and the Set<T> the receiver takes in their places,
+// with a type satisfying the bounds of T in place of the T no type of the class tells, make a Map<V, U> a Map<List<T>, Set<T>>,
+// like the V of List<String> makes a Map<V, String> a Map<List<T>, Comparable<T>>, see #419
+fun <T : Comparable<T>> Map<List<T>, Set<T>>.witnessListKeysOfSetValues() {}
+
+fun <T : Comparable<T>> Map<List<T>, Comparable<T>>.witnessListKeysOfComparableOfValues() {}
+
+fun <T : Number> Map<List<T>, Set<T>>.witnessListKeysOfNumberSetValues() {}
+
+interface WitnessTwoParameterMap<V, U> : Map<V, U>
+
+// also next to a W of a bound referring to more types than the witnesses can combine, see #419
+interface WitnessTwoParameterDeeplyBoundedMap<
+    V,
+    U,
+    W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
+> : Map<V, U>

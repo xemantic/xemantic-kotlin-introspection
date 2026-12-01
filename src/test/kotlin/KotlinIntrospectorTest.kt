@@ -14826,6 +14826,41 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of two type parameters with extension callable on witnesses built from receiver`() {
+        // V of List<String>, U of Set<String>, the String satisfying the bound of the T no type of the class tells, see #419,
+        // and V of List<Int>, U of Set<Int>, for T : Number
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessTwoParameterMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+            have(lines().any { ".witnessListKeysOfNumberSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of two type parameters with extension callable on witnesses built from receiver next to bound of five interfaces`() {
+        // V of List<String>, U of Set<String>, W of its bound, though the witnesses combined leave the types derived from the receiver out, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessTwoParameterDeeplyBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver of comparable values`() {
+        // V of List<String>, a String being a Comparable<String>, though the receiver takes no type of the class in place of T, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableOfValues()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of internal nested subclass`() {
         // like abstract class Y : JavaInternallyNestedSubclass(), List<Y>, Comparable<Y>, see #411
         resolver.resolve(
