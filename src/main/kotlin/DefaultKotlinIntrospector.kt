@@ -8527,7 +8527,8 @@ internal class DefaultKotlinIntrospector(
      * Not the ones of the `kotlin.*` and `java.*` packages, as the standard library lowers the priority of some of its extensions,
      * with an internal annotation, like `@LowPriorityInOverloadResolution`.
      * Not told is a call giving explicitly the type argument of the shadowed one, which reaches it,
-     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`.
+     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`,
+     * nor two generic ones of which neither is more specific, ambiguous for kotlinc, so that a call of them does not compile.
      */
     @OptIn(ExperimentalContextParameters::class)
     private fun ListedExtensions.withoutLessSpecific(supertypes: ClassSupertypes, isOnlyCalledOnName: Boolean): ListedExtensions {
@@ -10487,14 +10488,17 @@ internal class DefaultKotlinIntrospector(
     /**
      * A position a type parameter of a class, of the given [id], is matched in, see `ReceiverMatcher.isClassTypeParameterTyped`,
      * against the [type] of the extension, in a position of the [variance], used there as the [use] tells,
-     * unless the type it takes there is not [isTold], like against a type parameter of the extension.
+     * unless the type it takes there is not [isTold], like against a type parameter of the extension,
+     * matched while the bounds are checked when [isOfBounds], whose types of the class take the place of the type parameters
+     * of the extension, see `ReceiverMatcher.satisfiesBounds`.
      */
     private class ClassTypeParameterPosition(
         val id: Int,
         val type: KmType,
         val variance: KmVariance,
         val use: ClassTypeParameterUse,
-        val isTold: Boolean = true
+        val isTold: Boolean = true,
+        val isOfBounds: Boolean = false
     )
 
     /**
@@ -10978,9 +10982,10 @@ internal class DefaultKotlinIntrospector(
                     resolved.arguments.any { argument -> argument.type?.let { occurs(key, it, isResolvedExtension) } == true }
             }
 
-            // the key of the nullability of the type, or null when not told, like of a platform type
+            // the key of the nullability of the type, or null when not told, like of a platform type,
+            // but for one made nullable, like V!? of T? for T of V!, which is V?, see #403
             private fun KmType.nullabilityKey(isExtension: Boolean): Long? {
-                if (flexibleTypeUpperBound != null || platformMarkers and (JAVA_RAW or JAVA_ERASURE or JAVA_INEXACT_ERASURE) != 0) return null
+                if ((flexibleTypeUpperBound != null && !isNullable) || platformMarkers and (JAVA_RAW or JAVA_ERASURE or JAVA_INEXACT_ERASURE) != 0) return null
                 return when (classifier) {
                     is KmClassifier.Class -> if (isNullable) UNIFIED_NULLABLE else UNIFIED_NOT_NULLABLE
                     is KmClassifier.TypeAlias -> null
@@ -11001,11 +11006,12 @@ internal class DefaultKotlinIntrospector(
                 }
             }
 
-            // whether this type parameter has a bound of a class which is not nullable, like T : Any, or V : Comparable<V>
+            // whether this type parameter has a bound of a class which is not nullable, like T : Any, or V : Comparable<V>,
+            // or a definitely not nullable one, like U : T & Any, see #403
             private fun KmType.isBoundedByNotNullableClass(isExtension: Boolean): Boolean {
                 val id = (classifier as KmClassifier.TypeParameter).id
                 val typeParameter = if (isExtension) typeParameters[id] else classTypeParametersInScope[id]
-                return typeParameter?.upperBounds.orEmpty().any { it.classifier is KmClassifier.Class && !it.isNullable }
+                return typeParameter?.upperBounds.orEmpty().any { (it.classifier is KmClassifier.Class || it.isDefinitelyNonNull) && !it.isNullable }
             }
 
             private fun unifyNullability(type: KmType, isExtension: Boolean, other: KmType, isOtherExtension: Boolean) {
@@ -11039,8 +11045,8 @@ internal class DefaultKotlinIntrospector(
              * also through the type parameters bounding them, like `T` of `U : T`, but for `Nothing`, a subtype of any type,
              * and the nullable types the nullable subtypes of a type parameter, like `String?` of `T` in a covariant position,
              * also of the type parameters bounding it, and not nullable the subtypes of a not nullable one, like of `T : Any`.
-             * The classes of platform types, which may be the mutable collections, and of Java, which may be built-in types,
-             * tell nothing.
+             * The classes of platform types, which may be the mutable collections, tell nothing,
+             * while a JDK class named in Kotlin, like `java.util.AbstractList`, tells its class, as for the unifier, see #403.
              * The type parameters of the class take the types of the positions telling them, see [isClassTypeParameterTyped],
              * and a type other than `Nothing`, or `Nothing?`, which does not count as a type argument making an extension callable,
              * see #366: a subtype other than `Nothing`, or else a type of a class which is a subtype of all the classes of its supertypes,
@@ -11060,7 +11066,7 @@ internal class DefaultKotlinIntrospector(
                 // of a suspend function type the class of its own, like SuspendFunction0 of suspend () -> String, see matchesAtDepth,
                 // as the types unified are, not the function type of one more parameter it is stored as
                 fun KmType.toldClassName(): String? = (withSuspendFunctionTypeClass().classifier as? KmClassifier.Class)?.name
-                    ?.takeIf { flexibleTypeUpperBound == null && !it.startsWith("java/") }
+                    ?.takeIf { flexibleTypeUpperBound == null }
                 variables.forEach { (typeParameter, isExtension) ->
                     val type = typeParameterType(typeParameter.id)
                     val root = type.root(isExtension)
@@ -11102,9 +11108,10 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 // a type parameter of the class in a covariant position of one of the extension is a subtype of it,
-                // like V of Map<V, V> of T of Map<T?, T>, nullable then, and a supertype in a contravariant one, see #382
+                // like V of Map<V, V> of T of Map<T?, T>, nullable then, and a supertype in a contravariant one, see #382,
+                // but for the positions of the bounds checked, whose types are no types of the extension, like the equations
                 val subtyping = classTypeParameterTypes.mapNotNull { position ->
-                    if (position.isTold || position.variance == KmVariance.INVARIANT || position.type.variableKey(isExtension = true) == null) {
+                    if (position.isTold || position.isOfBounds || position.variance == KmVariance.INVARIANT || position.type.variableKey(isExtension = true) == null) {
                         return@mapNotNull null
                     }
                     val classType = typeParameterType(position.id).takeIf { it.variableKey(isExtension = false) != null } ?: return@mapNotNull null
@@ -11302,12 +11309,26 @@ internal class DefaultKotlinIntrospector(
             }
         }
 
+        // the type parameters of the class, and of its outer classes, which are not nullable, like V : Any, or V : W of W : Any
+        private val notNullableClassTypeParameters by lazy(LazyThreadSafetyMode.NONE) {
+            notNullableTypeParameters(classTypeParametersInScope.values.toList())
+        }
+
+        // whether this type parameter of the class is never nullable, like V & Any, or V of V : Any, but for a platform type
+        private fun KmType.isNeverNullableClassTypeParameter(): Boolean {
+            val id = (classifier as? KmClassifier.TypeParameter)?.id ?: return false
+            return !isNullable && flexibleTypeUpperBound == null && id in classTypeParametersInScope &&
+                (isDefinitelyNonNull || id in notNullableClassTypeParameters)
+        }
+
         // whether this not nullable type of the extension is a class, or a type parameter bounded only by not nullable classes,
         // or one used as definitely not nullable, like T & Any
         private fun KmType.isNeverNullable(): Boolean = when (val classifier = classifier) {
             is KmClassifier.Class -> true
+            // also bounded by a definitely not nullable type, like U of U : T & Any, see #403
             is KmClassifier.TypeParameter -> isDefinitelyNonNull || typeParameters[classifier.id]?.upperBounds.orEmpty().let { bounds ->
-                bounds.isNotEmpty() && bounds.all { it.classifier is KmClassifier.Class && !it.isNullable }
+                (bounds.isNotEmpty() && bounds.all { it.classifier is KmClassifier.Class && !it.isNullable }) ||
+                    bounds.any { it.isDefinitelyNonNull && !it.isNullable }
             }
             is KmClassifier.TypeAlias -> false
         }
@@ -11805,6 +11826,27 @@ internal class DefaultKotlinIntrospector(
             ) {
                 return matches(expectedType, actualType, KmVariance.INVARIANT, isStrict)
             }
+            // of an invariant type parameter, kotlinc takes Nothing of the class as the same type argument as out Nothing,
+            // like MutableList<Nothing> as MutableList<out T> of T of Nothing, Any? as in Any?, and in Nothing as out Any?,
+            // as it captures them, see alternativeProjectionOf, #403,
+            // but for a type parameter of the extension it pins to Nothing, which occurs elsewhere too, like T of
+            // W2p<MutableList<out T>, T> for W2p<MutableList<Nothing>, V>, where V, a subtype of T, can only be Nothing then,
+            // or for a type parameter of the class, like V of MutableList<V> compared with the MutableList<out Nothing>
+            // T of W2<T & Any, T> is inferred from too, for W2<MutableList<out Nothing>, MutableList<V>>, see typeMatcher,
+            // also while the bounds are checked, whose types of the class take the place of the ones of the extension
+            if (declaredVariance == KmVariance.INVARIANT && actual.type != null) {
+                alternativeProjectionOf(actualVariance, actualType)?.let { (alternativeVariance, alternativeType) ->
+                    val composed = variance.compose(expectedVariance)
+                    if (alternativeVariance == expectedVariance && (!alternativeType.isNothing || !expectedType.isNullable) &&
+                        (!alternativeType.isNothing || composed == KmVariance.OUT ||
+                            (!isRememberingTypesMatched && boundsChecked.isEmpty() &&
+                                typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList())
+                                    .all { it in typeParameters && it != receiverTypeParameterId && occursOnce(it) }))
+                    ) {
+                        return matches(expectedType, alternativeType, composed, isStrict)
+                    }
+                }
+            }
             if (variance == KmVariance.INVARIANT) {
                 // a star projection of an invariant type parameter, the same as in Nothing, and as out Any?, either way
                 if (declaredVariance != KmVariance.INVARIANT) return false
@@ -11830,6 +11872,19 @@ internal class DefaultKotlinIntrospector(
             } else {
                 matches(expectedType, bound, variance.compose(containing), isStrict)
             }
+        }
+
+        // the type argument of an invariant type parameter kotlinc takes as the same as the one of the variance and the type, see argumentMatches,
+        // like Nothing as out Nothing, and the other way round, Any? as in Any?, and in Nothing as out Any?,
+        // but not out Any? as in Nothing, which kotlinc takes as the same only for some types, like T & Any of in T & Any
+        private fun alternativeProjectionOf(variance: KmVariance, type: KmType): Pair<KmVariance, KmType>? = when {
+            type.flexibleTypeUpperBound != null || type.platformMarkers != 0 -> null
+            type.isNothing && variance == KmVariance.OUT -> KmVariance.INVARIANT to type
+            type.isNothing && variance == KmVariance.INVARIANT -> KmVariance.OUT to type
+            type.isNothing && variance == KmVariance.IN -> STAR
+            type.isNullableAny() && variance == KmVariance.IN -> KmVariance.INVARIANT to type
+            type.isNullableAny() && variance == KmVariance.INVARIANT -> KmVariance.IN to type
+            else -> null
         }
 
         /**
@@ -11931,6 +11986,10 @@ internal class DefaultKotlinIntrospector(
                     (!actual.isNullable || variance == KmVariance.IN || expected.isNullable || expected.isSubstitutedPlatformType() ||
                         (expected.flexibleTypeUpperBound != null && expected.classifier is KmClassifier.Class && isClassTypeParameterTold) ||
                         !expected.isNeverNullable()) &&
+                    // nor is a nullable type, like T?, or String?, in a contravariant position, a subtype of one of the class
+                    // which is never nullable, like V & Any, also of @NotNull V of Java, or V of V : Any, see #403
+                    (variance != KmVariance.IN || !expected.isNullable || expected.flexibleTypeUpperBound != null ||
+                        boundsChecked.isNotEmpty() || !actual.isNeverNullableClassTypeParameter()) &&
                     // nor is the type parameter of a class bounded by a class a type of an unrelated class,
                     // like V : Comparable<V> no List<T>, in an invariant, or a contravariant, position
                     (variance == KmVariance.OUT || isClassOfClassTypeParameter(expected, actual)) &&
@@ -11941,13 +12000,15 @@ internal class DefaultKotlinIntrospector(
                         // used as it is, like V?, telling the nullability against a type parameter of the extension, see isBoundedConsistently
                         if (position == null || !expected.refersToNoTypeParameter()) {
                             (actual.classifier as? KmClassifier.TypeParameter)?.let {
+                                // a platform type made nullable, like V!? of T?, being V?, see classTypeParameterPositionOf
                                 val use = when {
-                                    actual.flexibleTypeUpperBound != null -> ClassTypeParameterUse.PLATFORM
                                     actual.isNullable -> ClassTypeParameterUse.NULLABLE
+                                    actual.flexibleTypeUpperBound != null -> ClassTypeParameterUse.PLATFORM
                                     actual.isDefinitelyNonNull -> ClassTypeParameterUse.NOT_NULLABLE
                                     else -> ClassTypeParameterUse.PLAIN
                                 }
-                                classTypeParameterTypes += ClassTypeParameterPosition(it.id, expected, variance, use, isTold = false)
+                                classTypeParameterTypes +=
+                                    ClassTypeParameterPosition(it.id, expected, variance, use, isTold = false, isOfBounds = boundsChecked.isNotEmpty())
                             }
                         }
                     }

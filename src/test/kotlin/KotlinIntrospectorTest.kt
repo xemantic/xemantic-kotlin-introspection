@@ -14859,6 +14859,196 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of wrapped list of out Nothing with extension inferring definitely not nullable type parameter from it`() {
+        // kotlinc infers T of MutableList<T & Any> from MutableList<out Nothing> too, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of Nothing with extensions on wrapped list of out projection`() {
+        // kotlinc takes MutableList<Nothing> as MutableList<out Nothing>, of T of Nothing, also of T : Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedOutMutableList()" in it })
+            have(lines().any { ".unifiedWrappedOutNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of in Any with extensions on wrapped list of type parameter`() {
+        // kotlinc takes MutableList<in Any?> as MutableList<Any?>, of T, or T?, of Any?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedInAnyWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedMutableList()" in it })
+            have(lines().any { ".unifiedWrappedNullableMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of in Nothing with extension on wrapped list of out projection of nullable type parameter only`() {
+        // kotlinc takes MutableList<in Nothing> as MutableList<out Any?>, of T of Any?, which no T : Any is, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedInNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedOutMutableList()" in it })
+            have(lines().none { ".unifiedWrappedOutNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of definitely not nullable type parameter without extension consuming nullable type there`() {
+        // T? of a contravariant position is no subtype of V & Any, while T? of the first one is a subtype of V of String?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().any { ".unifiedNullableFirstConsumed()" in it })
+            have(lines().any { ".unifiedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of not nullable bounded type parameter without extensions consuming nullable types`() {
+        // T? of a contravariant position is no subtype of V : Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullableConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().none { ".unifiedNullableFirstConsumed()" in it })
+            have(lines().any { ".unifiedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java contravariant pair of type argument annotated not nullable without extension consuming nullable type there`() {
+        // the @NotNull V of Java is V & Any, no supertype of T?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().any { ".unifiedNullableFirstConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of covariant pair of nullable types without extension on type parameter bounded definitely not nullable`() {
+        // V? is no subtype of U : T & Any, never nullable, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNullableProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNotNullBoundedProduced()" in it })
+            have(lines().any { ".unifiedBoundedProduced()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java pair through Kotlin nullable type of platform type without extension on pair of same type`() {
+        // the V!? of T? for T of V! is V?, which is no V & Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaPlatformNullableAndNotNullPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPlatformSame()" in it })
+            have(lines().any { ".unifiedPlatformNullableFirst()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java pair through Java type argument annotated nullable of platform type without extension on pair of same type`() {
+        // the @Nullable T of Java for T of V! is V?, which is no V & Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaThroughNullableNotNullPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedSame()" in it })
+            have(lines().any { ".unifiedNullable()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of wrapped list of Nothing without extension pinning type parameter bounding covariant type parameter to Nothing`() {
+        // MutableList<Nothing> of an invariant position is MutableList<out T> only of T of Nothing, a supertype of V, then only Nothing, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNothingPinningPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPinnedOut()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of wrapped list of out Nothing without extension pinning definitely not nullable type parameter to Nothing`() {
+        // MutableList<out Nothing> of an invariant position is MutableList<T & Any> only of T of Nothing, then V too, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingPinningPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPinnedNotNull()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java wrap of type argument annotated nullable given Java list with extensions on nullable mutable list`() {
+        // the (Mutable)List<String!>? of @Nullable T for T of java.util.List<String> is a MutableList<String>?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaNullableListWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedNullableMutableStrings()" in it })
+            have(lines().any { ".unifiedWrappedMutableStringsOrNull()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of definitely not nullable type parameter without other extensions consuming nullable type there`() {
+        // T? of the second position is no subtype of V & Any, whatever T is, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondOfAnyConsumed()" in it })
+            have(lines().none { ".unifiedNullablesConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of number type parameter without extension on serializable JDK list`() {
+        // V : Number is no java.util.AbstractList, a class of the JDK, while a Serializable Number can be declared, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNumberPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedSerializableLists()" in it })
+            have(lines().any { ".unifiedSerializableNumbers()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of out Nothing and list of type parameter without extension pinning type parameter of class to Nothing`() {
+        // T & Any of MutableList<out Nothing>, and T of MutableList<V>, make V only Nothing, which does not count, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingThroughPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNotNullFirstPair()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of same type parameter without extension callable only with Nothing`() {
         // V is a T : Enum<T>, and a subtype of the final String, which only Nothing is, while V of String is a T : Comparable<T>
         resolver.resolve(
