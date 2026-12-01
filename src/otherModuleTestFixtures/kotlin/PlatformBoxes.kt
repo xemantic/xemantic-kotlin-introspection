@@ -45,3 +45,10 @@ interface PlatformMixed<out A, in B>
 interface PlatformPair<A, B>
 
 interface PlatformNullableAndNotNullPair<T> : PlatformPair<T?, T & Any>
+
+// a triple using its type parameter as definitely not nullable next to the type parameter itself,
+// which a Java interface of the test module gives as the platform type, like PlatformTriple<V!, V & Any, List<V!>>, see #423
+
+interface PlatformTriple<A, B, C>
+
+interface PlatformNotNullMidTriple<A> : PlatformTriple<A, A & Any, List<A>>

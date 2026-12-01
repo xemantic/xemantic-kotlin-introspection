@@ -9857,15 +9857,19 @@ internal class DefaultKotlinIntrospector(
                     // which is then the only type it can take, so that the extension is callable only when it is on that witness,
                     // also when kotlinc fails on it, see TypeArgumentsTooDeep, see #399
                     // the witnesses built from the pins, not looked up among the witnesses, which may lack one, like a nullable one,
-                    // see #423, each of them satisfying the bounds of the type parameters of the class, at least one
+                    // see #423, each of them satisfying the bounds of the type parameters of the class, at least one,
+                    // and none of them not told, which might be the one callable
                     val pinned = witnesses.takeIf { it.isNotEmpty() }?.let { pinnedTypeArguments(receiver, reached) }
                     if (pinned != null) {
-                        val pinnedWitnesses = pinned.mapNotNull { pinnedWitness(it, classReceiverIndexKey(receiver), witnesses) }
-                        if (pinnedWitnesses.isNotEmpty() &&
-                            pinnedWitnesses.none { it.isCallableOn(receiver, typeParameters, returnType, otherTypes) }
-                        ) {
-                            return false
-                        }
+                        var isAnyNotTold = false
+                        var isAnyBuilt = false
+                        val isPinnedCallable = pinned.asSequence()
+                            .mapNotNull { pinnedWitness(it, classReceiverIndexKey(receiver), witnesses) { isAnyNotTold = true } }
+                            .any { witness ->
+                                isAnyBuilt = true
+                                witness.isCallableOn(receiver, typeParameters, returnType, otherTypes)
+                            }
+                        if (!isPinnedCallable && isAnyBuilt && !isAnyNotTold) return false
                     }
                 }
                 // a function type matched leniently, like before #319, where the inference of type parameters
@@ -9934,9 +9938,14 @@ internal class DefaultKotlinIntrospector(
                 } else {
                     listOf(expected)
                 }
-                val keyed = types.associateBy { it.structureKey() }
+                // by their structures up to the flexibility, a platform type X! and X being the same type argument X,
+                // kept as the platform type, matching like both, see #423
+                fun KmType.key() = copy().also { it.flexibleTypeUpperBound = null }.structureKey()
+                val keyed = types.associateBy { it.key() }
                 val previous = pinned[actualClassifier.id]
-                val merged = if (previous == null) keyed else previous.filterKeys { it in keyed }
+                val merged = if (previous == null) keyed else previous.filterKeys { it in keyed }.mapValues { (key, type) ->
+                    if (type.flexibleTypeUpperBound != null) type else keyed.getValue(key)
+                }
                 pinned[actualClassifier.id] = merged
                 return merged.isNotEmpty()
             }
@@ -9956,6 +9965,8 @@ internal class DefaultKotlinIntrospector(
         if (!pin(receiver, supertype, KmVariance.OUT)) return null
         val referred = ids.filterTo(HashSet()) { id -> !supertype.refersOnlyTo { it != id } }
         if (referred.isEmpty() || pinned.keys != referred) return null
+        // not past MAX_WITNESSES combinations, like of many type parameters each a platform type, see #423
+        if (pinned.values.fold(1L) { count, types -> if (count > MAX_WITNESSES) count else count * types.size } > MAX_WITNESSES) return null
         return pinned.entries.fold(listOf(emptyMap())) { substitutions, (id, types) ->
             substitutions.flatMap { substitution -> types.values.map { substitution + (id to it) } }
         }
@@ -9964,26 +9975,58 @@ internal class DefaultKotlinIntrospector(
     /**
      * These supertypes with the types of the [substitution] given for the type parameters of the class it pins,
      * see [pinnedTypeArguments], a witness, see [witnessed], or `null` when they do not satisfy the bounds of these type parameters,
-     * also when telling it fails, see [TypeArgumentsTooDeep], or, when such a bound refers to another type parameter of the class,
-     * like `W` of `V : W`, the one of the [witnesses] of the same supertypes of the [key], or `null` without one.
+     * also when telling it fails, see [TypeArgumentsTooDeep], as told of the not nullable type of a platform type,
+     * or, when such a bound refers to another type parameter of the class, like `W` of `V : W`,
+     * the one of the [witnesses] of the same supertypes of the [key], which are of neither nullable nor platform types.
+     * The [notTold] ones, `null` too, are a nullable type, or a platform type, without such a witness, see #423,
+     * and a nullable type whose violation of nullable bounds is not told otherwise, like `String?` of `V : Comparable<V>?`.
      */
-    private fun ClassSupertypes.pinnedWitness(substitution: Map<Int, KmType>, key: String, witnesses: List<ClassSupertypes>): ClassSupertypes? {
+    private fun ClassSupertypes.pinnedWitness(
+        substitution: Map<Int, KmType>,
+        key: String,
+        witnesses: List<ClassSupertypes>,
+        notTold: () -> Unit
+    ): ClassSupertypes? {
         val pinnedTypeParameters = kmClass.typeParameters.filter { it.id in substitution }
-        if (pinnedTypeParameters.any { typeParameter -> typeParameter.upperBounds.any { bound -> !bound.refersOnlyTo { it in substitution } } }) {
+        // a bound which is just a type parameter of the class the supertype does not refer to, of no bounds but Any?,
+        // like W of V : W, which can be the type V is pinned to, satisfies it, see #423
+        val freeIds = kmClass.typeParameters.filter { typeParameter ->
+            typeParameter.id !in substitution && typeParameter.upperBounds.all { it.isNullableAny() }
+        }.mapTo(HashSet()) { it.id }
+        fun KmType.isFree() = (classifier as? KmClassifier.TypeParameter)?.id in freeIds
+        if (pinnedTypeParameters.any { typeParameter ->
+                typeParameter.upperBounds.any { bound -> !bound.isFree() && !bound.refersOnlyTo { it in substitution } }
+            }
+        ) {
             val pinnedReached = types[key]?.map { it.substituted(substitution).structureKey() }
-            return witnesses.firstOrNull { witnessed -> witnessed.types[key]?.map { it.structureKey() } == pinnedReached }
+            val witness = substitution.values.takeIf { types -> types.none { it.isNullable || it.flexibleTypeUpperBound != null } }?.let {
+                witnesses.firstOrNull { witnessed -> witnessed.types[key]?.map { it.structureKey() } == pinnedReached }
+            }
+            return witness ?: null.also { notTold() }
         }
         val matcher = ReceiverMatcher(this, emptyList(), receiverTypeParameterId = null, self = kmClass.name)
-        val isSatisfied = pinnedTypeParameters.all { typeParameter ->
-            typeParameter.upperBounds.all { bound ->
+        fun KmType.plain() = copy().also { it.isNullable = false; it.flexibleTypeUpperBound = null }
+        // the bounds checked with the not nullable types, as kotlinc checks a platform type, and then the nullable ones
+        fun isSatisfied(given: Map<Int, KmType>) = pinnedTypeParameters.all { typeParameter ->
+            typeParameter.upperBounds.filterNot { it.isFree() }.all { bound ->
                 try {
-                    matcher.isToldSubtype(substitution.getValue(typeParameter.id), bound.substituted(substitution))
+                    matcher.isToldSubtype(given.getValue(typeParameter.id), bound.substituted(given))
                 } catch (_: TypeArgumentsTooDeep) {
                     false
                 }
             }
         }
-        if (!isSatisfied) return null
+        if (!isSatisfied(substitution.mapValues { (_, type) -> type.plain() })) return null
+        if (substitution.values.any { it.isNullable }) {
+            // a nullable type violating a bound which is not nullable, or else telling it
+            if (pinnedTypeParameters.any { typeParameter ->
+                    substitution.getValue(typeParameter.id).isNullable && typeParameter.upperBounds.any { !it.isNullable && it.classifier is KmClassifier.Class }
+                }
+            ) {
+                return null
+            }
+            if (!isSatisfied(substitution.mapValues { (_, type) -> if (type.isNullable) type else type.plain() })) return null.also { notTold() }
+        }
         val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substituted(substitution) } }
         return ClassSupertypes(
             kmClass, names, witnessedTypes, supertypesOfSupertypes, supertypesOfJavaTypes, isWitness = true, located = located

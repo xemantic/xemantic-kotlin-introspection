@@ -18,6 +18,8 @@
 
 package com.xemantic.kotlin.introspection.test.deep
 
+import com.xemantic.kotlin.introspection.test.PlatformTriple
+
 // a class comparable to what is comparable to it, see #343, as the receiver of an extension on a type parameter comparable
 // to itself, see #376: kotlinc incorporates the type it is comparable to, Comparable<DeepComparable>, into the bound,
 // asking whether DeepComparable is a Comparable<DeepComparable>, endlessly, until it gives up with "Arguments depth is too high",
@@ -96,6 +98,28 @@ interface DeepNotNullPair<V> : DeepPair<V, V & Any>
 interface DeepJavaSamePair<V> : JavaDeepSamePair<V>
 
 interface DeepUnusedPair<V, W> : DeepPair<V, V>
+
+// also of a type parameter bounded by another one the supertype does not refer to, like V : W, see #423:
+// x.nullableIntSecond() compiles on a DeepBoundedNotNullPair<Int?, Any?>, as W can be any supertype of V,
+// like on a DeepNotNullPair<Int?>, and on a DeepJavaSamePair<Int>
+fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond() {}
+
+interface DeepBoundedNotNullPair<V : W, W> : DeepPair<V, V & Any>
+
+// a platform type V! next to V & Any of the same type parameter, like the PlatformTriple<V!, V & Any, List<V!>>
+// of DeepJavaNotNullTriple<V>, is either type for V of String, see #423: x.stringListThird() compiles on a DeepJavaNotNullTriple<String>
+fun <T : Comparable<T>> PlatformTriple<String, String, List<T?>>.stringListThird() {}
+
+interface DeepJavaNotNullTriple<V> : JavaDeepNotNullMidTriple<V>
+
+// the platform types of many type parameters, like of DeepWidePinsSub, each either String! or String? for x.widePinned(),
+// are not combined past MAX_WITNESSES, see #423, while x.widePinned() compiles on a DeepWidePinsSub of Strings
+interface DeepWidePins<B00, B01, B02, B03, B04, B05, B06, B07, B08, B09, B10, B11, B12, B13, B14, B15, B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, B26>
+
+fun <T : Comparable<T>> DeepWidePins<T?, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String>.widePinned() {}
+
+interface DeepWidePinsSub<V00, V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25> :
+    JavaDeepWidePins<V00, V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25>
 
 // but not of a type parameter of the class matched against a type parameter of the extension, see #399:
 // x.deepMiddle() compiles on a DeepMiddleTriple<String, DeepComparable, Int>, its Y the only one taken as DeepComparable

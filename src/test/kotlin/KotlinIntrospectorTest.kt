@@ -19167,6 +19167,7 @@ class KotlinIntrospectorTest {
             interface DeepNotNullPair<V> : DeepPair<V, V & Any>
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
             fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
             fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
         """.trimIndent()
@@ -19183,6 +19184,7 @@ class KotlinIntrospectorTest {
             interface DeepJavaSamePair<V> : JavaDeepSamePair<V>
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
             fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
             fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
         """.trimIndent()
@@ -19200,6 +19202,46 @@ class KotlinIntrospectorTest {
             fun <T> T.deepAny()
             fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
         """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of type parameter bounded by another one with extension callable on nullable witness`() {
+        // x.nullableIntSecond() compiles for a DeepBoundedNotNullPair<Int?, Any?>, while V & Any can be only DeepComparable for x.deepSecond()
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepBoundedNotNullPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepBoundedNotNullPair [page 1/1]
+            interface DeepBoundedNotNullPair<V : W, W> : DeepPair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface with extension callable on witness of platform type next to definitely not nullable one`() {
+        // x.stringListThird() compiles for a DeepJavaNotNullTriple<String>, of PlatformTriple<String!, String, List<String!>>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullTriple [page 1/1]
+            interface DeepJavaNotNullTriple<V> : JavaDeepNotNullMidTriple<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> com.xemantic.kotlin.introspection.test.PlatformTriple<String, String, List<T?>>.stringListThird()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface of many type parameters each pinned to platform type`() {
+        // 2^26 combinations of String! and String?, not built, while x.widePinned() compiles for a DeepWidePinsSub of Strings
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepWidePinsSub"
+        ) should {
+            have(lines().any { ".widePinned()" in it })
+        }
     }
 
     @Test
