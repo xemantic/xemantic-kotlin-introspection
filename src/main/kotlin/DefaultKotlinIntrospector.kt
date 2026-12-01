@@ -9791,6 +9791,7 @@ internal class DefaultKotlinIntrospector(
         otherTypes: () -> List<KmType>
     ): Boolean {
         if (receiver == null || receiver.classifier is KmClassifier.TypeAlias) return true
+        if (hasUndeclarableExplicitTypeParameter(receiver, typeParameters, otherTypes)) return false
         return try {
             isCallableOnClass(receiver, typeParameters, returnType, otherTypes)
         } catch (_: TypeArgumentsTooDeep) {
@@ -10636,6 +10637,42 @@ internal class DefaultKotlinIntrospector(
             .filterNot { Modifier.isPrivate(it.modifiers) }
             .flatMap { listOf(it) + javaNestedClassesOf(it, nestingDepth + 1) }
 
+    /**
+     * Whether no type which can be declared, see [isOnlyDeclaredOtherThan], is a subtype of all the [types], told by their classes,
+     * as `Nothing`, or `Nothing?`, does not count, see #366, like no subtype of a sealed class of another module and `CharSequence`,
+     * unless a subclass of the classpath is one, see #427, while the class of a single type is a type itself.
+     */
+    private fun ClassSupertypes.isUndeclarableIntersection(types: List<KmType>): Boolean {
+        val names = types.mapNotNullTo(LinkedHashSet()) { (it.classifier as? KmClassifier.Class)?.name }
+        return NOTHING_CLASS_NAME in names || names.any { isOnlyDeclaredOtherThan(it, names) }
+    }
+
+    /**
+     * Whether a type parameter of an extension which only a type argument given explicitly tells, like `W` of `x.ext<_, W>()`,
+     * neither the [receiver], nor the [otherTypes], nor a bound of a type parameter they tell, see [ReceiverMatcher.CallInference],
+     * can be given no type other than `Nothing`, which does not count, like an inferred one, see #427,
+     * like `W : Nothing`, or `W` of `W : SealedOfAnotherModule, W : CharSequence`, see [isUndeclarableIntersection],
+     * while one bounded by another type parameter is not told.
+     */
+    private fun ClassSupertypes.hasUndeclarableExplicitTypeParameter(
+        receiver: KmType,
+        typeParameters: List<KmTypeParameter>,
+        otherTypes: () -> List<KmType>
+    ): Boolean {
+        if (typeParameters.isEmpty()) return false
+        val told = HashSet(typeParameterIdsReferredBy(listOf(receiver) + otherTypes(), typeParameters))
+        do {
+            val bounded = typeParameters.filter { typeParameter ->
+                typeParameter.id !in told && typeParameter.upperBounds.any { bound -> !bound.refersOnlyTo { it !in told } }
+            }
+        } while (told.addAll(bounded.map { it.id }))
+        return typeParameters.any { typeParameter ->
+            typeParameter.id !in told && typeParameter.upperBounds.isNotEmpty() &&
+                typeParameter.upperBounds.all { it.classifier is KmClassifier.Class } &&
+                isUndeclarableIntersection(typeParameter.upperBounds)
+        }
+    }
+
     // whether no type is a subtype of all the classes of the given metadata names, see ReceiverMatcher.isEmptyIntersection
     private fun ClassSupertypes.isEmptyIntersectionOfClasses(classNames: Set<String>): Boolean {
         // Nothing is a subtype of any type
@@ -11070,10 +11107,13 @@ internal class DefaultKotlinIntrospector(
          * also of a type parameter bounding it, like of `W`, is not checked in contravariant, and covariant, positions alone,
          * as the type it takes is not told then.
          * Matched against the types referring to type parameters of the extension, in invariant positions,
-         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable].
+         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable],
+         * and matched against a type parameter of the extension which an invariant position pins to `Nothing`,
+         * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing].
          */
         private fun isClassTypeParameterTyped(): Boolean {
             if (!isUnifiable()) return false
+            if (classTypeParameterTypes.any { it.isPinnedToNothing() }) return false
             val told = classTypeParameterTypes.filter { it.isTold }
             if (told.isEmpty()) return true
             // whether each type parameter of the class is matched only against types referring to no type parameter,
@@ -11141,9 +11181,11 @@ internal class DefaultKotlinIntrospector(
                                 (position.use == ClassTypeParameterUse.NOT_NULLABLE || position.use == ClassTypeParameterUse.NOT_NULLABLE_PLATFORM)
                         } -> false
                     // Nothing does not count as a type it takes, see #366, so that a type other than Nothing is a subtype
-                    // of the upper ones, and of the bounds of classes, like no Int of V : CharSequence, unless a lower one tells it
+                    // of the upper ones, and of the bounds of classes, like no Int of V : CharSequence, unless a lower one tells it,
+                    // and one which can be declared, like no subtype of a sealed class of another module, see #427
                     candidates == null && lower.all { it.isNothingClass } &&
-                        (upper.any { it.isNothingClass } || isEmptyIntersection(upper + classBoundsOf(id))) -> false
+                        (upper.any { it.isNothingClass } || isEmptyIntersection(upper + classBoundsOf(id)) ||
+                            supertypes.isUndeclarableIntersection(upper + classBoundsOf(id))) -> false
                     candidates == null -> lower.all { subtype ->
                         upper.all { isSubtypeAsTold(subtype, it) } &&
                             comparableBounds.all { bound -> isSubtypeAsTold(subtype, bound.substituted(mapOf(id to subtype))) } &&
@@ -11611,12 +11653,16 @@ internal class DefaultKotlinIntrospector(
 
         // whether this not nullable type of the extension is a class, or a type parameter bounded only by not nullable classes,
         // or one used as definitely not nullable, like T & Any
-        private fun KmType.isNeverNullable(): Boolean = when (val classifier = classifier) {
+        private fun KmType.isNeverNullable(depth: Int = 0): Boolean = when (val classifier = classifier) {
             is KmClassifier.Class -> true
-            // also bounded by a definitely not nullable type, like U of U : T & Any, see #403
+            // also bounded by a definitely not nullable type, like U of U : T & Any, see #403,
+            // or by a type parameter which is never nullable, like U of U : W, W : Any, see #427
             is KmClassifier.TypeParameter -> isDefinitelyNonNull || typeParameters[classifier.id]?.upperBounds.orEmpty().let { bounds ->
                 (bounds.isNotEmpty() && bounds.all { it.classifier is KmClassifier.Class && !it.isNullable }) ||
-                    bounds.any { it.isDefinitelyNonNull && !it.isNullable }
+                    bounds.any { it.isDefinitelyNonNull && !it.isNullable } ||
+                    (depth < typeParameters.size && bounds.any { bound ->
+                        bound.classifier is KmClassifier.TypeParameter && !bound.isNullable && bound.isNeverNullable(depth + 1)
+                    })
             }
             is KmClassifier.TypeAlias -> false
         }
@@ -12115,13 +12161,9 @@ internal class DefaultKotlinIntrospector(
                 return matches(expectedType, actualType, KmVariance.INVARIANT, isStrict)
             }
             // of an invariant type parameter, kotlinc takes Nothing of the class as the same type argument as out Nothing,
-            // like MutableList<Nothing> as MutableList<out T> of T of Nothing, Any? as in Any?, and in Nothing as out Any?,
-            // as it captures them, see alternativeProjectionOf, #403,
-            // but for a type parameter of the extension it pins to Nothing, which occurs elsewhere too, like T of
-            // W2p<MutableList<out T>, T> for W2p<MutableList<Nothing>, V>, where V, a subtype of T, can only be Nothing then,
-            // or for a type parameter of the class, like V of MutableList<V> compared with the MutableList<out Nothing>
-            // T of W2<T & Any, T> is inferred from too, for W2<MutableList<out Nothing>, MutableList<V>>, see typeMatcher,
-            // also while the bounds are checked, whose types of the class take the place of the ones of the extension
+            // and the other way round, Any? as in Any?, and in Nothing as out Any?, as it captures them, see alternativeProjectionOf, #403,
+            // pinning a type parameter of the extension to Nothing, but where the types it is inferred from are compared, see typeMatcher,
+            // or while the bounds are checked, a type parameter of the class it makes only Nothing not counting, see isPinnedToNothing, #427
             if (declaredVariance == KmVariance.INVARIANT && actual.type != null) {
                 alternativeProjectionOf(actualVariance, actualType)?.let { (alternativeVariance, alternativeType) ->
                     val composed = variance.compose(expectedVariance)
@@ -12129,7 +12171,7 @@ internal class DefaultKotlinIntrospector(
                         (!alternativeType.isNothing || composed == KmVariance.OUT ||
                             (!isRememberingTypesMatched && boundsChecked.isEmpty() &&
                                 typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList())
-                                    .all { it in typeParameters && it != receiverTypeParameterId && occursOnce(it) }))
+                                    .all { it in typeParameters && it != receiverTypeParameterId }))
                     ) {
                         return matches(expectedType, alternativeType, composed, isStrict)
                     }
@@ -12554,17 +12596,21 @@ internal class DefaultKotlinIntrospector(
             if (boundsChecked.isEmpty()) constrainedBy += Triple(id, actual, variance)
             if (isCollecting) return true
             val others = inferred.getOrPut(id) { mutableListOf() }
+            val typeMatcherPositions = if (others.isEmpty()) 0 else typeMatcher.classTypeParameterTypes.size
+            // whether the subtype is a subtype of the supertype, see typeMatcher, matched the other way round too,
+            // telling the types a type parameter of the class in the supertype takes, see pinsClassTypeParameterToNothingSince
+            fun isSubtypeMatched(subtype: KmType, supertype: KmType): Boolean =
+                typeMatcher.matches(supertype, subtype, KmVariance.OUT, isStrict) && typeMatcher.tellsPositions(subtype, supertype, KmVariance.IN, isStrict)
             val isInferred = others.all { (other, otherVariance) ->
                 if (variance == KmVariance.INVARIANT && otherVariance == KmVariance.INVARIANT) {
-                    typeMatcher.matches(other, actual, KmVariance.INVARIANT, isStrict)
+                    typeMatcher.matches(other, actual, KmVariance.INVARIANT, isStrict) &&
+                        typeMatcher.tellsPositions(actual, other, KmVariance.INVARIANT, isStrict)
                 } else {
                     // a subtype of the other one, unless either of them is contravariant, or covariant, respectively
-                    (variance == KmVariance.IN || otherVariance == KmVariance.OUT ||
-                        typeMatcher.matches(other, actual, KmVariance.OUT, isStrict)) &&
-                        (variance == KmVariance.OUT || otherVariance == KmVariance.IN ||
-                            typeMatcher.matches(actual, other, KmVariance.OUT, isStrict))
+                    (variance == KmVariance.IN || otherVariance == KmVariance.OUT || isSubtypeMatched(actual, other)) &&
+                        (variance == KmVariance.OUT || otherVariance == KmVariance.IN || isSubtypeMatched(other, actual))
                 }
-            }
+            } && (others.isEmpty() || !typeMatcher.pinsClassTypeParameterToNothingSince(typeMatcherPositions))
             // the same type in a position of the same variance tells nothing more
             if (others.none { (other, otherVariance) -> otherVariance == variance && other.hasSameStructure(actual) }) {
                 others += actual to variance
@@ -12572,6 +12618,45 @@ internal class DefaultKotlinIntrospector(
                 if (isInferringFromBounds) typesInferredFromBounds += actual
             }
             return isInferred && satisfiesBounds(id, actual, variance, isStrict)
+        }
+
+        // whether this position of a type parameter of the class, covariant, or invariant, against a type parameter of the extension
+        // which an invariant position makes Nothing, or Nothing?, makes it only Nothing, or Nothing?, which does not count, see #366,
+        // like V of W2p<MutableList<Nothing>, V> for W2p<MutableList<T>, T>, where V is a subtype of T, see #427
+        private fun ClassTypeParameterPosition.isPinnedToNothing(): Boolean {
+            if (isTold || isOfBounds || id == UNTOLD_TYPE_PARAMETER_ID || variance == KmVariance.IN) return false
+            val expected = (type.classifier as? KmClassifier.TypeParameter)?.id
+                ?.takeIf { it in typeParameters && it != receiverTypeParameterId } ?: return false
+            // also through the type parameters bounding it, like T of U : T, of which it is a subtype too,
+            // the same Nothing, or a subtype of Nothing?, like T & Any of MutableList<T & Any> for MutableList<out Nothing>
+            return (boundingClosures[expected].orEmpty() + expected).any { pinned ->
+                pinned != receiverTypeParameterId &&
+                    inferred[pinned].orEmpty().any { (type, variance) -> variance != KmVariance.OUT && type.isNothingClass }
+            }
+        }
+
+        // matches the expected type, against the actual one referring to a type parameter of the class, only for the positions
+        // it tells, see pinsClassTypeParameterToNothingSince, forgotten when it is not matched, always true,
+        // telling nothing else, like whether what is not told was matched, see isUntold
+        private fun tellsPositions(expected: KmType, actual: KmType, variance: KmVariance, isStrict: Boolean): Boolean {
+            if (actual.refersOnlyTo { false }) return true
+            val count = classTypeParameterTypes.size
+            val wasUntold = isUntold
+            if (!matches(expected, actual, variance, isStrict)) {
+                while (classTypeParameterTypes.size > count) classTypeParameterTypes.removeAt(classTypeParameterTypes.lastIndex)
+            }
+            isUntold = wasUntold
+            return true
+        }
+
+        // whether a type parameter of the class can only be Nothing, or Nothing?, by a position matched since the given count of them,
+        // which does not count, see #366, like V of MutableList<V> compared with MutableList<out Nothing>,
+        // both of which a type parameter of the extension is inferred from, see infer, #427
+        private fun pinsClassTypeParameterToNothingSince(count: Int): Boolean = (count until classTypeParameterTypes.size).any { index ->
+            val position = classTypeParameterTypes[index]
+            position.isTold && position.id != UNTOLD_TYPE_PARAMETER_ID && classTypeParameterConstraintOf(position).let { constraint ->
+                constraint?.candidates?.all { it.isNothingClass } == true || constraint?.upper?.isNothingClass == true
+            }
         }
 
         /**

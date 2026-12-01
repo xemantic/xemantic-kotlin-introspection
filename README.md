@@ -425,7 +425,16 @@ com.example.AnnotationTestClass
   so that an extension callable only on `X<Nothing>` is not listed for `X`,
   like `fun Producer<Int>.ext()` for `interface Texts<V : CharSequence> : Producer<V>`, of `interface Producer<out T>`,
   or `fun <T : Enum<T>> Map<T, String>.ext()` for `interface Keys<V> : Map<V, V>`,
-  as no type but `Nothing` is a subtype of both the final `Int`, or `String`, and of `CharSequence`, or of an enum class.
+  as no type but `Nothing` is a subtype of both the final `Int`, or `String`, and of `CharSequence`, or of an enum class,
+  nor when no type which can be declared is one, like for `fun Producer<Sealed>.ext()` on `Texts`, of a sealed class of another module,
+  unless one of its subclasses on the classpath is a `CharSequence`, or an open one can be extended into one.
+  A type parameter of the class in a position of a type parameter of the extension which an invariant position makes `Nothing`
+  is only `Nothing` too, like `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` for `fun <T> Pair<MutableList<T>, T>.ext()`,
+  of `interface Pair<A, out B>`, unless the position is contravariant, which any type is then.
+  A type nesting `Nothing` counts as a type argument only where it mirrors a `Nothing` the supertypes of the class fix,
+  like `Sink<Nothing>` for `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` and `fun <T> Pair<MutableList<out T>, Sink<T>>.ext()`,
+  not where only the type argument chosen puts it in, like `List<Nothing>` of `interface Ints<V : List<Int>> : Producer<V>`
+  for `fun <T : CharSequence> Producer<List<T>>.ext()`.
   Nor does a star projection, like `Pair<*, String>` of `interface Pair<K : Number, V : K> : Box<V>`,
   which makes `fun Box<String>.ext()` callable, though no `Pair<K, String>` can exist.
   An extension of the package of the class on a `kotlin.*` or `java.*` supertype, bounded by itself, like `fun <T : Comparable<T>> Map<T, T>.ext()`,
@@ -451,6 +460,8 @@ com.example.AnnotationTestClass
   which depends on the order they are declared in.
   A type parameter which only a type argument given explicitly tells, like `W` of `fun <T : Comparable<T>, W> Sink<T>.ext()`,
   is taken as given, like in `sink.ext<_, Unit>()`, where the compiler checks the types inferred for the other ones against their bounds,
+  unless no type but `Nothing` can be given for it, which does not count either, like `W` of `W : Nothing`,
+  or of `W : Sealed, W : CharSequence`, of a sealed class of another module none of whose subclasses is a `CharSequence`,
   and a reified type parameter cannot be inferred as an intersection of types, nor as `Nothing`.
   One whose bound refers to an inferred type parameter, like `W` of `fun <T : Comparable<T>, W : T> Sink<T>.ext()`, is inferred with them,
   also next to a function type, and so is one which a bound of an inferred one refers to, like `E` of `T : List<E>`:
