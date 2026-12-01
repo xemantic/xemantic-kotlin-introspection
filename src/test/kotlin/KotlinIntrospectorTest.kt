@@ -15380,6 +15380,107 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of text producer without extensions on sealed class of no text subclass`() {
+        // no subtype of the sealed class and CharSequence can be declared in another module, but of the leaf of the classpath, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableTexts",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".producedSealed()" in it })
+            have(lines().none { ".producedSealedSubtype()" in it })
+            have(lines().none { ".producedPrivatelyConstructed()" in it })
+            have(lines().any { ".producedSealedText()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of any producer with extensions on sealed and privately constructed classes`() {
+        // V takes the sealed class, or the privately constructed one, itself, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableAnything",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".producedSealed()" in it })
+            have(lines().any { ".producedSealedSubtype()" in it })
+            have(lines().any { ".producedPrivatelyConstructed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of string producer without extensions whose type parameter given explicitly can only be Nothing`() {
+        // W of x.givenNothing<_, W>() can only be Nothing, which does not count, like an inferred one, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableStrings",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".givenNothing()" in it })
+            have(lines().none { ".givenNullableNothing()" in it })
+            have(lines().none { ".givenSealedText()" in it })
+            have(lines().any { ".givenSealedTextLeaf()" in it })
+            have(lines().any { ".givenSealed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of list of Nothing without extensions pinning type parameter of class to Nothing`() {
+        // V is a subtype of T, also through U : T, which MutableList<Nothing> makes Nothing, while T of U : T is any supertype of V, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNothingPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedSame()" in it })
+            have(lines().none { ".pinnedThroughBound()" in it })
+            have(lines().any { ".pinnedLowerBound()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of list of out Nothing and list of type parameter without extension comparing them`() {
+        // MutableList<V> is a subtype of MutableList<out Nothing>, both of which T is inferred from, only for V of Nothing, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinOutNothingListPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedCompared()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of consumer pair of list of nullable Nothing and list of type parameter without extension comparing them`() {
+        // MutableList<Nothing?> is a subtype of MutableList<V>, both of which T is inferred from, only for V of Nothing?, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNullableNothingListConsumerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedConsumedCompared()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of consumer pair of list of Nothing with extension pinning contravariant type parameter to Nothing`() {
+        // T of Nothing is a subtype of any V, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNothingConsumerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".pinnedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of nullable producer pair without extensions on type parameters never nullable through their bounds`() {
+        // U : W of W : Any, or of W : T & Any, is never nullable, so no supertype of V?, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNullableProducerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".chainedNotNullable()" in it })
+            have(lines().none { ".chainedDefinitelyNotNullable()" in it })
+            have(lines().any { ".chainedNullable()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of same type parameter without extension callable only with Nothing`() {
         // V is a T : Enum<T>, and a subtype of the final String, which only Nothing is, while V of String is a T : Comparable<T>
         resolver.resolve(
