@@ -377,6 +377,12 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 
+- kotlinc takes a Kotlin class file found by another name than its metadata name as a class of its own, with its members:
+  a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
+  fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
+  so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM;
+  the listing tells them apart only for a copy found by its own metadata name, see `isSelfNamedCopy` (#421).
+
 ## Anti-patterns to avoid
 
 - Do not add content to this file that is already discoverable by reading the source or build scripts — that inflates context without adding signal, reducing AI agent task success rates (see [arxiv 2602.11988](https://arxiv.org/abs/2602.11988)).
