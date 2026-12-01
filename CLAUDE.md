@@ -380,8 +380,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - kotlinc takes a Kotlin class file found by another name than its metadata name as a class of its own, with its members:
   a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
   fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
-  so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM;
-  the listing tells them apart only for a copy found by its own metadata name, see `isSelfNamedCopy` (#421).
+  so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421).
 
 ## Anti-patterns to avoid
 
