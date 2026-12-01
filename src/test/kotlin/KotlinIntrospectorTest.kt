@@ -10053,12 +10053,14 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve method of Java class merged with Kotlin member declared first apart from Kotlin member taking nullable type`() {
+        // the Java twin takes the name of the apply(x: String) it is merged with, so that apply(x = "") reaches both,
+        // "overload resolution ambiguity" (#425)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
-            override fun apply(arg0: String?): String // apply(Object) on the JVM
+            override fun apply(x: String?): String // apply(Object) on the JVM
             // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
             fun apply(x: String?): String?
         """.trimIndent()
@@ -10072,7 +10074,21 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoinSubclass.apply [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
-            override fun apply(arg0: String?): String // apply(Object) on the JVM
+            override fun apply(x: String?): String // apply(Object) on the JVM
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
+            fun apply(x: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve method of Java class next to Kotlin member of its signature by parameter names of Kotlin member it is merged with`() {
+        // the JVM twin keeps the name of the apply(c: String) it is merged with, as apply(c = null) compiles, returning String! (#425)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(c: String?): String // apply(Object) on the JVM
             // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
             fun apply(x: String?): String?
         """.trimIndent()
@@ -25158,6 +25174,50 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member overriding operator as no operator when member it overrides is contributed first`() {
+        // the get(key: String) of KeyLookup, no operator, contributed first, heads the members merged,
+        // though the get of KeyLookupOperatorJoin overrides it, so that keyLookupFirstOperatorJoinImpl[""] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstOperatorJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstOperatorJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupOperatorJoin
+            override fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member merged with unrelated Java operator returning primitive type contributed first`() {
+        // the get(int) of JavaIntLookup, implementing nothing, returns int like the get(index: Int) of IntLookup,
+        // so that the compiler takes the status of the one contributed first, an operator, and lookup[0] calls the member (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntLookupFirstIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntLookupFirstIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open operator fun get(index: Int): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member contributed before unrelated Java operator returning primitive type as no operator`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.IntLookupFirstJavaIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.IntLookupFirstJavaIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open fun get(index: Int): Int
+            // from com.xemantic.kotlin.introspection.test
+            operator fun IntLookup.get(index: Int): Long
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member overriding operator as operator when contributed first`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupOperatorJoin
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking String implementing Kotlin generic one given String by Kotlin interface and String annotated nullable as taking platform type`() {
         // StringPut gives String along a path of its own, joining no other one, which disagrees with the @Nullable String
         // of the path next to it, so that put(String) takes String!, and put(t = null) compiles
@@ -26104,6 +26164,38 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.RenamingOverrideSingleSub.f [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.RenamingOverrideFace
             override fun f(b: Int): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of generic class overriding one of other parameter name along single path as prohibiting named arguments`() {
+        // kotlinc 2.4.21: "named argument is prohibited for parameter with an ambiguous name", for put(r = 1) and put(t = 1),
+        // as it substitutes the members of RenamingGenericPut<Int>, counting the names they override (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingGenericPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingGenericPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.RenamingGenericPut
+            override fun put(r: Int): String // named arguments prohibited: ambiguous parameter names
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class given type argument overriding one of other parameter name along single path by its name`() {
+        // put(r = 1) compiles
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingIntPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingIntPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.RenamingIntPut
+            override fun put(r: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member merged with internal one of other module of other parameter name as prohibiting named arguments`() {
+        // kotlinc 2.4.21: "named argument is prohibited for parameter with an ambiguous name", for put(t = 1),
+        // counting the name of the internal put(i: T), which is not listed (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalGenericPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalGenericPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.GenericPut
+            fun put(t: Int): String // named arguments prohibited: ambiguous parameter names
         """.trimIndent()
     }
 

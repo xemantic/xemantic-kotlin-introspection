@@ -1451,4 +1451,37 @@ abstract class OperatorKeyLookupFirstJavaOtherKeyLookupImpl : OperatorKeyLookup,
 
 fun OperatorKeyLookupFirstJavaOtherKeyLookupImpl.lookUp(): String = this[""]
 
+// declaring the get of KeyLookup, no operator, and of OperatorKeyLookup again, an operator then, as it overrides an operator
+interface KeyLookupOperatorJoin : KeyLookup, OperatorKeyLookup {
+    override fun get(key: String): String
+}
+
+// the get(key: String) of KeyLookup, no operator, contributed first, though KeyLookupOperatorJoin overrides it,
+// heads the members merged, so that the member is no operator, and lookup[""] calls the extension (#425)
+interface KeyLookupFirstOperatorJoinImpl : KeyLookup, KeyLookupOperatorJoin
+
+fun KeyLookupFirstOperatorJoinImpl.lookUp(): Int = this[""]
+
+// but the get of KeyLookupOperatorJoin, contributed first, is an operator
+interface OperatorJoinFirstKeyLookupImpl : KeyLookupOperatorJoin, KeyLookup
+
+fun OperatorJoinFirstKeyLookupImpl.lookUp(): String = this[""]
+
+interface IntLookup {
+    fun get(index: Int): Int
+}
+
+operator fun IntLookup.get(index: Int): Long = 0L
+
+// the get(int) of an unrelated Java class, an operator, contributed first, returning the int the get(index: Int) returns too,
+// heads the members merged, so that the member is an operator, and lookup[0] calls it (#425)
+abstract class JavaIntLookupFirstIntLookupJoin : com.xemantic.kotlin.introspection.test.other.JavaIntLookup(), IntLookup
+
+fun JavaIntLookupFirstIntLookupJoin.lookUp(): Int = this[0]
+
+// but not when contributed after the get(index: Int), no operator
+abstract class IntLookupFirstJavaIntLookupJoin : IntLookup, com.xemantic.kotlin.introspection.test.other.JavaIntLookup()
+
+fun IntLookupFirstJavaIntLookupJoin.lookUp(): Long = this[0]
+
 operator fun KeyLookup.get(key: String): Int = 0

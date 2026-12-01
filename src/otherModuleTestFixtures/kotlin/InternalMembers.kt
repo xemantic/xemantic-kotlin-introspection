@@ -52,6 +52,12 @@ open class InternalDefaultsBase {
 // Left out of the class loader of a test, so that the classes referring to it cannot be reflected
 class OtherModuleMarker
 
+// An internal member of a type parameter, which the compiler merges with a public member of its signature
+// in a subclass of another module, counting its parameter name for the ones a call may name
+abstract class InternalGenericPut<T> {
+    internal open fun put(i: T): String = ""
+}
+
 class UnreflectableSameModuleSubclass : InternalBase() {
     public override val state: Int get() = 1
     public override fun mark(marker: OtherModuleMarker) {}

@@ -3637,12 +3637,24 @@ internal class DefaultKotlinIntrospector(
         var isJavaOperatorFirst: Boolean = false
 
         /**
-         * The [member] as an operator, when it [isJavaOperatorFirst].
+         * Whether the [member] is an operator for the compiler, as the member of its merged group contributed first is,
+         * whatever the member listed, see [inheritedCandidates], or `null` when not told so,
+         * like no operator for `X : K, KS` of a `K` declaring `get` without the operator modifier, and `KS` with it,
+         * also when the member listed overrides both, like for `X : K, KRS` of `KRS : K, KS`, or `X : K, JavaKrs()`,
+         * or an operator for `X : JavaIntGet(), IntGet` of an unrelated Java `int get(int)` next to `fun get(i: Int): Int`,
+         * as K2 takes the status of the intersection override of the members of the direct supertypes
+         * of the one contributed first, of the same return type.
+         */
+        var contributedOperator: Boolean? = null
+
+        /**
+         * The [member] as an operator, when it [isJavaOperatorFirst], or as its [contributedOperator] tells.
          */
         fun operatorMember(member: Member): Member {
-            val function = (member as? Member.Function)?.function
-            return if (!isJavaOperatorFirst || function == null || function.isOperator) member else {
-                Member.Function(function.withModality(function.modality).also { it.isOperator = true }, member.declaration)
+            val function = (member as? Member.Function)?.function ?: return member
+            val isOperator = contributedOperator ?: (isJavaOperatorFirst || function.isOperator)
+            return if (function.isOperator == isOperator) member else {
+                Member.Function(function.withModality(function.modality).also { it.isOperator = isOperator }, member.declaration)
             }
         }
 
@@ -5166,6 +5178,10 @@ internal class DefaultKotlinIntrospector(
         val walkedClasses = HashMap<String, Class<*>>()
         // the declarations of the supertypes walked, by their names, see picksNotNull below
         val walkedDeclarations = HashMap<String, ClassDeclarations>()
+        // the signatures of the internal functions of the name of the Kotlin supertypes walked, substituted like the candidates,
+        // and the names of their value parameters, which kotlinc counts for the names a call may use, like the hidden ones,
+        // though they are no candidates, see InheritedCandidate.ambiguousNamePositions
+        val internalFunctionNames = ArrayList<Pair<String, List<String>>>()
         // the Java classes of the user code nearest to the inheriting class, depth-first, the class itself, if it is one,
         // or the first ones reached through its Kotlin supertypes, which enhance the methods they inherit, see joined below
         val nearestJavaClasses by lazy(LazyThreadSafetyMode.NONE) {
@@ -5234,6 +5250,14 @@ internal class DefaultKotlinIntrospector(
             declaredSupertypes[name] = superKmClass to superSupertypes
             superDeclarations.clazz?.let { walkedClasses[name] = it }
             walkedDeclarations[name] = superDeclarations
+            if (superDeclarations !is JavaClass) {
+                superKmClass.functions.forEach { function ->
+                    if (function.name == memberName && function.visibility == Visibility.INTERNAL) {
+                        val internal = Member.Function(function).substituted(substitution, inheritingNames)
+                        internalFunctionNames += internal.signature(inheritingNames) to function.valueParameters.map { it.name }
+                    }
+                }
+            }
             if (superDeclarations !is JavaClass) superSupertypes.classNames().forEach { referrers.putIfAbsent(it, superDeclarations) }
             superSupertypes.forEachIndexed { supertypeIndex, superSupertype ->
                 val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEachIndexed
@@ -7019,11 +7043,10 @@ internal class DefaultKotlinIntrospector(
                 val names = kotlinMembers.mapTo(LinkedHashSet()) { kotlin ->
                     (kotlin.member as Member.Function).function.valueParameters.map { it.name }
                 }
-                // nor when another listed member takes the same types, not to list two members alike,
-                // a member of its own on the JVM, told by its JVM signature, see inheritedMembers
-                val signature = java.effectiveMember.twinSignature(inheritingNames)
-                val isTwin = any { other -> other !== java && other.effectiveMember.twinSignature(inheritingNames) == signature }
-                if (isNoOverride || isTwin) return@forEach
+                // also next to another listed member of the same types, a member of its own on the JVM,
+                // told by its JVM signature, see inheritedMembers, as kotlinc lets a call name it so too,
+                // like apply(c = null) of the apply(Object) of a Java class merged with apply(c: String) (#425)
+                if (isNoOverride) return@forEach
                 // while of names which disagree, the compiler lets a call name only the parameters they agree on,
                 // like the v of put(k: K, v: V) and put(q: K, v: V), the others named as by the first Kotlin member,
                 // see InheritedCandidate.ambiguousNamePositions
@@ -7069,18 +7092,88 @@ internal class DefaultKotlinIntrospector(
                     }
                     joined += overridden
                 } while (overridden.isNotEmpty())
-                val isJoined = merged.isNotEmpty() || directSupertypes[kmClass.name].orEmpty().count { supertype ->
+                // or of a generic class, whose members the compiler substitutes, also along a single path, like the put(r: T)
+                // of `RQ<T> : GQ<T>` overriding the put(q: T) of GQ for `X : RQ<Int>`, unlike the put(r: Int) of `RQ3 : GQ<Int>`
+                // and the internal functions of its signature, merged with it, like the internal put(i: T) of an abstract class
+                // given Int next to the put(t: T) of GenericPut<Int>, unlike an internal put(i: String), an overload
+                val internalNames = internalFunctionNames.mapNotNull { (signature, names) ->
+                    names.takeIf { signature == kotlin.signature && it.size == parameters.size }
+                }
+                val isJoined = merged.isNotEmpty() || internalNames.isNotEmpty() || kotlin.kmClass.typeParameters.isNotEmpty() ||
+                    directSupertypes[kmClass.name].orEmpty().count { supertype ->
                     joined.any { it.name == supertype || it.name.replace('/', '.') in supertypeNamesOf(supertype) }
                 } > 1
-                if (!isJoined || joined.size < 2) return@forEach
+                if (!isJoined || joined.size + internalNames.size < 2) return@forEach
                 kotlin.ambiguousNamePositions = parameters.indices.filterTo(HashSet()) { index ->
-                    joined.any { (it.member as Member.Function).function.valueParameters[index].name != parameters[index].name }
+                    joined.any { (it.member as Member.Function).function.valueParameters[index].name != parameters[index].name } ||
+                        internalNames.any { it[index] != parameters[index].name }
+                }
+            }
+            return this
+        }
+        // the listed Kotlin functions are operators for the compiler when the Kotlin member of their group contributed first is,
+        // see InheritedCandidate.contributedOperator: the one of the class reached first, depth-first in the order of declaration
+        // of the direct supertypes, see contributionOrderOf, of all the members merged with the listed one, or overridden by them,
+        // also when it overrides that one, like the operator get of KRS the get of K, no operator, for `X : K, KRS`,
+        // but not when the first one is a method of a Java class, see InheritedCandidate.isJavaOperatorFirst,
+        // unless returning a primitive type, see below, a hidden one,
+        // nor when they return types of other classes, as the compiler takes the most specific one then,
+        // nor next to another listed member merged with them, which the compiler may group otherwise
+        fun List<InheritedCandidate>.withContributedOperators(): List<InheritedCandidate> {
+            if (declarations is JavaClass) return this
+            val order = contributionOrderOf(kmClass.name)
+            fun orderOf(name: String) = order[name] ?: Int.MAX_VALUE
+            fun InheritedCandidate.isRelatedTo(other: InheritedCandidate) =
+                overrides(other) || other.overrides(this) || isMergedWith(other) || other.isMergedWith(this)
+            forEach { listed ->
+                if (listed.member !is Member.Function) return@forEach
+                if (listed.declarations is JavaClass || listed.declarations is BuiltinClass || listed.jvmMethod != null) return@forEach
+                val group = Collections.newSetFromMap(IdentityHashMap<InheritedCandidate, Boolean>()).also { it += listed }
+                val pending = ArrayDeque(listOf(listed))
+                while (pending.isNotEmpty()) {
+                    val member = pending.removeFirst()
+                    walked.forEach { other ->
+                        if (other !in group && other.member is Member.Function && member.isRelatedTo(other)) {
+                            group += other
+                            pending += other
+                        }
+                    }
+                }
+                if (none { it !== listed && it in group }) {
+                    val first = group.minBy { orderOf(it.name) }
+                    val firstFunction = (first.member as Member.Function).function
+                    val isApart = group.count { orderOf(it.name) == orderOf(first.name) } > 1
+                    val isSameReturnClass = group.all { other ->
+                        val type = (other.member as Member.Function).function.returnType
+                        type.classifier == firstFunction.returnType.classifier && type.arguments.isEmpty() &&
+                            firstFunction.returnType.arguments.isEmpty()
+                    }
+                    val isTold = !isApart && isSameReturnClass && first.declarations !is BuiltinClass && group.none { it.isHidden }
+                    if (isTold && first.declarations !is JavaClass && first.jvmMethod == null &&
+                        (group.any { (it.member as Member.Function).function.isOperator } || listed.isJavaOperatorFirst)
+                    ) {
+                        listed.contributedOperator = firstFunction.isOperator
+                    }
+                    // or a method of a Java class of the name and shape of an operator, see isJavaOperator, returning a primitive type,
+                    // or void, which the Kotlin members return too, also when it implements none of them,
+                    // like the compareTo(String) of a Java class unrelated to the compareTo(s: String) of K for `X : JavaCompare(), K`,
+                    // unlike one returning a platform type, like a get(String) returning String!, as the compiler picks
+                    // the get(key: String) of K returning String then, the more specific
+                    val returnType = firstFunction.returnType
+                    val isPrimitiveReturn = !returnType.isNullable && (returnType.classifier as? KmClassifier.Class)?.name
+                        .let { it == UNIT_CLASS_NAME || it in PRIMITIVE_CLASS_NAMES }
+                    if (isTold && first.declarations is JavaClass && firstFunction.isOperator && isPrimitiveReturn &&
+                        group.all { !(it.member as Member.Function).function.returnType.isNullable }
+                    ) {
+                        listed.contributedOperator = true
+                    }
                 }
             }
             return this
         }
         if (candidates.none { it.isHidden }) {
-            return withInheritedThroughApi(listed(notOverridden, isContributionOrdered = true).withoutCalledInstead()).namedByKotlinMembers()
+            return withInheritedThroughApi(listed(notOverridden, isContributionOrdered = true).withoutCalledInstead())
+                .namedByKotlinMembers().withContributedOperators()
         }
         val candidatesByClass = candidates.groupBy { it.name }
         val contributions = HashMap<Pair<String, InheritedCandidate>, List<InheritedCandidate>>()
@@ -7154,7 +7247,7 @@ internal class DefaultKotlinIntrospector(
                 }
                 .withoutCalledInstead(),
             isPickedOverHidden = { candidate -> contribution(kmClass.name, candidate).singleOrNull() === candidate }
-        ).namedByKotlinMembers()
+        ).namedByKotlinMembers().withContributedOperators()
     }
 
     /**
