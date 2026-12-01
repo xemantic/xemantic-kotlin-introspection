@@ -2039,25 +2039,54 @@ internal class DefaultKotlinIntrospector(
             )
         }
         // the members a class inherits, walked here for the extensions called instead of them, and kept for the accessors
-        fun inheritedNamed(members: ClassMembers, hidingExtensions: MutableList<IndexedExtension>): List<ListingItem.InheritedMember> {
+        fun inheritedNamed(
+            members: ClassMembers,
+            hidingExtensions: MutableList<IndexedExtension>,
+            callComment: (Member) -> String = { "" }
+        ): List<ListingItem.InheritedMember> {
             val candidates = inheritedCandidates(members.kmClass, members.declarations, memberName, members.scope, hidingExtensions)
             members.inherited(memberName, candidates)
             return inheritedMembers(members.kmClass, members.declarations, candidates, members.scope, contextPackage, members)
+                .zip(candidates) { inherited, candidate ->
+                    val comment = callComment(candidate.member)
+                    if (comment.isEmpty()) inherited else ListingItem.InheritedMember(
+                        inherited.source,
+                        inherited.lines.toMutableList().also { lines ->
+                            val index = lines.indexOfLast { !it.startsWith(" ") }.coerceAtLeast(0)
+                            lines[index] = comment + lines[index]
+                        }
+                    )
+                }
         }
 
         val apiCompanion = apiCompanionOf(kmClass, declarations, apiClass)
         // the extensions called instead of the members which the companion object inherits, see inheritedMembers
         val companionHidingExtensions = mutableListOf<IndexedExtension>()
         val companionMembers = apiCompanion?.let { companion ->
+            // the ones of an enum class called only as Color.Companion.valueOf(…), as Color.valueOf(…) calls the generated one
+            fun enumComment(member: Member): String = when {
+                kmClass.kind != ClassKind.ENUM_CLASS || !member.isShadowedByEnumMember() -> ""
+                else -> {
+                    val arguments = when ((member as? Member.Function)?.function?.valueParameters?.size) {
+                        null -> ""
+                        0 -> "()"
+                        else -> "(…)"
+                    }
+                    val className = escapeQualifiedName(kmClass.name.substringAfterLast('/'))
+                    "/* called as $className.${escapeIdentifier(kmClass.companionObject!!)}.${escapeIdentifier(memberName)}$arguments */ "
+                }
+            }
             val signatures = companion.propertiesNamed(memberName).map {
-                formatCompanionProperty(it, companion, contextPackage)
+                formatCompanionProperty(it, companion, contextPackage).let { lines ->
+                    listOf(enumComment(Member.Property(it)) + lines.first()) + lines.drop(1)
+                }
             } + companion.functionsNamed(memberName).map {
-                listOf(formatCompanionFunction(it, companion, contextPackage))
+                listOf(enumComment(Member.Function(it)) + formatCompanionFunction(it, companion, contextPackage))
             }
             // also the members which the companion object inherits, called on the name of the class too, like Foo.parse(),
             // and the getter, and the setter, of the synthetic property of the name, like getTitle() of Foo.title
             val companionClassMembers = ClassMembers(companion.kmClass, companion.foundClass, companion.apiClass)
-            val inherited = inheritedNamed(companionClassMembers, companionHidingExtensions)
+            val inherited = inheritedNamed(companionClassMembers, companionHidingExtensions, ::enumComment)
             val accessors = syntheticPropertyAccessors(companionClassMembers, memberName, contextPackage) { emptySet() }
             // the header is formatted only when there are signatures to render within it
             val header by lazy { formatCompanionHeader(kmClass, companion, contextPackage) }
@@ -2144,14 +2173,28 @@ internal class DefaultKotlinIntrospector(
                 if (syntheticPropertyType?.isInvoked(isOfJavaGetter = true) == true) add(null)
             }
         }
-        // a public constructor of the class called instead of an operator invoke, like for Foo(1), see isConstructedInsteadOf
-        fun isConstructedInsteadOf(function: KmFunction): Boolean =
-            companionName != null && isConstructedInsteadOf(kmClass, declarations, function, companionName) { companionSupertypes }
+        // a public constructor of the class called instead of an operator invoke for Foo(1), its arguments given by position,
+        // see isConstructedInsteadOf, so that only Foo.Companion(1) is told to call it, see operatorCallForm
+        fun isConstructedInsteadOf(function: KmFunction): Boolean = companionName != null &&
+            isConstructedInsteadOf(kmClass, declarations, function, companionName, isByPosition = true) { companionSupertypes }
+        // whether Foo.Companion has the operators component1 to componentN, before the one of the index, like component1 of component2,
+        // which a destructuring declaration, like val (_, b) = Foo, calls, also when skipping them,
+        // each a member, or an extension on a supertype of the companion object, see statementCallForm
+        val calledComponents = HashMap<Int, Boolean>()
+        fun isComponentCalled(index: Int): Boolean = apiCompanion != null && calledComponents.getOrPut(index) {
+            val name = "component$index"
+            publicMembersNamed(apiCompanion.kmClass, apiCompanion.foundClass, name, apiCompanion.apiClass).any { member ->
+                (member as? Member.Function)?.function?.let { it.isOperator && it.valueParameters.isEmpty() } == true
+            } || companionSupertypeExtensions(kmClass, className, apiCompanion, name)?.functions.orEmpty().any {
+                it.function.isOperator && it.function.valueParameters.isEmpty()
+            }
+        }
+        fun areFormerComponentsCalled(index: Int): Boolean = (1 until index).all(::isComponentCalled)
         // an infix one, or an operator, listed for the name of the class only, next to members called instead of it by its name,
         // is never called on it, when some member is called instead of it also infix, and as an operator,
         // like infix fun plus(x: Int) next to operator fun plus(x: Number), or when its operator form calls none,
-        // inc, or dec, as the name of a class cannot be assigned, or invoke, when a constructor is called instead for Foo(…),
-        // while one called by a statement, like iterator, by for (… in Foo), is not told
+        // inc, or dec, as the name of a class cannot be assigned, or componentN of no component1 called before it, see operatorCallForm,
+        // while invoke is called as Foo.Companion(…) when a constructor is called instead for Foo(…)
         fun isNeverCalledOnClassName(extension: IndexedExtension): Boolean {
             val function = extension.function
             if (extension.isAlsoCalledOnInstance) return false
@@ -2160,8 +2203,7 @@ internal class DefaultKotlinIntrospector(
             if (!function.isOperator || members.any { it?.isOperator == true }) return true
             return when (function.name) {
                 "inc", "dec" -> true
-                "invoke" -> isConstructedInsteadOf(function)
-                else -> false
+                else -> componentIndexOf(function).let { it != null && !areFormerComponentsCalled(it) }
             }
         }
         val neverCalledOnClassName = companionFunctions.filter { isNeverCalledOnClassName(it) }.mapTo(HashSet()) { it.function }
@@ -2182,7 +2224,10 @@ internal class DefaultKotlinIntrospector(
                     is IndexedExtensionProperty -> extension.property in companionPropertyDeclarations &&
                         !extension.isAlsoCalledOnInstance && !extension.property.receiverParameterType.isOnCompanion()
                 }
-                if (!isOnlyOnClassName) "" else when (extension) {
+                val protectedComment = if (apiCompanion?.apiClass?.scopes?.last()?.visibility == Visibility.PROTECTED) {
+                    "$PROTECTED_COMPANION_COMMENT\n"
+                } else ""
+                if (!isOnlyOnClassName) "" else protectedComment + when (extension) {
                     is IndexedExtension -> {
                         // only a member function which is an operator, or infix, is called also so, instead of the extension
                         val function = extension.function
@@ -2192,7 +2237,9 @@ internal class DefaultKotlinIntrospector(
                             function = function.takeIf { members.isNotEmpty() },
                             isCalledAsOperator = members.none { it?.isOperator == true },
                             isCalledAsInfix = members.none { it?.isInfix == true },
-                            isConstructed = { isConstructedInsteadOf(function) }
+                            isConstructed = { isConstructedInsteadOf(function) },
+                            statementOperator = function,
+                            areFormerComponentsCalled = ::areFormerComponentsCalled
                         )
                     }
                     is IndexedExtensionProperty -> formatCalledOnClassName(kmClass, extension.property.name, valueParameters = null)
@@ -2438,15 +2485,36 @@ internal class DefaultKotlinIntrospector(
         val entry = kmClass.kmEnumEntries.firstOrNull { it.name == name }
         val isEntry = entry != null
         val type by lazy(LazyThreadSafetyMode.NONE) { formatType(classType(kmClass.name), contextPackage) }
+        fun calledOnClassName(call: String) = "/* called as ${escapeQualifiedName(kmClass.name.substringAfterLast('/'))}.$call */ "
         return listOfNotNull(
             entry?.let { formatEnumEntry(it, declarations, withHidden = false) },
+            // called on the name of the class, as their signatures do not tell, like Color.valueOf("RED"), see #417
             when (name) {
-                "entries" -> if (!isEntry) "val entries: EnumEntries<$type>" else null
-                "valueOf" -> "fun valueOf(value: String): $type"
-                "values" -> "fun values(): Array<$type>"
+                "entries" -> if (!isEntry) "${calledOnClassName("entries")}val entries: EnumEntries<$type>" else null
+                "valueOf" -> "${calledOnClassName("valueOf(…)")}fun valueOf(value: String): $type"
+                "values" -> "${calledOnClassName("values()")}fun values(): Array<$type>"
                 else -> null
             }
         ).map { listOf(it) }
+    }
+
+    // whether this member of the companion object of an enum class takes no call on the name of the class
+    // which the member the compiler generates for every enum class does not take instead, see enumMembersNamed,
+    // like fun valueOf(value: String), fun values(), or val entries, called only as Color.Companion.valueOf("RED"),
+    // unlike fun valueOf(name: String), called for Color.valueOf(name = "RED"), or fun valueOf(x: CharSequence)
+    @OptIn(ExperimentalContextParameters::class)
+    private fun Member.isShadowedByEnumMember(): Boolean = when (this) {
+        is Member.Property -> property.name == "entries" && property.receiverParameterType == null
+        is Member.Function -> function.receiverParameterType == null && function.contextParameters.isEmpty() &&
+            function.typeParameters.isEmpty() && when (function.name) {
+                "values" -> function.valueParameters.isEmpty()
+                "valueOf" -> function.valueParameters.singleOrNull()?.let { parameter ->
+                    val type = parameter.type
+                    parameter.name == "value" && !parameter.declaresDefaultValue && parameter.varargElementType == null &&
+                        (type.classifier as? KmClassifier.Class)?.name == "kotlin/String" && !type.isNullable
+                } == true
+                else -> false
+            }
     }
 
     /**
@@ -2472,8 +2540,8 @@ internal class DefaultKotlinIntrospector(
      * telling the deprecation of the companion object, which Kotlin reports for them, like for `Foo.ext()`,
      * but not for the ones on a supertype of both called on an instance, like `foo.ext()`, see [IndexedExtension.isAlsoCalledOnInstance],
      * or `null` if the companion object extends `Any` only, whose extensions on itself are listed for the class,
-     * see [listedExtensions], or is protected itself, as nothing would tell that only the subclasses can call them,
-     * while kotlinc 2.4.21 compiles `Foo.ext()` anywhere, failing elsewhere with an `IllegalAccessError`.
+     * see [listedExtensions], while the ones of a protected companion object are told to be called only within the subclasses,
+     * see [PROTECTED_COMPANION_COMMENT], as kotlinc 2.4.21 compiles `Foo.ext()` anywhere, failing elsewhere with an `IllegalAccessError`.
      * Within a protected class, they are called on its name, like its members, see [EnclosingClass.lineOn].
      */
     private fun companionSupertypeExtensions(
@@ -2482,7 +2550,6 @@ internal class DefaultKotlinIntrospector(
         companion: ApiCompanion,
         memberName: String
     ): ListedExtensions? {
-        if (companion.apiClass.scopes.last().visibility == Visibility.PROTECTED) return null
         if (companion.kmClass.supertypes.all { (it.classifier as? KmClassifier.Class)?.name == ANY_CLASS_NAME }) return null
         val extensions = listedExtensions(
             companion.kmClass, "$className.${kmClass.companionObject}", companion.apiClass, companion.foundClass,
@@ -15041,7 +15108,11 @@ internal class DefaultKotlinIntrospector(
      * @param isCalledAsOperator whether the [function], if an operator, is called as one, like `Foo + 1`, no member being called so instead.
      * @param isCalledAsInfix whether the [function], if infix, is called so, like `Foo ext 1`, no member being called so instead.
      * @param isConstructed whether a constructor of the [kmClass] is called instead of the [function], if an operator `invoke`,
-     *   for every call of its operator form, like `Foo(1)`, see [isConstructedInsteadOf].
+     *   for its operator form, like `Foo(1)`, see [isConstructedInsteadOf].
+     * @param statementOperator the extension, if an operator called by a statement, like `iterator`, or `component1`,
+     *   told so also when no member is called instead of it, see [statementCallForm].
+     * @param areFormerComponentsCalled whether a destructuring declaration on the name of the class calls the operators
+     *   `component1` to the one before the `componentN` of the index, see [statementCallForm].
      */
     private fun formatCalledOnClassName(
         kmClass: KmClass,
@@ -15050,13 +15121,17 @@ internal class DefaultKotlinIntrospector(
         function: KmFunction? = null,
         isCalledAsOperator: Boolean = true,
         isCalledAsInfix: Boolean = true,
-        isConstructed: () -> Boolean = { false }
+        isConstructed: () -> Boolean = { false },
+        statementOperator: KmFunction? = null,
+        areFormerComponentsCalled: (index: Int) -> Boolean = { false }
     ): String {
         val className = escapeQualifiedName(kmClass.name.substringAfterLast('/'))
         if (function != null) {
-            val form = (if (function.isOperator && isCalledAsOperator) operatorCallForm(className, function, isConstructed) else null)
+            val form = (if (function.isOperator && isCalledAsOperator) operatorCallForm(kmClass, className, function, isConstructed, areFormerComponentsCalled) else null)
                 ?: (if (function.isInfix && isCalledAsInfix) "$className ${escapeIdentifier(name)} …" else null)
             if (form != null) return "/* called as $form */ "
+        } else if (statementOperator != null) {
+            statementCallForm(className, statementOperator, areFormerComponentsCalled)?.let { return "/* called as $it */ " }
         }
         val arguments = when {
             valueParameters == null -> ""
@@ -15070,10 +15145,17 @@ internal class DefaultKotlinIntrospector(
      * The form which an operator [function] is called in on the name of the [kmClass], rendered as [className],
      * see [formatCalledOnClassName], like `Foo + …` of `plus`, `Foo[…]` of `get`, `… in Foo` of `contains`, or `-Foo` of `unaryMinus`,
      * or `null` of one which has none there: of `inc` and `dec`, as the name of a class cannot be assigned,
-     * of `invoke` when a constructor of the class takes its every call, told by [isConstructed], called for `Foo(…)` instead,
-     * and of the ones called by a statement, like `iterator`, by `for (… in Foo)`, or `getValue`, by `by Foo`.
+     * while `invoke` is called as `Foo.Companion(…)`, of the name of the companion object, when a constructor of the class
+     * is called for `Foo(…)` instead, told by [isConstructed],
+     * and the ones called by a statement as written, see [statementCallForm], but `getValue`, by `by Foo`, which has none.
      */
-    private fun operatorCallForm(className: String, function: KmFunction, isConstructed: () -> Boolean): String? {
+    private fun operatorCallForm(
+        kmClass: KmClass,
+        className: String,
+        function: KmFunction,
+        isConstructed: () -> Boolean,
+        areFormerComponentsCalled: (index: Int) -> Boolean
+    ): String? {
         val count = function.valueParameters.size
         val binary = mapOf(
             "plus" to "+", "minus" to "-", "times" to "*", "div" to "/", "rem" to "%", "rangeTo" to "..", "rangeUntil" to "..<",
@@ -15088,7 +15170,28 @@ internal class DefaultKotlinIntrospector(
             count == 1 && name == "contains" -> "… in $className"
             count >= 1 && name == "get" -> "$className[…]"
             count >= 2 && name == "set" -> "$className[…] = …"
-            name == "invoke" -> if (isConstructed()) null else if (count == 0) "$className()" else "$className(…)"
+            name == "invoke" -> {
+                val callee = if (isConstructed()) "$className.${escapeIdentifier(kmClass.companionObject ?: return null)}" else className
+                if (count == 0) "$callee()" else "$callee(…)"
+            }
+            else -> statementCallForm(className, function, areFormerComponentsCalled)
+        }
+    }
+
+    /**
+     * The statement which an operator [function] is called by on the name of the class, rendered as [className], as written,
+     * like `for (x in Foo)` of `iterator`, or `val (a) = Foo` of `component1`, see [operatorCallForm],
+     * and `val (_, b) = Foo` of `component2`, skipping the former ones, which kotlinc still requires the operators of,
+     * told by [areFormerComponentsCalled], or `null` of any other one, or of a `componentN` missing a former one.
+     */
+    private fun statementCallForm(className: String, function: KmFunction, areFormerComponentsCalled: (index: Int) -> Boolean): String? {
+        if (!function.isOperator || function.valueParameters.isNotEmpty()) return null
+        if (function.name == "iterator") return "for (x in $className)"
+        val index = componentIndexOf(function) ?: return null
+        return when {
+            index == 1 -> "val (a) = $className"
+            index <= COMPONENT_NAMES.length && areFormerComponentsCalled(index) ->
+                "val (${List(index - 1) { "_" }.joinToString(", ")}, ${COMPONENT_NAMES[index - 1]}) = $className"
             else -> null
         }
     }
@@ -15106,6 +15209,9 @@ internal class DefaultKotlinIntrospector(
      * the values of a function type of the parameter of the [function], which Kotlin converts to it, also lambdas and references,
      * like `class Foo(x: Runnable)` next to `operator fun Bar.invoke(x: () -> Unit)`, see #378.
      *
+     * @param isByPosition whether the arguments are given by position, like for `Foo(1)`, taken by a constructor of other parameter names,
+     *   like `class Foo(value: Int)`, or a vararg, also as an integer literal, like by `class Foo(value: Long)`, see #417,
+     *   rather than by name too, like `Foo(other = 1)`.
      * @param companionSupertypes the supertypes of the companion object, see [shadowsAsMember].
      */
     private fun isConstructedInsteadOf(
@@ -15113,15 +15219,35 @@ internal class DefaultKotlinIntrospector(
         declarations: ClassDeclarations,
         function: KmFunction,
         companionName: String,
+        isByPosition: Boolean = false,
         companionSupertypes: () -> ClassSupertypes?
     ): Boolean = function.name == "invoke" && kmClass.constructors.any { constructor ->
         constructor.visibility == Visibility.PUBLIC && !declarations.isHidden(constructor) && KmFunction(function.name).also {
             it.typeParameters += kmClass.typeParameters
-            constructor.valueParameters.mapIndexedTo(it.valueParameters) { index, parameter ->
-                val given = function.valueParameters.getOrNull(index)?.type
-                val converted = if (given?.isLambdaConverted() == true && parameter.varargElementType == null) samFunctionType(parameter.type) else null
-                if (converted == null) parameter else KmValueParameter(parameter.name).also { convertedParameter ->
-                    convertedParameter.type = converted
+            // told by position, a vararg takes the arguments given at its position and after it, like Foo(1, 2) of Foo(vararg x: Int),
+            // as a parameter of its element type each
+            val parameters = if (!isByPosition) constructor.valueParameters else {
+                constructor.valueParameters.flatMapIndexed { index, parameter ->
+                    val elementType = parameter.varargElementType ?: return@flatMapIndexed listOf(parameter)
+                    (index until function.valueParameters.size).map {
+                        KmValueParameter(parameter.name).also { element -> element.type = elementType }
+                    }
+                }
+            }
+            parameters.mapIndexedTo(it.valueParameters) { index, parameter ->
+                val given = function.valueParameters.getOrNull(index)
+                val converted = if (given?.type?.isLambdaConverted() == true && parameter.varargElementType == null) samFunctionType(parameter.type) else null
+                // the name of the parameter of the function given at its position, when told by position, like Foo(1)
+                val name = given?.takeIf { isByPosition }?.name
+                // an integer literal, like the 1 of Foo(1), is also a Long, a Short, or a Byte, which the constructor takes then
+                val literal = if (name == null || (given.type.classifier as? KmClassifier.Class)?.name != "kotlin/Int") null else {
+                    parameter.type.takeIf { type ->
+                        (type.classifier as? KmClassifier.Class)?.name in setOf("kotlin/Long", "kotlin/Short", "kotlin/Byte")
+                    }?.let { type -> classType("kotlin/Int", type.isNullable) }
+                }
+                if (converted == null && name == null) parameter else KmValueParameter(name ?: parameter.name).also { convertedParameter ->
+                    convertedParameter.type = converted ?: literal ?: parameter.type
+                    convertedParameter.varargElementType = parameter.varargElementType
                     convertedParameter.declaresDefaultValue = parameter.declaresDefaultValue
                 }
             }
@@ -15330,7 +15456,7 @@ internal class DefaultKotlinIntrospector(
                             deprecation = it.deprecation, companionDeprecation = it.companionDeprecation,
                             isAlsoCalledOnInstance = it.isAlsoCalledOnInstance,
                             classDeprecations = if (it.isAlsoCalledOnInstance) classDeprecations else ""
-                        ).let { lines -> listOf(callComment(it) + lines.first()) + lines.drop(1) },
+                        ).let { lines -> callComment(it).lines().let { comment -> comment.dropLast(1) + (comment.last() + lines.first()) } + lines.drop(1) },
                         isCalledOnClassName(it, it.property.receiverParameterType),
                         isAlsoCalledOnInstance(it.isAlsoCalledOnInstance)
                     )
@@ -15340,14 +15466,15 @@ internal class DefaultKotlinIntrospector(
                     .map {
                         ListingItem.Extension(
                             source,
-                            listOf(
-                                callComment(it) + formatFunction(
+                            // the comment may take a line of its own, see PROTECTED_COMPANION_COMMENT
+                            callComment(it).lines().let { comment ->
+                                comment.dropLast(1) + (comment.last() + formatFunction(
                                     it.function, contextPackage = contextPackage,
                                     deprecation = it.deprecation, companionDeprecation = it.companionDeprecation,
                                     isAlsoCalledOnInstance = it.isAlsoCalledOnInstance,
                                     classDeprecations = if (it.isAlsoCalledOnInstance) classDeprecations else ""
-                                )
-                            ),
+                                ))
+                            },
                             isCalledOnClassName(it, it.function.receiverParameterType),
                             isAlsoCalledOnInstance(it.isAlsoCalledOnInstance)
                         )
@@ -18216,6 +18343,18 @@ internal fun Map<String, List<IndexedExtensionProperty>>.sortedByNameAndSourceCl
     mapValues { (_, properties) -> properties.sortedWith(extensionPropertyOrder) }
 
 private const val TYPE_PARAMETER_RECEIVER_KEY = "[type parameter]"
+
+// the line rendered above an extension on a supertype of a protected companion object, called on the name of the class,
+// like Foo.ext(), which compiles anywhere with kotlinc 2.4.21, but runs only within the subclasses of the class,
+// failing elsewhere with an IllegalAccessError of the companion object field, see companionSupertypeExtensions
+private const val PROTECTED_COMPANION_COMMENT = "// protected: from subclasses only"
+
+// the names of the variables of a destructuring declaration hinting a componentN, see statementCallForm
+private const val COMPONENT_NAMES = "abcdefghijklmnopqrstuvwxyz"
+
+// the N of a componentN operator, like 2 of component2, or null of any other function
+private fun componentIndexOf(function: KmFunction): Int? =
+    if (!function.isOperator) null else function.name.removePrefix("component").takeIf { it != function.name }?.toIntOrNull()?.takeIf { it > 0 }
 
 /**
  * The source to import the top-level declarations of the file facade class named [binaryName] from,
