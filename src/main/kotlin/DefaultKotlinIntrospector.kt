@@ -11107,7 +11107,9 @@ internal class DefaultKotlinIntrospector(
          * also of a type parameter bounding it, like of `W`, is not checked in contravariant, and covariant, positions alone,
          * as the type it takes is not told then.
          * Matched against the types referring to type parameters of the extension, in invariant positions,
-         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable].
+         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable],
+         * and matched against a type parameter of the extension which an invariant position pins to `Nothing`,
+         * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing].
          */
         private fun isClassTypeParameterTyped(): Boolean {
             if (!isUnifiable()) return false

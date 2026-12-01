@@ -202,9 +202,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `C01<K, V : K> : Box<K>` with `fun <T : List<T>?> Box<T?>.f()` compiles only as `C01<SL1?, SL1>` (`interface SL1 : List<SL1>`),
   and 36 rows of the #334 sweep judged callable only with `Nothing` compile with such types, or a self-referring `interface Y : A29<Y>, Comparable<Y>` (#386).
 
-- A pool judging rows "callable only with `Nothing`" needs the types nesting `Nothing` too, which count as type arguments of the class (#427):
-  `<T> W2<MutableList<out T>, Sink<T>>` on `W2<MutableList<Nothing>, V>` compiles with `V = Sink<Nothing>`,
-  and over 300 rows of the #403 review's sweeps judged so compile with such types, like `MutableList<Nothing>`.
+- A pool judging rows "callable only with `Nothing`" needs the types nesting `Nothing` which mirror a pin of the class's own supertypes (#427):
+  `<T> W2<MutableList<out T>, Sink<T>>` on `W2<MutableList<Nothing>, V>` compiles with `V = Sink<Nothing>`, which counts,
+  as the `Nothing` is fixed by the supertype, and over 300 rows of the #403 review's sweeps judged so compile with such types —
+  but not where only the reader's choice of `V` puts the `Nothing` in, like `K2<List<Nothing>>` of `K2<V : List<Int>> : Pr<V>`
+  for `<T : CharSequence> Pr<List<T>>`, which does not count (such rows are wrong on main too).
 
 - A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module, see `isOnlyDeclaredOtherThan` (#386).
 

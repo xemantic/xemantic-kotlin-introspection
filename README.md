@@ -427,10 +427,14 @@ com.example.AnnotationTestClass
   or `fun <T : Enum<T>> Map<T, String>.ext()` for `interface Keys<V> : Map<V, V>`,
   as no type but `Nothing` is a subtype of both the final `Int`, or `String`, and of `CharSequence`, or of an enum class,
   nor when no type which can be declared is one, like for `fun Producer<Sealed>.ext()` on `Texts`, of a sealed class of another module,
-  unless one of its subclasses on the classpath is a `CharSequence`.
+  unless one of its subclasses on the classpath is a `CharSequence`, or an open one can be extended into one.
   A type parameter of the class in a position of a type parameter of the extension which an invariant position makes `Nothing`
   is only `Nothing` too, like `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` for `fun <T> Pair<MutableList<T>, T>.ext()`,
   of `interface Pair<A, out B>`, unless the position is contravariant, which any type is then.
+  A type nesting `Nothing` counts as a type argument only where it mirrors a `Nothing` the supertypes of the class fix,
+  like `Sink<Nothing>` for `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` and `fun <T> Pair<MutableList<out T>, Sink<T>>.ext()`,
+  not where only the type argument chosen puts it in, like `List<Nothing>` of `interface Ints<V : List<Int>> : Producer<V>`
+  for `fun <T : CharSequence> Producer<List<T>>.ext()`.
   Nor does a star projection, like `Pair<*, String>` of `interface Pair<K : Number, V : K> : Box<V>`,
   which makes `fun Box<String>.ext()` callable, though no `Pair<K, String>` can exist.
   An extension of the package of the class on a `kotlin.*` or `java.*` supertype, bounded by itself, like `fun <T : Comparable<T>> Map<T, T>.ext()`,
