@@ -134,19 +134,22 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   though kotlinc says `cannot infer type for type parameter 'E'. Specify it explicitly.`
   Never count a call compiling only with `Nothing` (#366): `x.ext<Nothing, _>()` of `<A : Comparable<A>, B : A> Sink<B>.ext()`
   compiles on nearly any contravariant receiver.
-  The next entry is the one shape not reconciled with this rule.
+  A type parameter which neither the receiver nor a bound refers to may be given explicitly with a declarable type, as the next entry tells (#423).
 
 - A plain `x.ext()` rejected by kotlinc does not tell that the extension cannot be called:
   a type parameter which neither the receiver nor a bound refers to, like `U` of `fun <T : Comparable<T>?, U : T> Ct<T & Any>.ext()`,
   given explicitly, changes what the ones its bound refers to are inferred as — `x.ext()` fails on a `Ct<String>` with `inferred type is 'String?'`, while `x.ext<_, String>()` compiles.
-  A probe judging an extension not callable must give such type parameters explicitly too, but not the ones the receiver refers to —
-  so #334 lists this platform-type shape, against the sweep rule above, which #343 decided later.
+  A probe judging an extension not callable must give such type parameters explicitly too, with declarable types, but not the ones the receiver refers to —
+  so #334 lists this platform-type shape, `x.ext<_, String>()` on a `TypedJavaStringSink`, as the `W` of `W : U` above is inferred (#423).
 
 - A kotlinc crash, like `IllegalStateException: Arguments depth is too high` (see `matchesOnce`), ends the whole compilation:
   a batch probe reports one such row per run, with no `error:` line, so keep the classes causing it out of a batch.
 
 - Whether kotlinc crashes (`Arguments depth is too high`) is not told by the path the model takes to its verdict,
   see `constrainsSubtypeOfIntersection`, `tellSubtypesInferredFrom` (#376).
+  No rule over the list of witnesses tells a row kotlinc crashes on, like one of "no witness skipped as `Nothing`":
+  the `Nothing` witness is generated, and skipped, wherever a class type parameter is in the matched supertype —
+  the rule hiding such rows is the one of the single witness an invariant position pins a type parameter to, see `pinnedTypeArguments` (#399, #423).
 
 - In a kotlinc probe `import java.util.function.*` does not bring `Function`: the default import of `kotlin.Function` wins over a star import,
   so `Function<String, String>` fails with `one type argument expected` — import `java.util.function.Function` explicitly.
