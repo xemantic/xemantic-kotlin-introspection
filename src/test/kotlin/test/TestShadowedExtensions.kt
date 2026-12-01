@@ -1484,4 +1484,47 @@ abstract class IntLookupFirstJavaIntLookupJoin : IntLookup, com.xemantic.kotlin.
 
 fun IntLookupFirstJavaIntLookupJoin.lookUp(): Long = this[0]
 
+// nor when the Java get(int) returns Integer, an Int!, as the compiler takes the get(index: Int) returning Int then (#425)
+abstract class JavaBoxedIntLookupFirstIntLookupJoin : com.xemantic.kotlin.introspection.test.other.JavaBoxedIntLookup(), IntLookup
+
+fun JavaBoxedIntLookupFirstIntLookupJoin.lookUp(): Long = this[0]
+
+interface NullableKeyLookup {
+    fun get(key: String): String?
+}
+
+// declaring the operator get of OperatorKeyLookup, and the get of NullableKeyLookup, returning String?, again
+interface OperatorNullableKeyLookupJoin : OperatorKeyLookup, NullableKeyLookup {
+    override fun get(key: String): String
+}
+
+// the get of OperatorNullableKeyLookupJoin, an operator, returning String, is more specific than the get of NullableKeyLookup,
+// contributed first, so that the member is an operator, and lookup[""] calls it (#425)
+interface NullableKeyLookupFirstOperatorJoinImpl : NullableKeyLookup, OperatorNullableKeyLookupJoin
+
+fun NullableKeyLookupFirstOperatorJoinImpl.lookUp(): String = this[""]
+
+interface StringIterating {
+    fun iterator(): Iterator<String>
+}
+
+interface OperatorStringIterating {
+    operator fun iterator(): Iterator<String>
+}
+
+interface StringIteratingOperatorJoin : StringIterating, OperatorStringIterating {
+    override fun iterator(): Iterator<String>
+}
+
+operator fun StringIterating.iterator(): Iterator<Int> = emptyList<Int>().iterator()
+
+// the iterator() of StringIterating, no operator, contributed first, returning the same Iterator<String>,
+// heads the members merged, so that `for (e in iterating)` calls the extension (#425)
+interface StringIteratingFirstOperatorJoinImpl : StringIterating, StringIteratingOperatorJoin
+
+fun StringIteratingFirstOperatorJoinImpl.lookUp(): Int {
+    for (element in this) return element
+    return 0
+}
+
 operator fun KeyLookup.get(key: String): Int = 0

@@ -58,6 +58,17 @@ abstract class InternalGenericPut<T> {
     internal open fun put(i: T): String = ""
 }
 
+// An internal member overridden by a public one of another parameter name, which a subclass of another module inherits
+// along a single path, so that a call names it by the name of the public one
+abstract class InternalIntPut {
+    internal open fun put(i: Int): String = ""
+}
+
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+abstract class RenamingInternalIntPut : InternalIntPut() {
+    public override fun put(x: Int): String = ""
+}
+
 class UnreflectableSameModuleSubclass : InternalBase() {
     public override val state: Int get() = 1
     public override fun mark(marker: OtherModuleMarker) {}

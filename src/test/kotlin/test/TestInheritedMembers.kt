@@ -2937,5 +2937,8 @@ interface RenamingIntPutSub : RenamingIntPut
 // An internal member of another module merged with a public one of its signature, which still names its parameter (#425)
 abstract class InternalGenericPutJoin : com.xemantic.kotlin.introspection.othermodule.InternalGenericPut<Int>(), GenericPut<Int>
 
+// but not the internal member overridden by the public one along a single path, so that put(x = 1) compiles (#425)
+abstract class RenamingInternalIntPutSub : com.xemantic.kotlin.introspection.othermodule.RenamingInternalIntPut()
+
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()

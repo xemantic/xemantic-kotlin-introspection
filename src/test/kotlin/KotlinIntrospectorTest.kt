@@ -25209,6 +25209,42 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member merged with unrelated Java operator returning boxed type contributed first as no operator`() {
+        // the get(int) of JavaBoxedIntLookup returns Integer, an Int!, so that the compiler takes the get(index: Int) returning Int,
+        // no operator, and lookup[0] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaBoxedIntLookupFirstIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaBoxedIntLookupFirstIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open fun get(index: Int): Int
+            // from com.xemantic.kotlin.introspection.test
+            operator fun IntLookup.get(index: Int): Long
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member of most specific return type as operator though contributed after member of nullable return`() {
+        // K2 takes the status of the member returning String over the one returning String?, contributed first (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstOperatorJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstOperatorJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OperatorNullableKeyLookupJoin
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member returning generic type overriding operator as no operator when member it overrides is contributed first`() {
+        // the iterator() of StringIterating, no operator, contributed first, heads the members merged,
+        // so that `for (e in iterating)` calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StringIteratingFirstOperatorJoinImpl.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StringIteratingFirstOperatorJoinImpl.iterator [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.StringIteratingOperatorJoin
+            override fun iterator(): Iterator<String>
+            // from com.xemantic.kotlin.introspection.test
+            operator fun StringIterating.iterator(): Iterator<Int>
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Kotlin member overriding operator as operator when contributed first`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get [page 1/1]
@@ -26185,6 +26221,16 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.RenamingIntPutSub.put [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.RenamingIntPut
             override fun put(r: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member overriding internal one of other module of other parameter name along single path by its name`() {
+        // put(x = 1) compiles, as kotlinc counts the internal put(i: Int) only like the other members overridden (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingInternalIntPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingInternalIntPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.othermodule.RenamingInternalIntPut
+            override fun put(x: Int): String
         """.trimIndent()
     }
 
