@@ -19157,6 +19157,52 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on or its nullable one`() {
+        // V & Any can be only DeepComparable for x.deepSecond(), V either DeepComparable, on which kotlinc fails,
+        // or DeepComparable?, which is no Comparable<DeepComparable?>, while x.nullableStringSecond() compiles for a DeepNotNullPair<String?>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepNotNullPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepNotNullPair [page 1/1]
+            interface DeepNotNullPair<V> : DeepPair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface without extension callable only on witness kotlinc fails on`() {
+        // V! can be only DeepComparable for x.deepSecond(), as for a DeepNotNullPair,
+        // while x.nullableStringSecond() compiles for a DeepJavaSamePair<String>, its String! matching T? too
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaSamePair [page 1/1]
+            interface DeepJavaSamePair<V> : JavaDeepSamePair<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of type parameter its supertype does not refer to without extension callable only on witness kotlinc fails on`() {
+        // V can be only DeepComparable for x.deepSecond(), whatever W is
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepUnusedPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepUnusedPair [page 1/1]
+            interface DeepUnusedPair<V, W> : DeepPair<V, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve generic class of three type parameters with extension callable next to witness kotlinc fails on`() {
         // x.deepMiddle() compiles for a DeepMiddleTriple<String, DeepComparable, Int>, only Y taken as DeepComparable
         resolver.resolve(

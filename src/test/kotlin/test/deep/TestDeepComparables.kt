@@ -83,6 +83,20 @@ fun <T : Comparable<T>> DeepPair<T, String>.stringSecond() {}
 
 fun <T : Comparable<T>> DeepPair<MutableList<DeepComparable>, T>.deepListFirst() {}
 
+// also of a type parameter of the class matched as definitely not nullable, or as a platform type, see #423,
+// like V of DeepNotNullPair<V> against the DeepComparable of DeepPair<T, DeepComparable>, which can be only that type,
+// or its nullable one, x.deepSecond() failing on a DeepNotNullPair<DeepComparable> with "Arguments depth is too high",
+// and on a DeepNotNullPair<DeepComparable?> as DeepComparable? is no Comparable<DeepComparable?>,
+// while x.nullableStringSecond() compiles on a DeepNotNullPair<String?>, and on a DeepJavaSamePair<String>, whose String!
+// matches T? too, and of a class whose other type parameter the supertype does not refer to, like W of DeepUnusedPair<V, W>
+fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond() {}
+
+interface DeepNotNullPair<V> : DeepPair<V, V & Any>
+
+interface DeepJavaSamePair<V> : JavaDeepSamePair<V>
+
+interface DeepUnusedPair<V, W> : DeepPair<V, V>
+
 // but not of a type parameter of the class matched against a type parameter of the extension, see #399:
 // x.deepMiddle() compiles on a DeepMiddleTriple<String, DeepComparable, Int>, its Y the only one taken as DeepComparable
 interface DeepTriple<A, B, C>
