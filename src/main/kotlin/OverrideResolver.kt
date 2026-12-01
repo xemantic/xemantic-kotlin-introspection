@@ -1576,7 +1576,8 @@ internal class OverrideResolver(
                 kotlinSupertypes[kmClass.name] = kmClass.supertypes.mapNotNull { (it.classifier as? KmClassifier.Class)?.name }.let { names ->
                     if (javaNamedCopy != null) (kotlinSupertypes[kmClass.name].orEmpty() + names).distinct() else names
                 }
-                if (foundName != kmClass.name) {
+                // nor is a copy where the class of its metadata name is found, nor does it tell how its supertypes are relocated
+                if (foundName != kmClass.name && javaNamedCopy == null) {
                     locatedSupertypes.putIfAbsent(kmClass.name, foundName)
                     Relocation.of(kmClass.name, foundName)?.let { supertypeRelocation ->
                         kotlinSupertypes.getValue(kmClass.name).forEach { supertypeRelocations.putIfAbsent(it, supertypeRelocation) }

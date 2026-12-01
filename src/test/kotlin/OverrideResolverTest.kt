@@ -1788,6 +1788,42 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should not locate supertype of owner found by its own name at copy of it which Java supertype names`() {
+        // given
+        // like an app not relocated, implementing the original lib/X, of first() and fourth(), and a Java interface
+        // implementing s3/X, a copy of another version of lib/X relocated alone, of first() and third(), in either order
+        val classes = mapOf(
+            "lib/X" to kmClass("lib/X", null, "first", "fourth"),
+            "s3/X" to kmClass("lib/X", null, "first", "third")
+        )
+        val owners = listOf(listOf("app/JMid", "lib/X"), listOf("lib/X", "app/JMid")).map { supertypes ->
+            kmClass("app/Owner").apply { supertypes.forEach { this.supertypes += type(it) } } to supertypes
+        }
+
+        // when
+        val results = owners.flatMap { (owner, supertypes) ->
+            val ownerClassFile = classFile("app/Owner", *supertypes.toTypedArray())
+            listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                val resolver = overrideResolver(
+                    classes = classes,
+                    classFiles = mapOf("app/Owner" to classFile),
+                    unloadableClassFiles = mapOf(
+                        "app/JMid" to classFile("app/JMid", listOf(), interfaces = listOf("s3/X"), isInterface = true)
+                    )
+                )
+                val overrides = listOf("first", "third", "fourth").map {
+                    resolver.isOverride(OverrideResolver.Owner(owner), function(it))
+                }
+                overrides to resolver.locatedName(OverrideResolver.Owner(owner), "lib/X")
+            }
+        }
+
+        // then
+        // the owner's own lib/X is found by its name, while the copy, taken apart, is not taken for where it is found
+        assert(results == List(4) { listOf(true, true, true) to null })
+    }
+
+    @Test
     fun `should find supertype relocated with prefix of relocated owner whose package is relocated elsewhere only through enclosing package`() {
         // given
         // like an app relocated by the prefix shaded/, with lib/sub/Listener relocated alike, while lib/ is relocated to s1/,
