@@ -2975,25 +2975,38 @@ internal class DefaultKotlinIntrospector(
                 val declaredType = setterFunction.valueParameters.single().type
                 // one which is not part of the API, of a supertype, as kotlinc substitutes it, like the protected setP(T)
                 // of a Mid<T> given Int, but a private one, kept unsubstituted, passed over already, see settersInDeclarationOrder
+                val isOfBareTypeParameter = isUncallable && setterDeclarations !== declarations &&
+                    setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
+                    declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable
+                // a bare type parameter of a Kotlin class given a platform type by a Java class below it, see isGivenPlatformTypeArgument,
+                // whether a type variable of its own, like JP<W> extends DN<W>, or a type, like JF<W> extends DN<Integer>,
+                // also through Kotlin classes passing their type parameter on at its position, like L0<W> : DN<W>,
+                // unlike a type annotated not null, like DN<@NotNull Integer>, one of a class marked by @NullMarked,
+                // or one given by a Kotlin class between, like L0<W> : DN<List<W>>, or DN<Int, W> for the first one (#433)
+                val isGivenByJavaClass = isOfBareTypeParameter && !declaredType.isDefinitelyNonNull && run {
+                    val inheriting = declarations.clazz ?: return@run false
+                    val setterClass = setterDeclarations.clazz ?: return@run false
+                    val id = (declaredType.classifier as KmClassifier.TypeParameter).id
+                    val index = setterDeclarations.kmClass?.typeParameters?.indexOfFirst { it.id == id } ?: return@run false
+                    isGivenPlatformTypeArgument(inheriting, setterClass, index)
+                }
                 val type = if (isUncallable && setterDeclarations !== declarations) {
                     // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
                     // like the setP(p: T) of a DN<T> : G<T?> for the T getP() of G<T> given T?, whatever T is given then,
-                    // unless a generic Java class below DN passes its type variable on, read as a platform type then (#405)
+                    // unless a Java class below DN gives it a platform type, see isGivenByJavaClass (#405, #433),
                     // and a definitely non-null one, like setP(p: T & Any), also none of an unbounded type parameter
                     // of the class, like the W of LB<W> : DB<W>, read as a platform type, unlike of a W : Any, whatever passes it on
-                    if (setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
-                        declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable
-                    ) {
+                    if (isOfBareTypeParameter) {
                         // and a bare one sets none of an unbounded type parameter of the class told not null,
-                        // like the W & Any of a @NotNull T getP() of G<T> given W, which kotlinc sets only by a setP(p: T & Any)
+                        // like the W & Any of a @NotNull T getP() of G<T> given W, which kotlinc sets only by a setP(p: T & Any),
+                        // unless given by a Java class, the platform W! then, like of an LN<W> : JP<W> of JP<W> extends DB<W> (#433)
                         val getter = getterType.type
                         val isGetterNotNull = getter.isDefinitelyNonNull || (getterType.isJava && getterType.isNullabilityTold(""))
                         val isOfNullableTypeParameter = getter.isNullableTypeParameterOf(members.kmClass)
                         val isRejected = if (declaredType.isDefinitelyNonNull) {
                             getter.isNullable || (isOfNullableTypeParameter && !isGetterNotNull)
                         } else {
-                            (getter.isNullable && !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
-                                (isOfNullableTypeParameter && isGetterNotNull)
+                            !isGivenByJavaClass && (getter.isNullable || (isOfNullableTypeParameter && isGetterNotNull))
                         }
                         if (isRejected) return false
                     }
@@ -3001,7 +3014,13 @@ internal class DefaultKotlinIntrospector(
                 } else {
                     declaredType.asInherited(isDeclared = setterDeclarations === declarations)
                 }
-                val setterType = AccessorType.of(type, member.declaration, setterDeclarations, candidate, parameter = 0, declarations.clazz)
+                // the platform type, of no nullability told, also for a getter a Kotlin class overrides, like Int? of a getP(),
+                // set by the Int! of the setP(p: T) given Int through a generic Java class (#433)
+                val setterType = if (isGivenByJavaClass) {
+                    AccessorType(type, isJava = false) { path -> path.isNotEmpty() }
+                } else {
+                    AccessorType.of(type, member.declaration, setterDeclarations, candidate, parameter = 0, declarations.clazz)
+                }
                 return isSameAccessorType(getterType, setterType) ||
                     (isAssignableAccessorType(getterType, setterType) && setsOverriddenGetter(getter, getterDeclarations, this, members))
             }
@@ -3014,12 +3033,6 @@ internal class DefaultKotlinIntrospector(
     }
 
     /**
-     * Whether a generic Java class passes a type variable of its own on to the [superclass], on the way from the [inheriting] class,
-     * the classes between passing their type variables too, like `JP<W> extends DN<W>`, unlike `JN extends L0<Integer>`
-     * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
-     * or whether the [superclass] is not one of the superclasses.
-     */
-    /**
      * Whether the type is of a type parameter of the [kmClass], which may stand for a nullable type,
      * like an unbounded `W`, or a `W : CharSequence?`, unlike a `W : Any`,
      * referred to by the id standing for it in a member the class inherits, see [inheritingTypeParameterId].
@@ -3028,30 +3041,6 @@ internal class DefaultKotlinIntrospector(
         val id = (classifier as? KmClassifier.TypeParameter)?.id ?: return false
         val typeParameter = kmClass.typeParameters.firstOrNull { inheritingTypeParameterId(it.id) == id } ?: return false
         return typeParameter.upperBounds.all { it.isNullable }
-    }
-
-    private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
-        if (inheriting == null || superclass == null) return false
-        return reflectedValue(default = true) {
-            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
-            if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
-            // from the class right below the superclass down, while each passes a type variable of its own on
-            for (type in chain.asReversed()) {
-                val passes = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty().any { argument ->
-                    fun JavaType.mentionsTypeVariable(): Boolean = when (this) {
-                        is TypeVariable<*> -> true
-                        is ParameterizedType -> actualTypeArguments.any { it.mentionsTypeVariable() }
-                        is WildcardType -> (upperBounds + lowerBounds).any { it.mentionsTypeVariable() }
-                        is GenericArrayType -> genericComponentType.mentionsTypeVariable()
-                        else -> false
-                    }
-                    argument.mentionsTypeVariable()
-                }
-                if (!passes) return@reflectedValue false
-                if (!type.isAnnotationPresent(Metadata::class.java)) return@reflectedValue true
-            }
-            false
-        }
     }
 
     /**

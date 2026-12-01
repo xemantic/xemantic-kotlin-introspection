@@ -13307,6 +13307,76 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java subclass giving type`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), as the Integer a Java class gives is a platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughGivingJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java class giving type to generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughGivingJavaLow.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var on generic subclass when internal setter of type parameter is below not-null getter through Java subclass`() {
+        // kotlinc compiles x.p = w of a w: W & Any in another module, calling the internal setP(p: T), which takes the platform W!
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullGetterInternalSetterBelowJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val on generic subclass when internal setter of type parameter is below not-null getter through null-marked Java subclass`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = w of a w: W & Any, the marked Java class giving no platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullGetterInternalSetterBelowMarkedJava.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given not-null type by Java subclass below getter overridden as nullable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1, as the @NotNull Integer is Int, no platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterNotNullGivingOverride.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given List by Kotlin class above Java subclass below getter overridden as nullable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = listOf(1), the setP(p: T) taking the List<Int!> the Kotlin class gives
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterListGivingOverride.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of Java interface overridden as nullable through Java subclass`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), which takes the platform Int! for the Int? getter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInterfaceGetterInternalSetterThroughJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter overridden as nullable by Kotlin class through Java subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyOverriddenGetterInternalSetterThroughJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
     fun `should hint synthetic property as val when internal setter of definitely non-null type parameter is below getter of nullable type argument`() {
         // kotlinc reports 'val' cannot be reassigned for x.p = 1: setP(p: T & Any) sets no T? property
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterNotNullSetterThroughMid.p") should {

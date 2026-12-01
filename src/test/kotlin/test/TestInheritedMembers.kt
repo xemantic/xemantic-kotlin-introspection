@@ -2095,6 +2095,14 @@ open class KotlinSyntheticPropertyNullableGetterInternalSetterFixedMid<W> : Kotl
 class SyntheticPropertyNullableGetterInternalSetterThroughFixedJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterFixedLow()
 
+// through a generic Java subclass giving Integer, which kotlinc reads as a platform type too, set by the setP(p: T) (#433)
+class SyntheticPropertyNullableGetterInternalSetterThroughGivingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGiving<String>()
+
+// through a Java class giving Integer to the generic Kotlin subclass passing its type parameter on (#433)
+class SyntheticPropertyNullableGetterInternalSetterThroughGivingJavaLow :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGivingLow()
+
 // The internal setP(p: T & Any) of a generic Kotlin class, which sets no property of T?, also through a generic subclass,
 // nor one of the unbounded type parameter of a generic subclass, but one of Int, as kotlinc reports 'val' cannot be reassigned (#405)
 open class KotlinSyntheticPropertyNullableGetterNotNullSetter<T> :
@@ -2125,6 +2133,41 @@ open class KotlinSyntheticPropertyNotNullGetterInternalSetterMid<W> : KotlinSynt
 
 class SyntheticPropertyNotNullGetterInternalSetterThroughMid : KotlinSyntheticPropertyNotNullGetterInternalSetterMid<Int>()
 
+// through a generic Java subclass passing its type variable on, which kotlinc reads as a platform type,
+// set by the setP(p: T) on a generic Kotlin subclass of it, also for its unbounded type parameter (#433)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterBelowJava<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGetterInternalSetterMid<W>()
+
+// but not through one marked by @NullMarked, which gives no platform type, as kotlinc reports 'val' cannot be reassigned (#433)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterBelowMarkedJava<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGetterInternalSetterMarkedMid<W>()
+
+// The internal setP(p: T) of an abstract generic Kotlin class implementing the getter of a generic Java interface,
+// overridden to return Int? below a generic Java subclass, which kotlinc calls from another module, the type read as a platform type (#433)
+abstract class KotlinSyntheticPropertyInterfaceGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericInterfaceGetter<T> {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyInterfaceGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInterfaceGetterInternalSetterMid<Int>() {
+    override fun getP(): Int? = null
+}
+
+// The internal setP(p: T) of a generic Kotlin class, below a Kotlin class overriding the getter of the generic Java class
+// to return W?, reached through a generic Java subclass, which kotlinc calls from another module (#433)
+open class KotlinSyntheticPropertyOverriddenGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyOverriddenGetterInternalSetterMid<W> : KotlinSyntheticPropertyOverriddenGetterInternalSetter<W>() {
+    override fun getP(): W? = null
+}
+
+class SyntheticPropertyOverriddenGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyOverriddenGetterInternalSetterMid<Int>()
+
 // The internal setP(p: T) of a generic Kotlin class below the Java class of a getter of Integer, which is not generic,
 // which kotlinc calls from another module, also given its type argument directly (#405)
 open class KotlinSyntheticPropertyIntegerGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
@@ -2142,6 +2185,22 @@ open class KotlinSyntheticPropertyInternalOnlySetter<T> : com.xemantic.kotlin.in
 open class KotlinSyntheticPropertyInternalOnlySetterMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W>()
 
 class SyntheticPropertyInternalOnlySetterThroughKotlin : KotlinSyntheticPropertyInternalOnlySetterMid<Int>()
+
+// through a generic Java subclass giving Integer annotated not null, read as Int, no platform type,
+// so that the setP(p: T) sets no getter overridden to return Int?, as kotlinc reports 'val' cannot be reassigned (#433)
+class SyntheticPropertyInternalOnlySetterNotNullGivingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullGiving<Int>() {
+    override fun getP(): Int? = null
+}
+
+// through a generic Java subclass giving Integer to a Kotlin class giving List<W>, which kotlinc takes as declared,
+// so that the setP(p: T) sets no getter overridden to return List<Int>?, as kotlinc reports 'val' cannot be reassigned (#433)
+open class KotlinSyntheticPropertyInternalOnlySetterListMid<W> : KotlinSyntheticPropertyInternalOnlySetter<List<W>>()
+
+class SyntheticPropertyInternalOnlySetterListGivingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterListGiving<Int>() {
+    override fun getP(): List<Int>? = null
+}
 
 // The internal setP(p: T) of a generic Kotlin class above the Java class of the getter, which gives it Integer,
 // called by kotlinc from another module, though the subclass is not generic (#405)
