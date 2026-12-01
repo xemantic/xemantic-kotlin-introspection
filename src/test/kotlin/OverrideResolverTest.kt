@@ -1788,6 +1788,73 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should not locate supertype of owner found by its own name at copy of it which Java supertype names`() {
+        // given
+        // like an app not relocated, implementing the original lib/X, of first() and fourth(), and a Java interface
+        // implementing s3/X, a copy of another version of lib/X relocated alone, of first() and third(), in either order
+        val classes = mapOf(
+            "lib/X" to kmClass("lib/X", null, "first", "fourth"),
+            "s3/X" to kmClass("lib/X", null, "first", "third")
+        )
+        val owners = listOf(listOf("app/JMid", "lib/X"), listOf("lib/X", "app/JMid")).map { supertypes ->
+            kmClass("app/Owner").apply { supertypes.forEach { this.supertypes += type(it) } } to supertypes
+        }
+
+        // when
+        val results = owners.flatMap { (owner, supertypes) ->
+            val ownerClassFile = classFile("app/Owner", *supertypes.toTypedArray())
+            listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                val resolver = overrideResolver(
+                    classes = classes,
+                    classFiles = mapOf("app/Owner" to classFile),
+                    unloadableClassFiles = mapOf(
+                        "app/JMid" to classFile("app/JMid", listOf(), interfaces = listOf("s3/X"), isInterface = true)
+                    )
+                )
+                val overrides = listOf("first", "third", "fourth").map {
+                    resolver.isOverride(OverrideResolver.Owner(owner), function(it))
+                }
+                overrides to resolver.locatedName(OverrideResolver.Owner(owner), "lib/X")
+            }
+        }
+
+        // then
+        // the owner's own lib/X is found by its name, while the copy, taken apart, is not taken for where it is found
+        assert(results == List(4) { listOf(true, true, true) to null })
+    }
+
+    @Test
+    fun `should find supertype relocated with prefix of relocated owner whose package is relocated elsewhere only through enclosing package`() {
+        // given
+        // like an app relocated by the prefix shaded/, with lib/sub/Listener relocated alike, while lib/ is relocated to s1/,
+        // and lib/sub/ to two packages, s2/ and s3/, so that only the relocation of lib/ would locate lib/sub/Listener, in s1/sub/
+        val owner = kmClass("app/Owner", supertype = "lib/sub/SubBase").apply {
+            supertypes += type("lib/sub/Y")
+            supertypes += type("lib/sub/Listener")
+            supertypes += type("lib/Other")
+        }
+        val ownerClassFile = classFile("shaded/app/Owner", "s2/SubBase", "s3/Y", "shaded/lib/sub/Listener", "s1/Other")
+        val classes = mapOf(
+            "s2/SubBase" to kmClass("lib/sub/SubBase", null, "subBase"),
+            "s3/Y" to kmClass("lib/sub/Y", null, "y"),
+            "shaded/lib/sub/Listener" to kmClass("lib/sub/Listener", null, "subListen"),
+            "s1/Other" to kmClass("lib/Other", null, "other")
+        )
+
+        // when
+        val overrides = listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+            val resolver = overrideResolver(classes = classes, classFiles = mapOf("shaded/app/Owner" to classFile))
+            listOf("subBase", "y", "subListen", "other").map {
+                resolver.isOverride(OverrideResolver.Owner(owner, "shaded/app/Owner"), function(it))
+            }
+        }
+
+        // then
+        // the class file names lib/sub/Listener where the prefix of the owner guesses it, told then like a split package
+        assert(overrides == List(2) { listOf(true, true, true, true) })
+    }
+
+    @Test
     fun `should find relocated supertype which the class file names next to Java supertype naming another copy of it reached first`() {
         // given
         // like an app shading its dependencies, lib/sub/Listener relocated to s2/, its Java interface, a supertype before it,
@@ -1827,7 +1894,7 @@ class OverrideResolverTest {
     }
 
     @Test
-    fun `should find supertype which class file of owner names by its metadata name next to Java supertype naming another copy of it`() {
+    fun `should find supertype which class file of owner names by its metadata name next to Java supertype naming another copy of it taken apart`() {
         // given
         // like an app not relocated, its Java interface, a supertype before lib/sub/Listener, implementing another class
         // of the metadata name lib/sub/Listener, by its JVM name: a copy relocated to s3/ or s2/, while the class file of the owner
@@ -1864,12 +1931,19 @@ class OverrideResolverTest {
         }
 
         // then
-        // the class file of the owner, telling no relocation, names the original lib/sub/Listener, which is then the owner's own
-        assert(overrides == List(12) { listOf(true, true, false, false) })
+        // the class file of the owner, telling no relocation, names the original lib/sub/Listener, which is then the owner's own,
+        // while the Java interface links the copy it names, s3/Listener or s2/Listener, another class, whose members the owner
+        // implements too, as kotlinc and the JVM do
+        val expected = listOf(
+            listOf(true, true, false, true),
+            listOf(true, true, true, false),
+            listOf(true, true, false, false)
+        ).flatMap { List(2) { _ -> it } }
+        assert(overrides == expected + expected)
     }
 
     @Test
-    fun `should not translate back name of Java supertype by which a class of that very metadata name is found`() {
+    fun `should tell copy of metadata class Java supertype finds by its own name from one relocated by class file of owner`() {
         // given
         // like a library whose lib/sub/ is relocated to lib/, onto the name of lib/, itself relocated to lib/old/,
         // next to the original lib/X, found by its own name, which a Java interface of the app, a supertype before it, implements,
@@ -1899,8 +1973,10 @@ class OverrideResolverTest {
         }
 
         // then
-        // the class file of the owner names lib/X relocated to lib/old/X, the owner's own, which the original copy is not taken for
-        assert(overrides == List(4) { listOf(false, true, true) })
+        // the class file of the owner names lib/X relocated to lib/old/X, the owner's own, while the Java interface links
+        // the original lib/X, not translated back to lib/sub/X, another class, whose members the owner implements too,
+        // as kotlinc, finding lib/X by its metadata name, and the JVM, do
+        assert(overrides == List(4) { listOf(true, true, true) })
     }
 
     @Test
