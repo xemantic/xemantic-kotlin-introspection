@@ -8317,6 +8317,43 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member taking collection of definitely not nullable type parameter given platform type by Java class`() {
+        // the Integer the Java class gives is no platform type as T & Any, kotlinc takes a List<Int>, rejecting a List<Int?>
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutSubclass.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutSubclass.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.DefinitelyNotNullPut
+            fun put(t: List<Int>)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member taking array of definitely not nullable type parameter given platform type by Java class`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutSubclass.putAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutSubclass.putAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.DefinitelyNotNullPut
+            fun putAll(t: Array<Int>)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member taking nested collection of definitely not nullable type parameter given platform type by Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutImplementation.putNested") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutImplementation.putNested [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.DefinitelyNotNullPut
+            fun putNested(t: List<List<Int>>)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member taking collection of definitely not nullable type parameter given platform type by Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutImplementation.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntegerDefinitelyNotNullPutImplementation.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.DefinitelyNotNullPut
+            fun put(t: List<Int>)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java method returning collection of arrays of platform elements as not nullable`() {
         // unlike the types of the value parameters, see above
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.result") sameAsKotlin """

@@ -7596,13 +7596,20 @@ internal class DefaultKotlinIntrospector(
 
     /**
      * This type of a value parameter as rendered, of the widest types kotlinc accepts for the platform types of Java,
-     * see [widenedParameterType], widening the elements of a collection of a final class, or of a type parameter, only (#431).
+     * see [widenedParameterType], widening the elements of a collection of a final class of no type arguments, an array,
+     * or a type parameter, only (#431).
      */
     private fun KmType.renderedParameterType(): KmType = widenedParameterType { element ->
         when (val classifier = element.classifier) {
             is KmClassifier.TypeParameter -> true
-            is KmClassifier.Class -> finalClasses.getOrPut(classifier.name) {
-                classDeclarations(classifier.name)?.kmClass?.let { it.modality == Modality.FINAL && it.kind != ClassKind.INTERFACE } == true
+            // but of type arguments, whose subtypes, like the Class<out Int> of Class<out Number>, kotlinc rejects in a mutable collection,
+            // unlike an array, of its own (out)
+            is KmClassifier.Class -> (element.arguments.isEmpty() || classifier.name == "kotlin/Array") && finalClasses.getOrPut(classifier.name) {
+                val declarations = classDeclarations(classifier.name)
+                declarations?.kmClass?.let { it.modality == Modality.FINAL && it.kind != ClassKind.INTERFACE }
+                    // or a Java class, of no metadata, final, like java.util.UUID, an enum class, or a record
+                    ?: declarations?.clazz?.let { clazz -> reflectedValue(default = false) { Modifier.isFinal(clazz.modifiers) && !clazz.isInterface } }
+                    ?: false
             }
             else -> false
         }

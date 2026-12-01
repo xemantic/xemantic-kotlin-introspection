@@ -2938,3 +2938,9 @@ interface InternalTypedListMid : com.xemantic.kotlin.introspection.test.other.Ja
 
 abstract class InternalTypedListMidJavaIntegerListJoin :
     InternalTypedListMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedIntegerListAcceptor
+
+// A type parameter used as definitely not nullable within a collection, given a platform type by Java, no platform type there (#431)
+abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPut()
+
+abstract class JavaIntegerDefinitelyNotNullPutImplementation :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface
