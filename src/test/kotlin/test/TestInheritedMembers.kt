@@ -2554,6 +2554,71 @@ abstract class AnnotatedNotNullArrayTypedAllNullableJavaVarargJoin :
 abstract class InheritedJavaAnnotatedNotNullArrayTypedAllNullableVarargJoinSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaAnnotatedNotNullArrayTypedAllNullableVarargJoinSubclass()
 
+// The same, the array annotated by a Java interface giving it to a nested one (#388)
+abstract class AnnotatedNotNullArrayNestedTypedAllNullableJavaVarargJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullElementArrayNestedTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaNullableTypedVarargAcceptor<String>()
+
+abstract class InheritedJavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass()
+
+// A Java interface member given a projected array, or a Java vararg, before a Java class member of the same form,
+// of other types, implementing it (#388)
+abstract class OutNullableArrayTypedAllJavaNotNullArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface<Array<out String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullArrayAcceptor()
+
+abstract class NotNullJavaVarargJavaVarargJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullStringVarargAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringVarargAcceptor()
+
+// A Java interface array of elements annotated nullable before a Java class array of platform elements, and a Java interface
+// given an array of platform elements by a Java interface, before the one a Kotlin class gives an array of nullable ones (#388)
+abstract class NullableElementArrayJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+abstract class JavaGivenArrayNullableArrayTypedAllJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface<Array<String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+// The same, the Java interface reached twice through a Java interface passing its type parameter on,
+// or first through a Kotlin interface giving it an array of nullable elements, then through a Java interface (#388)
+abstract class JavaGivenArrayMidNullableArrayMidNotNullArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayMidTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullArrayTypedAllAcceptor()
+
+interface NullableArrayMidTypedAllAcceptor : com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String?>>
+
+abstract class NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin :
+    NullableArrayMidTypedAllAcceptor, com.xemantic.kotlin.introspection.test.other.JavaNullableArrayTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor<Array<String?>>()
+
+// A Java interface array of elements annotated nullable before an open Kotlin member taking a projected array,
+// below a Java subclass of the join (#388)
+abstract class NullableElementArrayOpenOutNullableArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface, OpenOutNullableStringArrayAcceptor()
+
+abstract class InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayOpenOutNullableArrayJoinSubclass()
+
+// A Java interface member taking a list before an open Kotlin member of its JVM signature, below a Java subclass of the join (#388)
+abstract class OpenIntListTaker {
+    open fun take(values: List<Int>) {}
+}
+
+abstract class JavaIntegerListOpenIntListJoin : com.xemantic.kotlin.introspection.test.other.JavaIntegerListTaker, OpenIntListTaker()
+
+abstract class InheritedJavaIntegerListOpenIntListJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerListOpenIntListJoinSubclass()
+
+// The same, the Java class given the projected array of the elements the Java interface annotates nullable (#388)
+abstract class NullableElementArrayOutNullableArrayTypedAllJavaClassJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor<Array<out String?>>()
+
 // The members of unrelated interfaces merged, naming a parameter differently, which kotlinc lets no call name,
 // "named argument is prohibited for parameter with an ambiguous name", but the ones they agree on (#364)
 interface GenericRenamedPutJoin : GenericPut<Int>, GenericRenamedPut<Int>
