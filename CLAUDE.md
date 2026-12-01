@@ -173,6 +173,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like of `fun more(e: p.lib.sub.Event)` next to `override fun more(e: p.lib.Event)` of a Java `more(p.lib.Event)` —
   the matching has to change together with it.
 
+- A relocation sweep merging packages, like `p/lib/` and `p/ext/` into `s/lib/`, must move apart the classes of the same simple name,
+  like `p/lib/Event` to `p/lib/zz/Event`: the relocating tool writes both to one `s/lib/Event.class` otherwise, silently,
+  and the listings of such a layout look like regressions of any rule telling merged packages (#415).
+
 - An optimizer, like ProGuard (`method/marking/static`), makes the JVM method of a member static, keeping its descriptor and the metadata,
   so a static method of a class is not necessarily a JVM-only one, like of a `@JvmStatic` function (#355).
 
