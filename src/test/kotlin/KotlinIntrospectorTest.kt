@@ -14883,6 +14883,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of values comparable to long with extension callable on witness told by supertype of value`() {
+        // V of List<Long>, the Long the Comparable<Long> of WitnessMyLong tells for T, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessMyLongValueMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableOfValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of bounded set values with extension of many type parameters callable on witnesses built from receiver and bound`() {
+        // T1 of WitnessComparableOrder, the type the bound of U refers to, though the combinations of T2…T10 come first, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessOrderSetBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfPairsOfSetValues()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of string set values without extension callable only on Nothing built from receiver`() {
         // U of Set<T> for T : Comparable<T>, T : Number would be a Set<String>, which only Nothing is, see #419
         resolver.resolve(

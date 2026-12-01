@@ -328,3 +328,11 @@ fun <T> Map<List<T>, Set<T>>.witnessListKeysOfComparableNumberSetValues() where 
 
 // the substitutions of many type parameters no type of the class tells, which would be exponentially many, see #419
 fun <T1 : Comparable<T1>, T2 : Comparable<T2>, T3 : Comparable<T3>, T4 : Comparable<T4>, T5 : Comparable<T5>, T6 : Comparable<T6>, T7 : Comparable<T7>, T8 : Comparable<T8>, T9 : Comparable<T9>, T10 : Comparable<T10>, T11 : Comparable<T11>, T12 : Comparable<T12>, T13 : Comparable<T13>, T14 : Comparable<T14>, T15 : Comparable<T15>, T16 : Comparable<T16>, T17 : Comparable<T17>, T18 : Comparable<T18>, T19 : Comparable<T19>, T20 : Comparable<T20>, T21 : Comparable<T21>, T22 : Comparable<T22>> Map<List<Pair<T1, Pair<T2, Pair<T3, Pair<T4, Pair<T5, Pair<T6, Pair<T7, Pair<T8, Pair<T9, Pair<T10, Pair<T11, Pair<T12, Pair<T13, Pair<T14, Pair<T15, Pair<T16, Pair<T17, Pair<T18, Pair<T19, Pair<T20, Pair<T21, T22>>>>>>>>>>>>>>>>>>>>>>, Set<T1>>.witnessListKeysOfNestedPairs() {}
+
+// the Long only the Comparable<Long> of WitnessMyLong tells, which is no type of the class, see #419
+interface WitnessMyLong : Comparable<Long>
+
+interface WitnessMyLongValueMap<V> : Map<V, WitnessMyLong>
+
+// the T1 the bound of U tells, given past the combinations of the other type parameters, see #419
+fun <T1 : Comparable<T1>, T2 : Comparable<T2>, T3 : Comparable<T3>, T4 : Comparable<T4>, T5 : Comparable<T5>, T6 : Comparable<T6>, T7 : Comparable<T7>, T8 : Comparable<T8>, T9 : Comparable<T9>, T10 : Comparable<T10>> Map<List<Pair<T1, Pair<T2, Pair<T3, Pair<T4, Pair<T5, Pair<T6, Pair<T7, Pair<T8, Pair<T9, T10>>>>>>>>>>, Set<T1>>.witnessListKeysOfPairsOfSetValues() {}
