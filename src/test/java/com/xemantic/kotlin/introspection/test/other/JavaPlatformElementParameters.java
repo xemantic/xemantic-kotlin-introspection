@@ -26,7 +26,8 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * Declares methods taking arrays and collections of platform elements, or of elements annotated,
- * which kotlinc takes as flexible, like {@code Array<(out) String!>!}, and one returning them.
+ * which kotlinc takes as flexible, like {@code Array<(out) String!>!}, and one returning them,
+ * also collections of arrays of elements annotated nullable, and of Java final classes, an enum class, a record, and an open class.
  */
 public class JavaPlatformElementParameters {
 
@@ -45,6 +46,26 @@ public class JavaPlatformElementParameters {
 
     @SafeVarargs
     public final void lists(List<Integer>... a) {}
+
+    public void nullableElementArrays(List<@Nullable String[]> a, List<@Nullable String[][]> b, Map<String, @Nullable String[]> c) {}
+
+    public void finalElements(List<java.util.UUID> a, List<Final> b, List<Constant> c, List<Point> d, List<Open> e) {}
+
+    public static final class Final {}
+
+    public enum Constant {
+        BODY {
+            @Override
+            public String toString() {
+                return "body";
+            }
+        },
+        PLAIN
+    }
+
+    public record Point(int x) {}
+
+    public static class Open {}
 
     public List<String[]> result() {
         return null;

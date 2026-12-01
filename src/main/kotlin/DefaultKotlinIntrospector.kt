@@ -3999,11 +3999,8 @@ internal class DefaultKotlinIntrospector(
                 (parameter.varargElementType ?: parameter.type).let { it.renderedParameterType() !== it }
             }
             if (!isWidened || !isReachedAlongSeveralPaths.value) return member
-            val plain = function.function.withValueParameterTypes { it.withoutPlatformMarks() }
-            function.function.valueParameters.indices.forEach { index ->
-                plain.valueParameters[index].varargElementType = function.function.valueParameters[index].varargElementType?.withoutPlatformMarks()
-            }
-            return Member.Function(plain, function.declaration)
+            // also of the elements of a vararg
+            return Member.Function(function.function.withValueParameterTypes { it.withoutPlatformMarks() }, function.declaration)
         }
 
         /**
@@ -7607,8 +7604,10 @@ internal class DefaultKotlinIntrospector(
             is KmClassifier.Class -> (element.arguments.isEmpty() || classifier.name == "kotlin/Array") && finalClasses.getOrPut(classifier.name) {
                 val declarations = classDeclarations(classifier.name)
                 declarations?.kmClass?.let { it.modality == Modality.FINAL && it.kind != ClassKind.INTERFACE }
-                    // or a Java class, of no metadata, final, like java.util.UUID, an enum class, or a record
-                    ?: declarations?.clazz?.let { clazz -> reflectedValue(default = false) { Modifier.isFinal(clazz.modifiers) && !clazz.isInterface } }
+                    // or a Java class, of no metadata, final, like java.util.UUID, or a record, or an enum class, also of constant bodies
+                    ?: declarations?.clazz?.let { clazz ->
+                        reflectedValue(default = false) { (Modifier.isFinal(clazz.modifiers) || clazz.isEnum) && !clazz.isInterface }
+                    }
                     ?: false
             }
             else -> false

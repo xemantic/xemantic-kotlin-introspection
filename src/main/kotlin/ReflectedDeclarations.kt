@@ -880,7 +880,7 @@ internal fun KmType.withoutPlatformMarks(): KmType {
  * like the `Any!` of `(Mutable)List<Any!>`, which kotlinc takes as its lower bound for a mutable collection, rejecting a
  * `MutableList<Int?>` as a "Java type mismatch", which a `List<Any?>` would show as taken, unlike for `(Mutable)List<out Any!>`.
  */
-internal fun KmType.widenedParameterType(isWidenedElement: (KmType) -> Boolean = { true }): KmType {
+internal fun KmType.widenedParameterType(isInvariantArray: Boolean = false, isWidenedElement: (KmType) -> Boolean = { true }): KmType {
     val classifier = classifier as? KmClassifier.Class ?: return this
     val isFlexibleArray = isJavaFlexibleArray
     val covariant = if (isFlexibleArray) setOf(0) else COVARIANT_COLLECTION_ARGUMENTS[classifier.name] ?: return this
@@ -888,20 +888,35 @@ internal fun KmType.widenedParameterType(isWidenedElement: (KmType) -> Boolean =
     val widened = arguments.mapIndexed { index, argument ->
         val type = argument.type
         if (type == null || index !in covariant || argument.variance == KmVariance.IN) return@mapIndexed argument
-        val widenedType = type.widenedParameterType(isWidenedElement).let { nested ->
-            if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull || (!isFlexibleArray && argument.variance != KmVariance.OUT && !isWidenedElement(nested))) {
+        // an array of elements told nullable, also nested in arrays, in an element of a collection not projected `out`, stays invariant,
+        // like the Array<String?> of List<@Nullable String[]>, a (Mutable)List<Array<(out) String?>!>, for which kotlinc rejects
+        // a MutableList<Array<String>> as a "Java type mismatch"
+        val isElementInvariantArray = isInvariantArray ||
+            (!isFlexibleArray && argument.variance != KmVariance.OUT && type.hasArrayOfToldNullableElements())
+        val widenedType = type.widenedParameterType(isElementInvariantArray, isWidenedElement).let { nested ->
+            // but the element of an invariant array, like the Array<String?>! of Array<(out) Array<(out) String?>!>, taking either
+            if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull || (isFlexibleArray && isInvariantArray) ||
+                (!isFlexibleArray && argument.variance != KmVariance.OUT && !isWidenedElement(nested))
+            ) {
                 nested
             } else {
                 nested.copy().also { it.isNullable = true }
             }
         }
-        val variance = if (isFlexibleArray) KmVariance.OUT else argument.variance
+        val variance = if (isFlexibleArray && !isInvariantArray) KmVariance.OUT else argument.variance
         if (widenedType === type && variance == argument.variance) argument else {
             isWidened = true
             KmTypeProjection(variance, widenedType)
         }
     }
     return if (isWidened) copy(arguments = widened) else this
+}
+
+// whether this type is a Java array of elements told nullable, or of such arrays, see widenedParameterType
+private fun KmType.hasArrayOfToldNullableElements(): Boolean {
+    if (!isJavaFlexibleArray) return false
+    val element = arguments.singleOrNull()?.type ?: return false
+    return element.isNullable || element.hasArrayOfToldNullableElements()
 }
 
 /**

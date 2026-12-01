@@ -8354,6 +8354,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java method taking collections of arrays of elements annotated nullable as invariant arrays`() {
+        // kotlinc takes a List<@Nullable String[]> as (Mutable)List<Array<(out) String?>!>!, accepting a MutableList<Array<String?>?>,
+        // but rejecting a MutableList<Array<String>>, a "Java type mismatch", which a List<Array<out String?>?> would show as taken
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nullableElementArrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nullableElementArrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun nullableElementArrays(arg0: List<Array<String?>?>?, arg1: List<Array<Array<String?>>?>?, arg2: Map<String, Array<String?>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collections of Java final classes as collections of nullable elements`() {
+        // kotlinc accepts a MutableList<UUID?>, also of a final class, an enum class of a constant body, and a record of Java,
+        // while it rejects a MutableList of a subtype of the element of an open class, a "Java type mismatch"
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.finalElements") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.finalElements [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun finalElements(arg0: List<java.util.UUID?>?, arg1: List<com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters.Final?>?, arg2: List<com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters.Constant?>?, arg3: List<com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters.Point?>?, arg4: List<com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters.Open>?)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java method returning collection of arrays of platform elements as not nullable`() {
         // unlike the types of the value parameters, see above
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.result") sameAsKotlin """
