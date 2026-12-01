@@ -370,9 +370,8 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   only a value of a declared type, `val v: Array<String> = arrayOf(""); x.go(v)`, tells `Array<String>` from `Array<String?>`,
   or the `(out)` of a Java `@Nullable String[]`, an `Array<(out) String?>`, from an invariant `Array<String?>` (#388).
 
-- K2 takes the `operator` of a merged member from the one of the most specific return type, of them the one contributed first,
-  even when a later one overrides it, see `contributedOperator` —
-  so sweep operator merges also with returns differing in nullability, and with Java methods returning boxed types.
+- The `operator` of a merged member depends on the specificity of the return types of the members merged, see `contributedOperator` —
+  sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
   A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,

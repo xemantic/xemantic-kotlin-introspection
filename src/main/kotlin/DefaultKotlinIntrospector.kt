@@ -3637,13 +3637,14 @@ internal class DefaultKotlinIntrospector(
         var isJavaOperatorFirst: Boolean = false
 
         /**
-         * Whether the [member] is an operator for the compiler, as the member of its merged group contributed first is,
-         * whatever the member listed, see [inheritedCandidates], or `null` when not told so,
+         * Whether the [member] is an operator for the compiler, as the member of its merged group K2 takes the status of is,
+         * whatever the member listed, see [inheritedCandidates], or `null` when not told so:
+         * of the members returning the same type, the one contributed first,
          * like no operator for `X : K, KS` of a `K` declaring `get` without the operator modifier, and `KS` with it,
-         * also when the member listed overrides both, like for `X : K, KRS` of `KRS : K, KS`, or `X : K, JavaKrs()`,
-         * or an operator for `X : JavaIntGet(), IntGet` of an unrelated Java `int get(int)` next to `fun get(i: Int): Int`,
-         * as K2 takes the status of the intersection override of the members of the direct supertypes
-         * of the one contributed first, of the same return type.
+         * also when the member listed overrides both, like for `X : K, KRS` of `KRS : K, KS`,
+         * or an operator for `X : JavaIntLookup(), IntLookup` of an unrelated Java `int get(int)` next to `fun get(index: Int): Int`,
+         * and of Kotlin members returning types differing in nullability only, the most specific one,
+         * but never told next to a member returning a platform type, see [returnsPlatformType].
          */
         var contributedOperator: Boolean? = null
 
@@ -7152,8 +7153,13 @@ internal class DefaultKotlinIntrospector(
                 }
                 if (any { it !== listed && it in group } || group.any { it.isHidden || it.declarations is BuiltinClass }) return@forEach
                 if (group.none { (it.member as Member.Function).function.isOperator } && !listed.isJavaOperatorFirst) return@forEach
+                // but not of a member returning a platform type, like a Kotlin member of a type parameter given by a Java class,
+                // or a Java method returning another nullability than the Kotlin members, like a @NotNull String next to String?,
+                // which the compiler ranks by specificity, not modelled here, keeping the member as without this rule
+                if (group.any { it.returnsPlatformType }) return@forEach
                 val kotlinReturns = group.filter { it.isKotlin() }.map { it.returnType() }
                 val returnType = kotlinReturns.first()
+                if (group.any { !it.isKotlin() && it.returnType().isNullable != returnType.isNullable }) return@forEach
                 if (kotlinReturns.all { it.isExactly(returnType) } && group.all { it.returnType().isSameIgnoringNullability(returnType) }) {
                     val first = group.minBy { orderOf(it.name) }
                     if (group.count { orderOf(it.name) == orderOf(first.name) } > 1) return@forEach

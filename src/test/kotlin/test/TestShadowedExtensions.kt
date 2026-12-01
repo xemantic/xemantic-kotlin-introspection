@@ -1504,6 +1504,36 @@ interface NullableKeyLookupFirstOperatorJoinImpl : NullableKeyLookup, OperatorNu
 
 fun NullableKeyLookupFirstOperatorJoinImpl.lookUp(): String = this[""]
 
+interface OperatorGenericLookup<T> {
+    operator fun get(key: String): T
+}
+
+// the operator get of OperatorGenericLookup<String>, given String by a Java class, returns String!,
+// less specific than the String of the get of KeyLookup, no operator, which the compiler takes then,
+// whatever the order, so that lookup[""] calls the extension (#425)
+abstract class JavaStringOperatorGenericLookupKeyLookupJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringOperatorGenericLookup(), KeyLookup
+
+fun JavaStringOperatorGenericLookupKeyLookupJoin.lookUp(): Int = this[""]
+
+interface OperatorNullableLookup {
+    operator fun get(key: String): String?
+}
+
+interface OperatorNullableLookupJoin : OperatorNullableLookup, NullableKeyLookup {
+    override fun get(key: String): String?
+}
+
+// the get of the Java class returning @NotNull String is more specific than the Kotlin members returning String?,
+// an operator, so that lookup[""] calls the member (#425)
+abstract class JavaNotNullOperatorNullableLookupJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullOperatorNullableLookup(), OperatorNullableLookupJoin
+
+// also below NullableKeyLookup, no operator, contributed first
+abstract class NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl : NullableKeyLookup, JavaNotNullOperatorNullableLookupJoin()
+
+fun NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.lookUp(): String? = this[""]
+
 interface StringIterating {
     fun iterator(): Iterator<String>
 }

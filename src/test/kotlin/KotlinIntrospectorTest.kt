@@ -25222,6 +25222,30 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member merged with operator returning platform type through Java class as no operator`() {
+        // the operator get of OperatorGenericLookup<String>, given by a Java class, returns String!, less specific than the String
+        // of the get of KeyLookup, no operator, so that lookup[""] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringOperatorGenericLookupKeyLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringOperatorGenericLookupKeyLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin members returning nullable type merged with Java override returning type annotated not null as operator`() {
+        // the get of the Java class, returning @NotNull String, is more specific than the get of NullableKeyLookup, contributed first,
+        // and the one of OperatorNullableLookupJoin, so that lookup[""] calls the member, an operator (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OperatorNullableLookupJoin
+            open override operator fun get(key: String): String?
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Kotlin member of most specific return type as operator though contributed after member of nullable return`() {
         // K2 takes the status of the member returning String over the one returning String?, contributed first (#425)
         resolver.resolve("com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstOperatorJoinImpl.get") sameAsKotlin """
