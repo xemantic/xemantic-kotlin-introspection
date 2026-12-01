@@ -3970,31 +3970,6 @@ class OverrideResolverTest {
     }
 
     @Test
-    fun `should tell override of Java supertype of package merged with class of another package of the same simple name`() {
-        // given
-        // like an app shading its dependencies, relocating p/lib/ to m/, and p/ext/JEvent alone to m/JEvent,
-        // next to p/ext/Event, left where it is, p/lib/Event missing
-        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
-            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
-            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
-        }
-        val methods = listOf("on(Lp/ext/Event;Lm/Event;)V", "sh(Lm/JEvent;Lm/JEv;)V")
-        val resolver = overrideResolver(
-            classes = kotlinClasses("p/ext/Event" to "p/ext/Event", "m/JEvent" to "p/ext/JEvent", "m/JEv" to "p/lib/JEv"),
-            classFiles = mapOf("p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("m/JListener"))),
-            unloadableClassFiles = mapOf("m/JListener" to classFile("m/JListener", methods, isInterface = true))
-        )
-
-        // when
-        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
-
-        // then
-        // p/ext/ relocated to m/ would locate p/ext/Event at m/Event, the name of p/lib/Event,
-        // so only p/ext/JEvent is told relocated, and the override taking p/ext/Event is matched
-        assert(overrides == listOf(true, true))
-    }
-
-    @Test
     fun `should tell override of Java supertype of merged packages next to overloads of the same shape taking classes of both`() {
         // given
         // like an app shading its dependencies, relocating p/lib/ and p/ext/ to m/, but p/lib/Event to p/lib/zz/Event,

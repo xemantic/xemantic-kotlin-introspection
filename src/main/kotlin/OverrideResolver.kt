@@ -2761,45 +2761,7 @@ internal class OverrideResolver(
                     signatureClassNamesOf[metadataPackage].orEmpty().all { Relocation.topLevelClassOf(it) in toldTopLevelClasses }
                 }
             }
-            // and a package which would locate a class the signatures name, which no JVM method pairs, at the JVM name
-            // another class is paired with, like p/ext/ told relocated to m/ by p/ext/JEvent named m/JEvent,
-            // next to p/ext/Event, named as it is, and p/lib/Event named m/Event, is not relocated as a whole,
-            // its classes told one by one, as two classes cannot be of one JVM name,
-            // unless a direct supertype tells the package, whose JVM methods might pair another class wrong,
-            // like of the swapped packages p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/,
-            // and unless a JVM method names a class by the metadata name of a class paired with another JVM name,
-            // like on(Lp/ext/Event;Lp/lib/Event;)V of the overload on(p/ext/Event, p/lib/sub/Event), next to p/lib/Event named
-            // p/lib/old/Event, as of the swapped packages p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/: once the package merged there,
-            // like p/ext/ by p/ext/JEvent named p/lib/old/JEvent, is told class by class, the JVM package translates back,
-            // so that such a JVM method might be taken for the one of an override, see #355
-            val namesPairedMetadataName = declared.orEmpty().any { method ->
-                !method.isCompilerHelper && methodClassNames(method.name + method.descriptor).any { name ->
-                    dependencies[name].let { it != null && it != name }
-                }
-            }
-            // and only by a class paired by a JVM method of a single member of its shape, as the JVM methods of overloads
-            // of the same shape, like g(p/lib/Event) and g(p/ext/Event) named g(Lp/lib/zz/Event;)V and g(Lm/Event;)V, might be paired wrong
-            val collidingPackages = if (namesPairedMetadataName) emptySet() else run {
-                val jvmMethods = declared.orEmpty().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
-                val signatureShapes = signatures.groupBy { methodShape(it) }
-                val jvmShapes = jvmMethods.groupBy { methodShape(it) }
-                val confirmed = jvmShapes.values.mapNotNull { it.singleOrNull() }.flatMapTo(HashSet()) { jvmMethod ->
-                    val signature = signatureShapes[methodShape(jvmMethod)]?.singleOrNull() ?: return@flatMapTo emptyList()
-                    methodClassNames(signature).zip(methodClassNames(jvmMethod))
-                }
-                val pairedMetadataNames = dependencies.entries.filter { (metadataName, jvmName) -> (metadataName to jvmName) in confirmed }
-                    .associate { (metadataName, jvmName) -> jvmName to metadataName }
-                val apartNames = apartDependencies.mapTo(HashSet()) { it.first }
-                signatures.asSequence().flatMap { methodClassNames(it) }.filter { it.isRelocatable }.distinct().mapNotNullTo(HashSet()) { name ->
-                    val metadataPackage = packageOf(name)
-                    val jvmPackage = toldPackages[metadataPackage] ?: return@mapNotNullTo null
-                    if (name in dependencies || name in apartNames) return@mapNotNullTo null
-                    if (directSupertypeDependencies.keys.any { packageOf(it) == metadataPackage }) return@mapNotNullTo null
-                    pairedMetadataNames[jvmPackage + "/" + name.substringAfterLast('/')]?.takeIf { it != name }?.let { metadataPackage }
-                }
-            }
-            val packages = toldPackages - directOnlyPackages - collidingPackages
-            val collidingDependencies = dependencies.filter { (metadataName, _) -> packageOf(metadataName) in collidingPackages }
+            val packages = toldPackages - directOnlyPackages
             // the other classes of a package relocated to the root package are found there too, but not translated back,
             // as a class of the root package might not be relocated
             val rootPackages = packagePairs.filter { (metadataPackage, jvmPackage) -> metadataPackage.isNotEmpty() && jvmPackage.isEmpty() }
@@ -2818,7 +2780,7 @@ internal class OverrideResolver(
                 isDependency && metadataPackage.let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
                     packageOf(jvmName).isNotEmpty()
             }
-            val classes = (rootDependencies + splitDependencies.toList() + collidingDependencies.toList()).map { (metadataName, jvmName) ->
+            val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
                 Relocation.topLevelClassOf(metadataName) to Relocation.topLevelClassOf(jvmName)
             }.uniquePairs()
             // a supertype the class file does not tell is not looked up in a relocated package enclosing its own, where another class is,

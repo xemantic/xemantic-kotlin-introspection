@@ -176,6 +176,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - A relocation sweep merging packages, like `p/lib/` and `p/ext/` into `s/lib/`, must move apart the classes of the same simple name,
   like `p/lib/Event` to `p/lib/zz/Event`: the relocating tool writes both to one `s/lib/Event.class` otherwise, silently,
   and the listings of such a layout look like regressions of any rule telling merged packages (#415).
+  A rule telling a package class by class where it would locate a class at the JVM name another class is paired with
+  (`p/ext/Event` at `m/Event` of `p/lib/Event`, layout L18) regressed in every review round, as it acts on the pairing itself:
+  of swapped packages, of overloads of one shape, of a shrunk member next to a JVM method of no member — it was dropped.
 
 - An optimizer, like ProGuard (`method/marking/static`), makes the JVM method of a member static, keeping its descriptor and the metadata,
   so a static method of a class is not necessarily a JVM-only one, like of a `@JvmStatic` function (#355).
