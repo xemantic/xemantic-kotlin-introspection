@@ -3995,6 +3995,37 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should tell override of Java supertype of merged packages next to overloads of the same shape taking classes of both`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ and p/ext/ to m/, but p/lib/Event to p/lib/zz/Event,
+        // p/lib/Event missing, next to fun g(e: p.lib.Event) and fun g(e: p.ext.Event), named g(Lp/lib/zz/Event;)V and g(Lm/Event;)V
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            functions += functionTaking("g", "p/lib/Event")
+            functions += functionTaking("g", "p/ext/Event")
+        }
+        val methods = listOf("on(Lm/Event;Lp/lib/zz/Event;)V", "sh(Lm/JEvent;Lm/JEv;)V")
+        val resolver = overrideResolver(
+            classes = kotlinClasses("m/Event" to "p/ext/Event", "m/JEvent" to "p/ext/JEvent", "m/JEv" to "p/lib/JEv"),
+            classFiles = mapOf(
+                "p/app/Owner" to classFile(
+                    "p/app/Owner", methods + "g(Lp/lib/zz/Event;)V" + "g(Lm/Event;)V", interfaces = listOf("m/JListener")
+                )
+            ),
+            unloadableClassFiles = mapOf("m/JListener" to classFile("m/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the JVM methods of the overloads of one shape might pair p/lib/Event with m/Event, which would tell p/ext/ colliding,
+        // so p/ext/ is told relocated to m/ as a whole, as no JVM method of a single member of its shape pairs the two
+        assert(overrides == listOf(true, true, false, false))
+    }
+
+    @Test
     fun `should not take overload for override in swapped packages next to class of another package merged there`() {
         // given
         // like an app shading its dependencies, relocating p/lib/sub/ to p/lib/, p/lib/ to p/lib/old/, and p/ext/JEvent to p/lib/old/JEvent,

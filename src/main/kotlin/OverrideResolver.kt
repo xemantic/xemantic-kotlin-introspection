@@ -2529,7 +2529,8 @@ internal class OverrideResolver(
      * A class might be told relocated alone into a subpackage of its relocated package, see `apartCandidates`,
      * only when the relocation then explains every JVM method naming it, see `isExplaining` of `toldApart`:
      * a JVM method of no member naming it, like one a bytecode tool adds, or the overload of a function whose descriptor is malformed,
-     * leaves the relocation unconfirmed, and the classes are then told as if no class were relocated alone, as before #380.
+     * leaves the relocation unconfirmed, and the classes are then told as if no `apartCandidates` were relocated alone, as before #380,
+     * while the direct supertypes relocated apart from their packages still are.
      * This is a fallback, not a rule telling how the class is relocated: the classpath tells no relocation which explains
      * every JVM method, and the class is still listed, by the relocation told without the classes relocated alone,
      * though the listing then might miss an override, or take one for a shrunk override, unexplained,
@@ -2776,8 +2777,18 @@ internal class OverrideResolver(
                     dependencies[name].let { it != null && it != name }
                 }
             }
+            // and only by a class paired by a JVM method of a single member of its shape, as the JVM methods of overloads
+            // of the same shape, like g(p/lib/Event) and g(p/ext/Event) named g(Lp/lib/zz/Event;)V and g(Lm/Event;)V, might be paired wrong
             val collidingPackages = if (namesPairedMetadataName) emptySet() else run {
-                val pairedMetadataNames = dependencies.entries.associate { (metadataName, jvmName) -> jvmName to metadataName }
+                val jvmMethods = declared.orEmpty().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
+                val signatureShapes = signatures.groupBy { methodShape(it) }
+                val jvmShapes = jvmMethods.groupBy { methodShape(it) }
+                val confirmed = jvmShapes.values.mapNotNull { it.singleOrNull() }.flatMapTo(HashSet()) { jvmMethod ->
+                    val signature = signatureShapes[methodShape(jvmMethod)]?.singleOrNull() ?: return@flatMapTo emptyList()
+                    methodClassNames(signature).zip(methodClassNames(jvmMethod))
+                }
+                val pairedMetadataNames = dependencies.entries.filter { (metadataName, jvmName) -> (metadataName to jvmName) in confirmed }
+                    .associate { (metadataName, jvmName) -> jvmName to metadataName }
                 val apartNames = apartDependencies.mapTo(HashSet()) { it.first }
                 signatures.asSequence().flatMap { methodClassNames(it) }.filter { it.isRelocatable }.distinct().mapNotNullTo(HashSet()) { name ->
                     val metadataPackage = packageOf(name)
@@ -2859,7 +2870,7 @@ internal class OverrideResolver(
                 .all { jvmMethod ->
                     relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
                 }
-            // a fallback, not a rule, see relocation: no class is then told relocated alone, not even the ones no such JVM method names
+            // a fallback, not a rule, see relocation: no apartCandidates are then told relocated alone, not even the ones no such JVM method names
             if (!isExplaining) return told(emptyList())
             // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature,
             // or else the classes such a static method names are not told relocated alone, like next to any other static method,
