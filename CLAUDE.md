@@ -370,6 +370,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 
+- kotlinc resolves an overload by the lower bound of a flexible type: `go(arrayOf(""))` picks the `Array<(out) String>!` of a Java `String @NotNull []`
+  over a Kotlin `Array<String>?`, though the widest rendering of the former, `Array<out String?>`, listed since #431, is no subtype of the latter —
+  so a sweep judge resolving the listed types as Kotlin types predicts ambiguities kotlinc does not report; count such rows apart.
+
+- kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array: `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`,
+  while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]` — tell a Java array by the Java types, see `markJavaPlatformTypes`.
+
 ## Anti-patterns to avoid
 
 - Do not add content to this file that is already discoverable by reading the source or build scripts — that inflates context without adding signal, reducing AI agent task success rates (see [arxiv 2602.11988](https://arxiv.org/abs/2602.11988)).

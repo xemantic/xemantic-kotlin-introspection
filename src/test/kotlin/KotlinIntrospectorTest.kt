@@ -8186,7 +8186,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.ExtendsIntegerJavaCollectionAdderJoin.addAll2") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.ExtendsIntegerJavaCollectionAdderJoin.addAll2 [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.IntCollectionAdder
-            open fun addAll2(c: Collection<out Int>?): Boolean
+            open fun addAll2(c: Collection<out Int?>?): Boolean
         """.trimIndent()
     }
 
@@ -8232,6 +8232,79 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java method taking arrays as the widest types kotlinc accepts`() {
+        // kotlinc takes a String[] as Array<(out) String!>!, accepting an Array<String>, an Array<String?>, and an Array<out String?>,
+        // a @Nullable String[] as Array<(out) String?>!, accepting an Array<String> too, and a @NotNull String[] as Array<(out) String>!
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.arrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.arrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun arrays(arg0: Array<out String?>?, arg1: Array<out String?>?, arg2: Array<out String?>, arg3: Array<out String>?, arg4: Array<out Any?>?, arg5: Array<out Array<out String?>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collections as the widest types kotlinc accepts`() {
+        // kotlinc takes a Collection<Integer> as (Mutable)Collection<Int!>!, accepting a List<Int?>, a Collection<@NotNull Integer>
+        // as (Mutable)Collection<Int>!, and a Map<String, Integer> as (Mutable)Map<String!, Int!>!, of an invariant key
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collections") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collections [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun collections(arg0: Collection<Int?>?, arg1: Collection<Int>?, arg2: List<Array<out String?>?>?, arg3: Map<String, Int?>?, arg4: MutableCollection<in Int>?, arg5: Collection<out Number?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collection of type variable as the widest type kotlinc accepts`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.generic") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.generic [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun <T> generic(arg0: List<T?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java vararg method of collections as the widest type kotlinc accepts`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.lists") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.lists [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            fun lists(vararg arg0: List<Int?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array of platform elements in types of Java interface array of not null elements declared before it`() {
+        // kotlinc merges the members around the first one, taking its Array<(out) String>!, so that acceptAll(arrayOf<String?>(null))
+        // does not compile, unlike for the String[] of the Java class alone
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullElementArrayInterfaceJavaArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullElementArrayInterfaceJavaArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
+            open fun acceptAll(arg0: Array<out String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java interface member reached along two paths in types given along first one`() {
+        // kotlinc takes the Array<String>! given by Kotlin along the first path, through the Java JavaTypedAllAcceptorMidInterface<T>,
+        // not the Array<(out) String!>! of the String[] given by Java along the other one, so that acceptAll(arrayOf<String?>(null))
+        // does not compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StringArrayTypedAllAcceptorMidJavaStringArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StringArrayTypedAllAcceptorMidJavaStringArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface
+            fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method returning collection of arrays of platform elements as not nullable`() {
+        // unlike the types of the value parameters, see above
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.result") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.result [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun result(): List<Array<String>>
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Kotlin member taking array as vararg of Java method merged with it declared first`() {
         // acceptAll("") compiles, as the compiler picks the acceptAll(String...) of the Java class, while acceptAll(arrayOf("")) does not
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaVarargStringArrayAcceptorJoin.acceptAll") sameAsKotlin """
@@ -8247,7 +8320,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaArrayStringVarargAcceptorJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaArrayStringVarargAcceptorJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.StringVarargAcceptor
-            open fun acceptAll(values: Array<String>?)
+            open fun acceptAll(values: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8301,7 +8374,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerOutMutableCollectionAdderJoin.addAll2") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaIntegerOutMutableCollectionAdderJoin.addAll2 [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.OutMutableIntCollectionAdder
-            open fun addAll2(c: Collection<Int>?): Boolean
+            open fun addAll2(c: Collection<Int?>?): Boolean
         """.trimIndent()
     }
 
@@ -8415,7 +8488,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.NestedMutableMapTaker
-            open fun big(m: Map<List<List<String>>, List<List<String>>>?)
+            open fun big(m: Map<List<List<String>>, List<List<String?>?>?>?)
         """.trimIndent()
     }
 
@@ -8465,7 +8538,7 @@ class KotlinIntrospectorTest {
             // inherited from com.xemantic.kotlin.introspection.test.VarargAcceptor
             fun acceptAll(vararg values: String)
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableArrayAcceptor
-            open fun acceptAll(arg0: Array<String>?)
+            open fun acceptAll(arg0: Array<out String>?)
         """.trimIndent()
     }
 
@@ -8535,7 +8608,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaArrayOutArrayTypedAllJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaArrayOutArrayTypedAllJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
-            open fun acceptAll(a: Array<String>?)
+            open fun acceptAll(a: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8570,7 +8643,7 @@ class KotlinIntrospectorTest {
             // inherited from com.xemantic.kotlin.introspection.test.TypedAllAcceptor
             fun acceptAll(a: Array<String>)
             // inherited from com.xemantic.kotlin.introspection.test.OutNullableStringArrayAcceptor
-            open fun acceptAll(values: Array<String?>?)
+            open fun acceptAll(values: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8629,7 +8702,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenVarargNotNullJavaVarargNullableElementArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.HiddenVarargNotNullJavaVarargNullableElementArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableElementNotNullArrayAcceptor
-            open fun acceptAll(arg0: Array<String?>)
+            open fun acceptAll(arg0: Array<out String?>)
         """.trimIndent()
     }
 
@@ -8639,7 +8712,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaTypedArrayNullableVarargJoinSubclass.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaTypedArrayNullableVarargJoinSubclass.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedArrayAcceptor
-            open fun acceptAll(arg0: Array<String?>?)
+            open fun acceptAll(arg0: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8702,7 +8775,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NullableArrayHiddenNullableArrayNotNullElementArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NullableArrayHiddenNullableArrayNotNullElementArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableArrayAcceptInterface
-            open fun acceptAll(arg0: Array<String>?)
+            open fun acceptAll(arg0: Array<out String?>?)
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface
             fun acceptAll(arg0: Array<out String?>?)
         """.trimIndent()
@@ -8755,7 +8828,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenArrayNullableElementArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.HiddenArrayNullableElementArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableElementNotNullArrayAcceptor
-            open fun acceptAll(arg0: Array<String?>)
+            open fun acceptAll(arg0: Array<out String?>)
         """.trimIndent()
     }
 
@@ -8788,7 +8861,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayTypedVarargJoinSubclass.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayTypedVarargJoinSubclass.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedVarargAcceptor
-            open fun acceptAll(arg0: Array<String?>)
+            open fun acceptAll(arg0: Array<out String?>)
         """.trimIndent()
     }
 
@@ -8801,7 +8874,7 @@ class KotlinIntrospectorTest {
             // inherited from com.xemantic.kotlin.introspection.test.StringArrayAcceptor
             fun acceptAll(vararg values: String)
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedArrayAcceptInterface
-            fun acceptAll(arg0: Array<String?>?)
+            fun acceptAll(arg0: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8824,7 +8897,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntegerCollectionOutNullableMutableCollectionJoin.addAll2") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaIntegerCollectionOutNullableMutableCollectionJoin.addAll2 [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.OutNullableMutableIntCollectionAdder
-            open fun addAll2(c: Collection<Int>?): Boolean
+            open fun addAll2(c: Collection<Int?>?): Boolean
         """.trimIndent()
     }
 
@@ -8836,7 +8909,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaArrayOutNullableArrayTypedAllJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaArrayOutNullableArrayTypedAllJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
-            open fun acceptAll(a: Array<String>?)
+            open fun acceptAll(a: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8916,7 +8989,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
-            open fun acceptAll(arg0: Array<String>?)
+            open fun acceptAll(arg0: Array<out String?>?)
         """.trimIndent()
     }
 
@@ -8971,7 +9044,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaIntegerListOpenIntListJoinSubclass.take") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaIntegerListOpenIntListJoinSubclass.take [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.OpenIntListTaker
-            open fun take(values: List<Int>?)
+            open fun take(values: List<Int?>?)
         """.trimIndent()
     }
 
@@ -9008,7 +9081,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullArrayNotNullTypedVarargOpenOutNullableArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NotNullArrayNotNullTypedVarargOpenOutNullableArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaNotNullTypedVarargAcceptorInterface
-            open fun acceptAll(values: Array<String>)
+            open fun acceptAll(values: Array<out String?>)
         """.trimIndent()
     }
 
@@ -9019,7 +9092,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullArrayOpenNullableArrayJoin.acceptAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NotNullArrayOpenNullableArrayJoin.acceptAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.OpenNullableStringArrayAcceptor
-            open fun acceptAll(values: Array<String?>)
+            open fun acceptAll(values: Array<out String?>)
         """.trimIndent()
     }
 
@@ -9309,7 +9382,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.IndexedAddAllJavaListJoin.addAll") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.IndexedAddAllJavaListJoin.addAll [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaIndexedAddAll
-            open fun addAll(arg0: Int, arg1: Collection<out Int>?): Boolean
+            open fun addAll(arg0: Int, arg1: Collection<out Int?>?): Boolean
             // inherited from kotlin.collections.MutableList
             override fun addAll(elements: Collection<Int>): Boolean
         """.trimIndent()
@@ -10805,7 +10878,7 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaUndescribable.describe [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaUndescribableBase
-            open fun describe(arg0: List<out String>?, vararg arg1: Int): String
+            open fun describe(arg0: List<out String?>?, vararg arg1: Int): String
         """.trimIndent()
     }
 
@@ -11179,7 +11252,7 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaTypeUseNullability.entry [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypeUseNullability
-            abstract fun entry(arg0: Map.Entry<String, String>)
+            abstract fun entry(arg0: Map.Entry<String, String?>)
         """.trimIndent()
     }
 
@@ -11612,7 +11685,7 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedJavaMethodNullMarked.all [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaMethodNullMarked
-            open fun <U> all(arg0: List<U?>, arg1: Map<String, U?>, arg2: java.util.Comparator<U>, arg3: Array<U>)
+            open fun <U> all(arg0: List<U?>, arg1: Map<String, U?>, arg2: java.util.Comparator<U>, arg3: Array<out U>)
         """.trimIndent()
     }
 
@@ -12533,7 +12606,7 @@ class KotlinIntrospectorTest {
             // kotlin.Throwable.stackTrace [page 1/1]
             // also property: var stackTrace
             open fun getStackTrace(): Array<java.lang.StackTraceElement>
-            open fun setStackTrace(arg0: Array<java.lang.StackTraceElement>?)
+            open fun setStackTrace(arg0: Array<out java.lang.StackTraceElement?>?)
             // from kotlin
             val Throwable.stackTrace: Array<java.lang.StackTraceElement>
         """.trimIndent()
@@ -12666,7 +12739,7 @@ class KotlinIntrospectorTest {
         // the (Mutable)List<out String!>! of getWild() is the (Mutable)List<String!>! of setWild(List<String>), as List is covariant
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertySetters.wild") should {
             have("// also property: var wild" in lines())
-            have("open fun setWild(arg0: List<String>?)" in lines())
+            have("open fun setWild(arg0: List<String?>?)" in lines())
         }
     }
 
@@ -12907,7 +12980,7 @@ class KotlinIntrospectorTest {
         // the List<*> of getStars() is the (Mutable)List<Any!>! of setStars(List<Object>), hinted `val stars` before #341
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertySetters.stars") should {
             have("// also property: var stars" in lines())
-            have("open fun setStars(arg0: List<Any>?)" in lines())
+            have("open fun setStars(arg0: List<Any?>?)" in lines())
         }
     }
 
@@ -13548,7 +13621,7 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InheritedFromJava.first [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaInheritedBase
-            fun first(arg0: List<String>?): String
+            fun first(arg0: List<String?>?): String
         """.trimIndent()
     }
 

@@ -2911,3 +2911,18 @@ interface RenamingOverrideSingleSub : RenamingOverrideFace
 
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()
+
+// The arrays and collections of platform elements a Java method takes, rendered as the widest type kotlinc accepts (#431)
+abstract class JavaPlatformElementParametersSub : com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters()
+
+// A Java array of elements annotated not null of a Java interface, declared before a Java array of platform elements,
+// whose types kotlinc takes (#431)
+abstract class NotNullElementArrayInterfaceJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+// A Java interface reached along two paths, given Array<String> by Kotlin along the first one, and String[] by Java along the other (#431)
+interface StringArrayTypedAllAcceptorMid : com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String>>
+
+abstract class StringArrayTypedAllAcceptorMidJavaStringArrayJoin :
+    StringArrayTypedAllAcceptorMid, com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface

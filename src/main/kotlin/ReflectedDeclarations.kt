@@ -402,6 +402,13 @@ internal fun KClass<*>.toKmJavaClassHeader(
                     val genericSupertype = genericSupertypes[supertypeClass.java]
                     if (genericSupertype != null) {
                         type.markRawTypeArguments(genericSupertype)
+                        // the platform types of its type arguments, rendered in the value parameters of the members as the
+                        // widest types kotlinc accepts, see widenedParameterType, but of a JDK class, or one marked by @NullMarked
+                        if (!java.isJdkClass && reflectedValue(default = true) { nullMarking(java) } != true) {
+                            genericSupertype.actualTypeArguments.forEachIndexed { index, argument ->
+                                type.arguments.getOrNull(index)?.type?.markJavaPlatformTypes(argument, isNested = true) { false }
+                            }
+                        }
                     } else {
                         type.eraseRawKotlinArguments(kmClassOf(supertypeClass.java))
                     }
@@ -468,6 +475,7 @@ private fun KmType.enhanceSupertypeArguments(type: Class<*>, supertype: Class<*>
     javaNullabilities.get(type).supertypeArguments[index]?.forEach { (path, isNullable) ->
         nestedType(path)?.let { nested ->
             nested.markNullable(isNullable, isDefinitelyNonNull = !isNullable)
+            nested.unmarkPlatformType()
             if (!isNullable && nested.classifier is KmClassifier.Class) nested.annotations += KmAnnotation(JAVA_NOT_NULL_MARKER, emptyMap())
         }
     }
@@ -773,6 +781,139 @@ internal const val JAVA_RAW_MARKER = "com/xemantic/kotlin/introspection/JavaRaw"
 internal val KmType.isJavaRaw: Boolean get() = annotations.any { it.className == JAVA_RAW_MARKER }
 
 /**
+ * The marker of a platform type of Java nested in the type of a value parameter of a Java method, never rendered,
+ * like the `String!` of `Array<(out) String!>!`, or the `Int!` of `(Mutable)Collection<Int!>!`,
+ * accepting both nullabilities, unless its nullability is told, see [unmarkPlatformType],
+ * kept through substitution, like for the `T!` of `T[]` given `String`, see [KmType.substituted],
+ * and rendered nullable in a covariant position, see [widenedParameterType].
+ */
+internal const val JAVA_PLATFORM_MARKER = "com/xemantic/kotlin/introspection/JavaPlatform"
+
+/**
+ * Whether this type is a platform type nested in the type of a value parameter of a Java method, see [JAVA_PLATFORM_MARKER].
+ */
+internal val KmType.isJavaPlatform: Boolean get() = annotations.any { it.className == JAVA_PLATFORM_MARKER }
+
+/**
+ * The marker of a Java array in the type of a value parameter of a Java method, never rendered,
+ * like `String[]`, seen by Kotlin as flexible from invariant to covariant, like `Array<(out) String!>!`,
+ * rendered covariant, see [widenedParameterType].
+ */
+private const val JAVA_FLEXIBLE_ARRAY_MARKER = "com/xemantic/kotlin/introspection/JavaFlexibleArray"
+
+// also a Java array of the signature of a Java class given for a type parameter, see JAVA_ARRAY_MARKER
+private val KmType.isJavaFlexibleArray: Boolean
+    get() = annotations.any { it.className == JAVA_FLEXIBLE_ARRAY_MARKER || it.className == JAVA_ARRAY_MARKER }
+
+// also a platform type of the signature of a Java class given for a type parameter, flexible up to its nullable type,
+// see javaSignatureType
+private val KmType.isRenderedPlatform: Boolean get() = isJavaPlatform || flexibleTypeUpperBound?.type?.isNullable == true
+
+private fun KmType.mark(marker: String) {
+    if (annotations.none { it.className == marker }) annotations += KmAnnotation(marker, emptyMap())
+}
+
+/**
+ * Marks the types nested in this type of a value parameter of a Java method, converted from the [javaType],
+ * see [toKmJavaFunction], as kotlinc sees them, platform types, see [JAVA_PLATFORM_MARKER], but a primitive type,
+ * and a type variable the [isGivenTypeVariable] tells as given, see [givenTypeVariableNames],
+ * before the nullability annotations tell some of them, see [enhanceJavaNullability], unless only [isMarkingArrays],
+ * and the Java arrays, see [JAVA_FLEXIBLE_ARRAY_MARKER], like of one described by kotlin-reflect, see [toKmFunction].
+ */
+private fun KmType.markJavaPlatformTypes(
+    javaType: Type,
+    isNested: Boolean = false,
+    isMarkingArrays: Boolean = false,
+    isGivenTypeVariable: (Type) -> Boolean
+) {
+    val isPlatform = isNested && !isMarkingArrays && !(javaType is Class<*> && javaType.isPrimitive) && !isGivenTypeVariable(javaType)
+    if (isPlatform) mark(JAVA_PLATFORM_MARKER)
+    when (javaType) {
+        is Class<*> -> if (javaType.isArray && !javaType.componentType.isPrimitive && classifier == ARRAY_CLASS) {
+            mark(JAVA_FLEXIBLE_ARRAY_MARKER)
+            arguments.singleOrNull()?.type?.markJavaPlatformTypes(javaType.componentType, isNested = true, isMarkingArrays, isGivenTypeVariable)
+        }
+        is GenericArrayType -> if (classifier == ARRAY_CLASS) {
+            mark(JAVA_FLEXIBLE_ARRAY_MARKER)
+            arguments.singleOrNull()?.type?.markJavaPlatformTypes(javaType.genericComponentType, isNested = true, isMarkingArrays, isGivenTypeVariable)
+        }
+        is ParameterizedType -> javaType.actualTypeArguments.forEachIndexed { index, argument ->
+            val type = arguments.getOrNull(index)?.type ?: return@forEachIndexed
+            // the type of the projection is the bound of the wildcard, the lower one of ? super, or else the upper one
+            val bound = if (argument !is WildcardType) argument else argument.lowerBounds.firstOrNull() ?: argument.upperBounds.firstOrNull()
+            bound?.let { type.markJavaPlatformTypes(it, isNested = true, isMarkingArrays, isGivenTypeVariable) }
+        }
+    }
+}
+
+private val ARRAY_CLASS = KmClassifier.Class("kotlin/Array")
+
+/**
+ * A copy of this type, and of the types nested in it, rendered as without the platform types of Java, see [widenedParameterType],
+ * or this very type when it tells none.
+ */
+internal fun KmType.withoutPlatformMarks(): KmType {
+    val isMarked = isJavaPlatform || isJavaFlexibleArray || flexibleTypeUpperBound != null
+    var isChanged = false
+    val arguments = arguments.map { argument ->
+        val type = argument.type ?: return@map argument
+        val plain = type.withoutPlatformMarks()
+        if (plain === type) argument else KmTypeProjection(argument.variance, plain).also { isChanged = true }
+    }
+    if (!isMarked && !isChanged) return this
+    return copy(arguments = arguments).also { type ->
+        type.flexibleTypeUpperBound = null
+        type.annotations.removeAll {
+            it.className == JAVA_PLATFORM_MARKER || it.className == JAVA_FLEXIBLE_ARRAY_MARKER || it.className == JAVA_ARRAY_MARKER
+        }
+    }
+}
+
+/**
+ * This type without the `out` projections of the covariant type parameters of the read-only collection types,
+ * see [COVARIANT_COLLECTION_ARGUMENTS], like `List<Int>` of `List<out Int>`, which tell nothing, or this very type.
+ */
+internal fun KmType.withoutRedundantProjections(): KmType {
+    val covariant = COVARIANT_COLLECTION_ARGUMENTS[(classifier as? KmClassifier.Class)?.name].orEmpty()
+    var isChanged = false
+    val arguments = arguments.mapIndexed { index, argument ->
+        val type = argument.type ?: return@mapIndexed argument
+        val plain = type.withoutRedundantProjections()
+        val variance = if (index in covariant && argument.variance == KmVariance.OUT) KmVariance.INVARIANT else argument.variance
+        if (plain === type && variance == argument.variance) argument else KmTypeProjection(variance, plain).also { isChanged = true }
+    }
+    return if (isChanged) copy(arguments = arguments) else this
+}
+
+/**
+ * This type of a value parameter as rendered, the widest type kotlinc accepts for its platform types of Java (#431),
+ * see [JAVA_PLATFORM_MARKER], or this very type when it takes none:
+ * a Java array covariant, see [JAVA_FLEXIBLE_ARRAY_MARKER], like `Array<out String?>` of `Array<(out) String!>`,
+ * and a platform type nullable where it is nested in covariant positions only, of a covariant Java array,
+ * or of a read-only collection type, see [COVARIANT_COLLECTION_ARGUMENTS], like `Collection<Int?>` of `(Mutable)Collection<Int!>`,
+ * as an invariant position, like the key of `Map<String!, Int!>`, takes both nullabilities, which no Kotlin type tells.
+ */
+internal fun KmType.widenedParameterType(): KmType {
+    val classifier = classifier as? KmClassifier.Class ?: return this
+    val isFlexibleArray = isJavaFlexibleArray
+    val covariant = if (isFlexibleArray) setOf(0) else COVARIANT_COLLECTION_ARGUMENTS[classifier.name] ?: return this
+    var isWidened = false
+    val widened = arguments.mapIndexed { index, argument ->
+        val type = argument.type
+        if (type == null || index !in covariant || argument.variance == KmVariance.IN) return@mapIndexed argument
+        val widenedType = type.widenedParameterType().let { nested ->
+            if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull) nested else nested.copy().also { it.isNullable = true }
+        }
+        val variance = if (isFlexibleArray) KmVariance.OUT else argument.variance
+        if (widenedType === type && variance == argument.variance) argument else {
+            isWidened = true
+            KmTypeProjection(variance, widenedType)
+        }
+    }
+    return if (isWidened) copy(arguments = widened) else this
+}
+
+/**
  * Projects the star projection at the [path] of the type arguments of this type, see [toKmJavaClassHeader],
  * as `out Any`, of a wildcard bounded by `Object`.
  */
@@ -876,6 +1017,19 @@ internal fun KFunction<*>.toKmFunction(typeParameters: ReflectedTypeParameters):
     function.returnType = returnType.toKmType(scope)
     enhanceDefinitelyNotNull(function)
     enhanceNullableReturn(function)
+    // the Java arrays of a Java method, flexible, which the subtyping of kotlin-reflect does not tell, see markJavaPlatformTypes
+    method.value?.takeUnless { it.declaringClass.isKotlinClass }?.let { javaMethod ->
+        reflectedValue(default = Unit) {
+            val types = javaMethod.genericParameterTypes.takeIf { it.size == function.valueParameters.size } ?: return@reflectedValue
+            function.valueParameters.forEachIndexed { position, parameter ->
+                parameter.type.markJavaPlatformTypes(types[position], isMarkingArrays = true) { false }
+                if (javaMethod.isVarArgs && position == types.lastIndex) {
+                    val elementType = (types[position] as? GenericArrayType)?.genericComponentType ?: (types[position] as? Class<*>)?.componentType
+                    if (elementType != null) parameter.varargElementType?.markJavaPlatformTypes(elementType, isMarkingArrays = true) { false }
+                }
+            }
+        }
+    }
     // the annotations win over the enhancements of the JDK methods overridden, like the @NotNull of a get() of a WeakReference
     method.value?.let { enhanceJavaNullability(it, function) }
     // but a value parameter of nullabilities which disagree is a platform type, see clashingNullabilityPositions
@@ -1832,7 +1986,11 @@ private fun KParameter.toKmValueParameter(
         // `<U extends @NonNull Object> void id(U value)`, so that `id<String>(null)` does not compile
         fun KType.isGivenTypeVariable(): Boolean = (this.classifier as? KTypeParameter)
             ?.let { it in ownTypeParameters && it.name in givenTypeVariables.value } == true
-        val type = type.toKmType(scope, platformAsNullable = !isVararg && !isClassTypeParameter && !type.isGivenTypeVariable())
+        // the platform types nested in it, marked to be rendered as the widest type kotlinc accepts, see widenedParameterType
+        val isPlatformMarked: (KType) -> Boolean = { !it.isGivenTypeVariable() }
+        val type = type.toKmType(
+            scope, platformAsNullable = !isVararg && !isClassTypeParameter && !type.isGivenTypeVariable(), isPlatformMarked = isPlatformMarked
+        )
         // a raw type of Java, like the BiFunction of `merge` of a Java subclass of a raw `java.util.HashMap`,
         // which kotlin-reflect tells by the type arguments of its lower bound, like `BiFunction<Any!, Any!, Any!>`,
         // is `(BiFunction<Any!, Any!, Any?>..BiFunction<*, *, *>)` in K2, overridden by its upper bound, and not by `BiFunction<Any, Any, Any>`
@@ -1844,7 +2002,8 @@ private fun KParameter.toKmValueParameter(
             parameter.varargElementType = if (platformElementType != null) {
                 // the element type of a Java vararg, like Any! of Object..., accepts null elements,
                 // converted anew, not to change the element type of the array type, telling the signature
-                platformElementType.toKmType(scope).also { it.isNullable = !platformElementType.isGivenTypeVariable() }
+                platformElementType.toKmType(scope, isPlatformMarked = isPlatformMarked)
+                    .also { it.isNullable = !platformElementType.isGivenTypeVariable() }
             } else {
                 varargElementType(type)
             }
@@ -2201,7 +2360,11 @@ internal fun Method.returnsPlatformType(isEnhancementLost: Boolean): Boolean {
  * see [KType.isSuspendFunctionType], gets them back,
  * and the type annotations telling its receiver, its context parameters, and the names of its parameters, are kept.
  */
-internal fun KType.toKmType(scope: ReflectedTypeParameters, platformAsNullable: Boolean = false): KmType {
+internal fun KType.toKmType(
+    scope: ReflectedTypeParameters,
+    platformAsNullable: Boolean = false,
+    isPlatformMarked: ((KType) -> Boolean)? = null
+): KmType {
     val type = KmType()
     type.isNullable = isMarkedNullable || (platformAsNullable && isPlatformNullable)
     val classifier = classifier
@@ -2223,7 +2386,7 @@ internal fun KType.toKmType(scope: ReflectedTypeParameters, platformAsNullable: 
         is KTypeParameter -> KmClassifier.TypeParameter(scope.idOf(classifier))
         else -> KmClassifier.Class("kotlin/Any")
     }
-    val arguments = arguments.map { it.toKmTypeProjection(scope) }
+    val arguments = arguments.map { it.toKmTypeProjection(scope, isPlatformMarked) }
     val mutableName = (type.classifier as? KmClassifier.Class)?.name?.let { MUTABLE_COLLECTION_TYPES[it] }
     if (mutableName != null && classifier is KClass<*> && isContravariantlyProjected(classifier, arguments)) {
         type.classifier = KmClassifier.Class(mutableName)
@@ -2311,9 +2474,16 @@ private fun reflectedClassName(kClass: KClass<*>): String {
     }
 }
 
-private fun KTypeProjection.toKmTypeProjection(scope: ReflectedTypeParameters): KmTypeProjection {
+private fun KTypeProjection.toKmTypeProjection(
+    scope: ReflectedTypeParameters,
+    isPlatformMarked: ((KType) -> Boolean)? = null
+): KmTypeProjection {
     val projectionType = type ?: return KmTypeProjection.STAR
-    return KmTypeProjection(variance?.toKmVariance() ?: KmVariance.INVARIANT, projectionType.toKmType(scope))
+    val type = projectionType.toKmType(scope, isPlatformMarked = isPlatformMarked)
+    if (isPlatformMarked != null && !projectionType.isMarkedNullable && projectionType.isPlatformNullable && isPlatformMarked(projectionType)) {
+        type.mark(JAVA_PLATFORM_MARKER)
+    }
+    return KmTypeProjection(variance?.toKmVariance() ?: KmVariance.INVARIANT, type)
 }
 
 /**
@@ -2394,6 +2564,8 @@ internal fun Method.toKmJavaFunction(
                 scope, platformAsNullable = !parameter.isVarArgs && !isClassTypeParameter && !type.isGivenTypeVariable()
             )
             if (type is Class<*> && type.typeParameters.isNotEmpty()) valueParameter.type.arguments.replaceAll { KmTypeProjection.STAR }
+            // the platform types nested in it, marked to be rendered as the widest type kotlinc accepts, see widenedParameterType
+            valueParameter.type.markJavaPlatformTypes(type) { it.isGivenTypeVariable() }
             if (parameter.isVarArgs) {
                 val elementType = when (type) {
                     is GenericArrayType -> type.genericComponentType
@@ -2401,7 +2573,10 @@ internal fun Method.toKmJavaFunction(
                     else -> null
                 }
                 valueParameter.varargElementType = if (elementType != null && !(elementType is Class<*> && elementType.isPrimitive)) {
-                    elementType.toKmJavaType(scope).also { it.isNullable = !elementType.isGivenTypeVariable() }
+                    elementType.toKmJavaType(scope).also {
+                        it.isNullable = !elementType.isGivenTypeVariable()
+                        it.markJavaPlatformTypes(elementType) { type -> type.isGivenTypeVariable() }
+                    }
                 } else {
                     varargElementType(valueParameter.type)
                 }
@@ -2659,6 +2834,18 @@ private fun enhanceJavaNullability(method: Method, function: KmFunction) {
         if (varargElementType != null && javaType.componentType?.isPrimitive == false) {
             varargElementType.enhance(position, nested[ARRAY_ELEMENT])
         }
+        // the nested types told, annotated, or marked by @NullMarked, see javaNullabilityTold, are no platform types,
+        // nor the ones nested in the element of a vararg parameter, rendered on its own
+        if (position == RETURN_TYPE) return
+        if (nullability.isNullMarked) {
+            type.unmarkNestedPlatformTypes()
+            varargElementType?.unmarkNestedPlatformTypes()
+        } else {
+            nested.keys.forEach { path ->
+                type.nestedType(path)?.unmarkPlatformType()
+                if (path.startsWith(ARRAY_ELEMENT)) varargElementType?.nestedType(path.removePrefix(ARRAY_ELEMENT))?.unmarkPlatformType()
+            }
+        }
     }
     enhance(RETURN_TYPE, function.returnType, method.returnType, varargElementType = null)
     // the type variables of the method, which only its own mark tells nothing of, platform types
@@ -2826,6 +3013,16 @@ internal fun javaParameterAnnotatedNullability(method: Method, position: Int): B
     val declaring = method.declaringClass
     if (declaring.isJdkClass || declaring.isKotlinClass) return@reflectedValue null
     javaNullabilityOf(method)?.types?.get(position)
+}
+
+// a type told nullable, or not, no platform type, see JAVA_PLATFORM_MARKER
+private fun KmType.unmarkPlatformType() {
+    annotations.removeAll { it.className == JAVA_PLATFORM_MARKER }
+}
+
+// the types nested in this one told nullable, or not, see unmarkPlatformType
+private fun KmType.unmarkNestedPlatformTypes() {
+    arguments.forEach { argument -> argument.type?.let { it.unmarkPlatformType(); it.unmarkNestedPlatformTypes() } }
 }
 
 // a nullable type is never definitely not nullable, like the V & Any of the Map methods, see enhanceDefinitelyNotNull,
