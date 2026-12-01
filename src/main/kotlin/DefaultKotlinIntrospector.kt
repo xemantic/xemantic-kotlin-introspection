@@ -10339,8 +10339,15 @@ internal class DefaultKotlinIntrospector(
         // each type parameter of the class given at once the type the receiver takes in its place, like V the List<String>,
         // and U the Set<String>, of a Map<V, U> as a Map<List<T>, Set<T>>, with a type satisfying the bounds of each type parameter
         // of the extension no type of the class tells, like the String of T : Comparable<T>, in place of it, see #419,
-        // as the witnesses, combined only up to MAX_WITNESSES, would leave such a combination out, like next to a W of many bound types
+        // as the witnesses, combined only up to MAX_WITNESSES, would leave such a combination out, like next to a W of many bound types:
+        // first the type a supertype of a type of the class tells, like the Long of the Comparable<Long> of the Long
+        // of Map<V, Long> as a Map<List<T>, Comparable<T>>, then the WITNESS_TYPES, the types the supertypes of the class,
+        // its bounds, and the extension, refer to, like the Order of U : Set<Order>,
+        // as far as the given ones satisfy the bounds of the type parameters of the class, and the supertypes are subtypes of the receiver,
+        // only up to MAX_WITNESSES of them, of no more than MAX_WITNESSES * MAX_WITNESS_TYPES combinations tried,
+        // as the combinations of many type parameters would be exponentially many
         fun receiverDerivedSubstitutions(): List<Map<Int, KmType>> {
+            val classReceiver = receiver?.takeIf { it.classifier is KmClassifier.Class } ?: return emptyList()
             val derived = ofClass.filter { it.second.classifier is KmClassifier.Class }
             if (derived.isEmpty()) return emptyList()
             val free = LinkedHashSet<Int>()
@@ -10356,37 +10363,86 @@ internal class DefaultKotlinIntrospector(
             val byId = extensionTypeParameters.associateBy { it.id }
             if (!free.all { it in byId }) return emptyList()
             val matcher = ReceiverMatcher(this, emptyList(), receiverTypeParameterId = null, self = kmClass.name)
-            // the first two such types of each of them, which is not Nothing, as Nothing does not count, see #366
-            val substitutes = (WITNESS_TYPES + extensionTypes.flatMap { it.closedTypes() })
+            fun isToldSubtype(subtype: KmType, supertype: KmType) = try {
+                matcher.isToldSubtype(subtype, supertype)
+            } catch (_: TypeArgumentsTooDeep) {
+                false
+            }
+            // the types the supertypes of the types of the class tell for the type parameters of the extension
+            val told = HashMap<Int, KmType>()
+            fun tell(reached: KmType, expected: KmType, depth: Int = 0) {
+                val expectedClassifier = expected.classifier
+                val classifier = reached.classifier as? KmClassifier.Class ?: return
+                if (depth > MAX_WITNESS_TYPES || !reached.refersOnlyTo { false }) return
+                when {
+                    expectedClassifier is KmClassifier.TypeParameter ->
+                        if (expectedClassifier.id in free && !reached.isNullable) told.putIfAbsent(expectedClassifier.id, reached)
+                    expectedClassifier !is KmClassifier.Class -> {}
+                    expectedClassifier.name == classifier.name -> if (reached.arguments.size == expected.arguments.size) {
+                        reached.arguments.zip(expected.arguments).forEach { (argument, expectedArgument) ->
+                            if (argument.variance == KmVariance.INVARIANT && expectedArgument.variance == KmVariance.INVARIANT) {
+                                tell(argument.type ?: return@forEach, expectedArgument.type ?: return@forEach, depth + 1)
+                            }
+                        }
+                    }
+                    else -> supertypesOf(reached, expectedClassifier.name)?.forEach { supertype ->
+                        if ((supertype.classifier as? KmClassifier.Class)?.name == expectedClassifier.name) tell(supertype, expected, depth + 1)
+                    }
+                }
+            }
+            val reachedReceivers = types[classReceiverIndexKey(classReceiver)].orEmpty()
+            reachedReceivers.forEach { tell(it, classReceiver) }
+            // the ones which are not Nothing, as Nothing does not count, see #366
+            val substitutes = (WITNESS_TYPES + (reached + bounds + extensionTypes).flatMap { it.closedTypes() })
                 .filter { (it.classifier as? KmClassifier.Class)?.name != NOTHING_CLASS_NAME }
                 .distinctBy { it.structureKey() }
-            val extensionSubstitutions = free.fold(listOf<Map<Int, KmType>>(ofExtension)) { substitutions, id ->
-                substitutions.flatMap { substitution ->
-                    substitutes.asSequence().filter { substitute ->
+                .take(2 * MAX_WITNESS_TYPES)
+            // the substitutions extended no more than these times, as a type parameter none of them satisfies,
+            // like one bounded by a later one, would have all the combinations of the ones before tried
+            var extended = 0
+            val maxExtended = MAX_WITNESSES * MAX_WITNESS_TYPES * free.size
+            fun substitutesOf(id: Int, substitution: Map<Int, KmType>): Sequence<Map<Int, KmType>> =
+                if (++extended > maxExtended) emptySequence() else (listOfNotNull(told[id]) + substitutes).distinctBy { it.structureKey() }.asSequence()
+                    .filter { substitute ->
                         val given = substitution + (id to substitute)
                         byId.getValue(id).upperBounds.all { bound ->
                             val substituted = bound.substituted(given)
-                            substituted.refersOnlyTo { false } &&
-                                try {
-                                    matcher.isToldSubtype(substitute, substituted)
-                                } catch (_: TypeArgumentsTooDeep) {
-                                    false
-                                }
+                            substituted.refersOnlyTo { false } && isToldSubtype(substitute, substituted)
                         }
-                    }.take(2).map { substitution + (id to it) }.toList()
-                }
+                    }
+                    .map { substitution + (id to it) }
+            val extensionSubstitutions = free.fold(sequenceOf<Map<Int, KmType>>(ofExtension)) { substitutions, id ->
+                substitutions.flatMap { substitutesOf(id, it) }
             }
-            return extensionSubstitutions.mapNotNull { substitution ->
-                val given = HashMap<Int, KmType>()
-                derived.forEach { (id, type) ->
-                    val substituted = type.substituted(substitution)
-                    if (!substituted.refersOnlyTo { false }) return@mapNotNull null
-                    val previous = given.putIfAbsent(id, substituted)
-                    // a type parameter taken in two places of different types, which no witness can be
-                    if (previous != null && previous.structureKey() != substituted.structureKey()) return@mapNotNull null
+            val classTypeParameters = typeParameters.associateBy { it.id }
+            return extensionSubstitutions
+                .take(MAX_WITNESSES * MAX_WITNESS_TYPES)
+                .mapNotNull { substitution ->
+                    val given = HashMap<Int, KmType>()
+                    derived.forEach { (id, type) ->
+                        val substituted = type.substituted(substitution)
+                        if (!substituted.refersOnlyTo { false }) return@mapNotNull null
+                        val previous = given.putIfAbsent(id, substituted)
+                        // a type parameter taken in two places of different types, which no witness can be
+                        if (previous != null && previous.structureKey() != substituted.structureKey()) return@mapNotNull null
+                    }
+                    // the bounds of the type parameters given, and the supertypes, as far as they refer to no other one
+                    val satisfiesBounds = given.all { (id, type) ->
+                        classTypeParameters[id]?.upperBounds.orEmpty().all { bound ->
+                            val substituted = bound.substituted(given)
+                            !substituted.refersOnlyTo { false } || isToldSubtype(type, substituted)
+                        }
+                    }
+                    val receiverType = classReceiver.substituted(substitution)
+                    val isReceived = !receiverType.refersOnlyTo { false } || reachedReceivers.all { supertype ->
+                        val substituted = supertype.substituted(given)
+                        !substituted.refersOnlyTo { false } || isToldSubtype(substituted, receiverType)
+                    }
+                    given.takeIf { satisfiesBounds && isReceived }
                 }
-                given
-            }.distinctBy { given -> given.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.structureKey()}" } }
+                .distinctBy { given -> given.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.structureKey()}" } }
+                .take(MAX_WITNESSES)
+                .toList()
         }
         val derivedSubstitutions = receiverDerivedSubstitutions()
         val allCandidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + derivedTypes)
@@ -10472,6 +10528,8 @@ internal class DefaultKotlinIntrospector(
                         substitutions.flatMap { substitution -> witnesses.asSequence().map { substitution + (typeParameter.id to it) } }
                     }
                 }
+                // no more than MAX_WITNESSES of them in all, like the other combinations
+                .take(MAX_WITNESSES)
             (combinations + same + overflowCombinations + derivedCombinations)
                 .filter { substitution ->
                     typeParameters.all { typeParameter -> satisfiesBounds(substitution.getValue(typeParameter.id), typeParameter.upperBounds, substitution) }

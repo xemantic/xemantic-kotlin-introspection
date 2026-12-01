@@ -312,3 +312,19 @@ interface WitnessTwoParameterDeeplyBoundedMap<
     U,
     W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
 > : Map<V, U>
+
+// a T no type of the class tells given a type a supertype of a type of the class tells, like the Long of the Comparable<Long> of Long,
+// or a type a bound of the class refers to, like the WitnessComparableOrder of U : Set<WitnessComparableOrder>, see #419
+interface WitnessLongValueMap<V> : Map<V, Long>
+
+interface WitnessComparableOrder : Comparable<WitnessComparableOrder>
+
+interface WitnessOrderSetBoundedMap<V, U : Set<WitnessComparableOrder>> : Map<V, U>
+
+// no type is both a String and a Number, so that only Nothing would make a Map<V, U> of U : Set<String> a Map<List<T>, Set<T>> of a Number T
+interface WitnessStringSetBoundedMap<V, U : Set<String>> : Map<V, U>
+
+fun <T> Map<List<T>, Set<T>>.witnessListKeysOfComparableNumberSetValues() where T : Comparable<T>, T : Number {}
+
+// the substitutions of many type parameters no type of the class tells, which would be exponentially many, see #419
+fun <T1 : Comparable<T1>, T2 : Comparable<T2>, T3 : Comparable<T3>, T4 : Comparable<T4>, T5 : Comparable<T5>, T6 : Comparable<T6>, T7 : Comparable<T7>, T8 : Comparable<T8>, T9 : Comparable<T9>, T10 : Comparable<T10>, T11 : Comparable<T11>, T12 : Comparable<T12>, T13 : Comparable<T13>, T14 : Comparable<T14>, T15 : Comparable<T15>, T16 : Comparable<T16>, T17 : Comparable<T17>, T18 : Comparable<T18>, T19 : Comparable<T19>, T20 : Comparable<T20>, T21 : Comparable<T21>, T22 : Comparable<T22>> Map<List<Pair<T1, Pair<T2, Pair<T3, Pair<T4, Pair<T5, Pair<T6, Pair<T7, Pair<T8, Pair<T9, Pair<T10, Pair<T11, Pair<T12, Pair<T13, Pair<T14, Pair<T15, Pair<T16, Pair<T17, Pair<T18, Pair<T19, Pair<T20, Pair<T21, T22>>>>>>>>>>>>>>>>>>>>>>, Set<T1>>.witnessListKeysOfNestedPairs() {}
