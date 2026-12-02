@@ -3073,6 +3073,15 @@ interface HiddenIntFace {
 
 abstract class HiddenIntJavaBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultOverHiddenInt
 
+// nor a default of a Java interface which a Java class below it declares abstract again,
+// "does not implement abstract base class member", as kotlinc 2.4.21 tells (#390)
+interface HiddenMutableListFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: MutableList<String>): String
+}
+
+abstract class HiddenJavaClassReabstractedSub : com.xemantic.kotlin.introspection.test.other.JavaListReabstractingClass()
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)

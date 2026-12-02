@@ -5019,6 +5019,9 @@ internal class DefaultKotlinIntrospector(
         // a type not told, like of a type variable of a raw supertype, or of a generic method, being null, see javaMatch
         class JavaDeclaration(val name: String, val isBody: Boolean, val signature: JvmMethodSignature, val parameterTypes: List<KmType?>)
         val javaDeclarations = ArrayList<JavaDeclaration>()
+        // the abstract methods of the loadable Java classes walked, alike, which declare a default of a Java interface abstract again,
+        // see isImplementedByJavaDefault
+        val javaClassAbstracts = ArrayList<JavaDeclaration>()
         // whether the classpath cannot tell the members of a supertype a member might be implemented by,
         // like a Java class which cannot be loaded, or a missing JVM superclass of a Kotlin class which cannot be loaded,
         // so that a class which cannot be loaded is given no note, as kotlinc cannot tell it either, see isSuperclassMissing
@@ -5135,25 +5138,28 @@ internal class DefaultKotlinIntrospector(
             // its supertypes walked by its class file too, given the type arguments it is reached by
             if (superDeclarations == null || superDeclarations is JavaClass) {
                 val file = readClassBytes(binaryNameOf(metadataName))?.let(::readJavaInterfaceFile)
-                // a Java class which cannot be loaded, whose members, and its superclasses, the class file does not tell here
+                val typeArguments = file?.typeParameters.orEmpty().withIndex().associate { (index, typeParameter) ->
+                    typeParameter to supertype.arguments.getOrNull(index)?.type
+                }
+                fun JavaInterfaceMethod.declaration(): JavaDeclaration {
+                    // a type variable of its own, or one of a raw supertype, telling no type
+                    val parameterTypes = parameterTypes
+                        ?.takeIf { typeParameters.isEmpty() }
+                        ?.map { it.toKmType(::javaBuiltinName, typeArguments) }
+                        ?: AsmType.getArgumentTypes(descriptor).map { null }
+                    return JavaDeclaration(name, !isAbstract, JvmMethodSignature(this.name, descriptor), parameterTypes)
+                }
+                // a supertype missing from the classpath, neither of metadata, nor of a class file, whose members nothing tells
+                if (superDeclarations == null && file == null) isUntold = true
+                // a Java class which cannot be loaded, whose members, and its superclasses, the class file does not tell here,
+                // or the abstract methods of a loadable one
                 if (file != null && !file.isInterface) {
                     if (superDeclarations == null) isUntold = true
+                    else file.methods.filter { it.isAbstract }.forEach { javaClassAbstracts += it.declaration() }
                 } else if (file != null) {
-                    val typeArguments = file.typeParameters.withIndex().associate { (index, typeParameter) ->
-                        typeParameter to supertype.arguments.getOrNull(index)?.type
-                    }
                     val supertypes = file.supertypes.mapNotNull { it.toKmType(::javaBuiltinName, typeArguments) }
                     if (superDeclarations == null) supertypeNames[name] = supertypes.classNames()
-                    file.methods.forEach { method ->
-                        // a type variable of its own, or one of a raw supertype, telling no type
-                        val parameterTypes = method.parameterTypes
-                            ?.takeIf { method.typeParameters.isEmpty() }
-                            ?.map { it.toKmType(::javaBuiltinName, typeArguments) }
-                            ?: AsmType.getArgumentTypes(method.descriptor).map { null }
-                        javaDeclarations += JavaDeclaration(
-                            name, !method.isAbstract, JvmMethodSignature(method.name, method.descriptor), parameterTypes
-                        )
-                    }
+                    file.methods.forEach { method -> javaDeclarations += method.declaration() }
                     if (superDeclarations == null) {
                         pending += supertypes
                         javaGiven += supertypes
@@ -5317,11 +5323,11 @@ internal class DefaultKotlinIntrospector(
         // a hidden member implemented by a default of a Java interface below the class declaring it, of its signature as rendered,
         // like the h(List) of `JP extends M<java.util.List<String>>` overriding the h(t: T) of `M<T>`, which javac does not bridge,
         // as the JVM method of a hidden member is synthetic, unless a class, or an interface not above it, declares the member abstract,
-        // or a Java interface below it declares the method abstract again,
+        // or a Java interface, or a Java class, below it declares the method abstract again,
         // as kotlinc 2.4.21 tells
         fun isImplementedByJavaDefault(member: Found): Boolean = javaDeclarations.any { java ->
             java.isBody && javaMatch(java, member) == JavaMatch.MATCH && isSupertype(member.declaringName, of = java.name) &&
-                javaDeclarations.none { other ->
+                (javaDeclarations + javaClassAbstracts).none { other ->
                     !other.isBody && other.name != java.name && isSupertype(java.name, of = other.name) && javaMatch(other, member) != JavaMatch.NO
                 } &&
                 found.all { other -> other.renderedSignature != member.renderedSignature || isSupertype(other.declaringName, of = java.name) }

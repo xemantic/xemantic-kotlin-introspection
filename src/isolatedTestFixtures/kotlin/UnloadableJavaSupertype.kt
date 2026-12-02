@@ -302,6 +302,14 @@ abstract class UnloadableJavaRawDefaultSub : UnloadableJavaRawDefaultFace
 // and a Java superclass missing from the classpath, which kotlinc cannot tell either (#390)
 abstract class UnloadableOverAbsentJavaSuper : AbsentJavaSuperBase(), LoadableHiddenAbstractFace
 
+// and so a Kotlin interface missing from the classpath, implementing a hidden member (#390)
+interface AbsentHiddenBodyFace : LoadableHiddenAbstractFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(): String = ""
+}
+
+abstract class UnloadableOverAbsentBodyFace : LoadableHiddenAbstractFace, AbsentHiddenBodyFace
+
 // and an override of a generic hidden member given a platform type by a Java interface, `String!`, as `String?`,
 // which the type arguments the Java interface gives do not tell (#390)
 abstract class UnloadableNullableOverJavaGiven : LoadableJavaStringGivenFace, AbsentGreetingMarker {

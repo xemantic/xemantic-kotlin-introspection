@@ -26791,6 +26791,13 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should tell hidden member of default of Java interface declared abstract again by Java class`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") should {
+            have("// must implement hidden: fun h(t: MutableList<String>): String" in toString())
+        }
+    }
+
+    @Test
     fun `should tell hidden member taking primitive type next to default of Java interface taking boxed one`() {
         // kotlinc 2.4.21: "does not implement abstract member: fun h(t: Int): String", `h(Integer)` not implementing `h(I)` (#390)
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenIntJavaBoxedDefaultSub") sameAsKotlin """
