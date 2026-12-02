@@ -2978,6 +2978,73 @@ abstract class HiddenCollapsedOverloadsJoin : HiddenCollapsedOverloadsMid(), Hid
 // but not along a single path, "does not implement abstract member: fun h(t: List<String>): String"
 abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid()
 
+// A body of a class overriding one of the overloads, h(t: X) given String, implementing both where a class joins them
+// with another supertype of the signature, a concrete subclass compiling, unlike along a single path,
+// "does not implement abstract member: fun h(t: String): String", as kotlinc 2.4.21 tells (#390)
+interface HiddenAbstractOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenOverloadBodyMid<X> : HiddenAbstractOverloads<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String = ""
+}
+
+interface HiddenStringFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenOverloadBodyJoin : HiddenOverloadBodyMid<String>(), HiddenStringFace
+
+abstract class HiddenOverloadBodySub : HiddenOverloadBodyMid<String>()
+
+// and so a default of a Java interface, `h(String)`, joined with the abstract overloads (#390)
+abstract class HiddenAbstractOverloadsMid : HiddenAbstractOverloads<String>
+
+abstract class HiddenOverloadsJavaDefaultJoin : HiddenAbstractOverloadsMid(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultFace
+
+// and a body of a class overriding an abstract one of a class above it, h(t: X), declaring a default of an interface abstract again,
+// "does not implement abstract base class member: fun h(t: X): String" when joined without the body (#390)
+interface HiddenDefaultOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String = ""
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenReabstractedOverloadMid<X> : HiddenDefaultOverloads<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract override fun h(t: X): String
+}
+
+abstract class HiddenReimplementedOverloadMid<X> : HiddenReabstractedOverloadMid<X>() {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String = ""
+}
+
+abstract class HiddenReimplementedOverloadJoin : HiddenReimplementedOverloadMid<String>(), HiddenStringFace
+
+abstract class HiddenReabstractedOverloadJoin : HiddenReabstractedOverloadMid<String>(), HiddenStringFace
+
+// and a default of a Java interface overriding a generic hidden member, `h(String)`,
+// joined with the member declared abstract again, h(t: X) given String, and an h(t: String) (#390)
+interface HiddenGenericDefault<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String = ""
+}
+
+interface HiddenGenericReabstracted<X> : HiddenGenericDefault<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String
+}
+
+abstract class HiddenReabstractedJavaDefaultJoin :
+    HiddenGenericReabstracted<String>, HiddenStringFace, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverride
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)
@@ -2999,11 +3066,17 @@ interface HiddenReabstractedDefaultFace : VisibleDefaultFace {
 
 abstract class HiddenReabstractedDefaultSub : HiddenReabstractedDefaultFace
 
-// told of their own parts, without the deprecation, or the visibility, a var as a var (#364)
+// told of their own parts, without the deprecation, as internal abstract, a var as a var (#364, #390)
 abstract class InternalAbstractNotesBase {
     @Deprecated("Use the suspend fun instead")
     internal abstract fun dep(): String
     internal abstract var count: Int
+}
+
+// A public member of the signature of an internal abstract one of another module, which does not override it,
+// `ia()` next to `ia$<module>()` on the JVM, so that a call through the superclass fails, `AbstractMethodError` (#390)
+abstract class PlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase() {
+    fun ia(): String = ""
 }
 
 // A member overriding one of another parameter name, joined with the member it overrides, or one of its own name,

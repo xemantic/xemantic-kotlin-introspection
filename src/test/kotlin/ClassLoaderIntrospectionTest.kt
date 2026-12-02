@@ -3415,15 +3415,15 @@ class ClassLoaderIntrospectionTest {
         base sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractBase [page 1/1]
             abstract class UnloadableInternalAbstractBase : AbsentGreetingMarker {
-                // must implement internal: fun ia(): String
-                // must implement internal: fun implemented(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun implemented(): String
                 abstract fun visible(): Int
             }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractSub [page 1/1]
             abstract class UnloadableInternalAbstractSub : UnloadableInternalAbstractBase {
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
             }
         """.trimIndent()
     }
@@ -3441,7 +3441,7 @@ class ClassLoaderIntrospectionTest {
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalReabstractingSub [page 1/1]
             abstract class UnloadableInternalReabstractingSub : UnloadableInternalReabstracting {
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
             }
         """.trimIndent()
     }
@@ -3502,13 +3502,13 @@ class ClassLoaderIntrospectionTest {
         reabstracting sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstracting [page 1/1]
             abstract class UnloadableInternalGenericReabstracting : LoadableInternalGenericAbstractBase<String>, AbsentGreetingMarker {
-                // must implement internal: fun ia(t: String): String
+                // cannot be subclassed outside its module: internal abstract fun ia(t: String): String
             }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstractingSub [page 1/1]
             abstract class UnloadableInternalGenericReabstractingSub : UnloadableInternalGenericReabstracting {
-                // must implement internal: fun ia(t: String): String
+                // cannot be subclassed outside its module: internal abstract fun ia(t: String): String
             }
         """.trimIndent()
     }
@@ -3584,7 +3584,7 @@ class ClassLoaderIntrospectionTest {
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalOverloadedSub [page 1/1]
             abstract class UnloadableInternalOverloadedSub : LoadableInternalOverloadedMid<String>, AbsentGreetingMarker {
-                // must implement internal: fun ia(t: String): String
+                // cannot be subclassed outside its module: internal abstract fun ia(t: String): String
             }
         """.trimIndent()
     }
@@ -3660,6 +3660,78 @@ class ClassLoaderIntrospectionTest {
             // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenAbstractJoin [page 1/1]
             abstract class UnloadableHiddenAbstractJoin : LoadableHiddenAbstractBase, UnloadableHiddenDefaultFace {
                 // must implement hidden: fun h(): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by body of class which cannot be loaded overriding one of them at join`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val join = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenOverloadBodyJoin")
+
+        // then
+        // kotlinc 2.4.21 merges h(t: T) given String with h(t: String) at the join, the body of h(t: X) implementing both (#390)
+        join sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenOverloadBodyJoin [page 1/1]
+            abstract class UnloadableHiddenOverloadBodyJoin : UnloadableHiddenOverloadBodyMid<String>, LoadableHiddenStringFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads joined with method of Java interface by class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val abstractJoin = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenDefaultOverloadsJavaJoin")
+        val defaultJoin = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableHiddenOverloadsJavaDefaultJoin")
+
+        // then
+        // the Java h(String) merged with h(t: T) given String and h(t: String) at the join, as kotlinc 2.4.21 tells (#390)
+        abstractJoin sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenDefaultOverloadsJavaJoin [page 1/1]
+            abstract class UnloadableHiddenDefaultOverloadsJavaJoin : UnloadableHiddenDefaultOverloadsMid<String>, LoadableJavaStringFace
+        """.trimIndent()
+        defaultJoin sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenOverloadsJavaDefaultJoin [page 1/1]
+            abstract class UnloadableHiddenOverloadsJavaDefaultJoin : UnloadableHiddenAbstractOverloadsMid, LoadableJavaStringDefaultFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads joined with default of Java interface which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val join = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaFaceJoin")
+
+        // then
+        // the Java h(String), told by its class file, merged with h(t: T) given String at the join, as kotlinc 2.4.21 tells (#390)
+        join sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaFaceJoin [page 1/1]
+            abstract class UnloadableJavaFaceJoin : UnloadableJavaStringDefaultFace, LoadableHiddenGenericSide<String>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell internal abstract member of other module next to public member of its signature in class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val plain = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadablePlainOverOtherModuleInternal")
+
+        // then
+        // kotlinc 2.4.21 tells nothing of ia() on this classpath, so that no note is given,
+        // unlike when the class can be loaded, see PlainOverOtherModuleInternal (#390)
+        plain sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadablePlainOverOtherModuleInternal [page 1/1]
+            abstract class UnloadablePlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase, AbsentGreetingMarker {
+                fun ia(): String
             }
         """.trimIndent()
     }

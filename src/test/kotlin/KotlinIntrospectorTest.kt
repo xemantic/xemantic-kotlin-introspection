@@ -26482,13 +26482,25 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should tell deprecated internal abstract members which concrete subclass has to implement of their own parts`() {
-        // the note tells neither the deprecation, nor the visibility, and a var as a var (#364)
+    fun `should tell deprecated internal abstract members which no subclass outside its module can implement of their own parts`() {
+        // the note tells no deprecation, the member as internal abstract, and a var as a var (#364, #390)
         resolver.resolve("com.xemantic.kotlin.introspection.test.InternalAbstractNotesBase") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InternalAbstractNotesBase [page 1/1]
             abstract class InternalAbstractNotesBase {
-                // must implement internal: fun dep(): String
-                // must implement internal: var count: Int
+                // cannot be subclassed outside its module: internal abstract fun dep(): String
+                // cannot be subclassed outside its module: internal abstract var count: Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell internal abstract member of other module next to public member of its signature not overriding it`() {
+        // ia() is no override of the ia$<module>() of the other module, the call through the superclass failing (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.PlainOverOtherModuleInternal") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.PlainOverOtherModuleInternal [page 1/1]
+            abstract class PlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase {
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
+                fun ia(): String
             }
         """.trimIndent()
     }
@@ -26686,7 +26698,7 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.HiddenAbstractMemberBase [page 1/1]
             abstract class HiddenAbstractMemberBase {
                 // must implement hidden: fun hid(x: Int): Int
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
                 abstract fun visible(): Int
             }
         """.trimIndent()
@@ -26698,7 +26710,7 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.HiddenAbstractMemberSub [page 1/1]
             abstract class HiddenAbstractMemberSub : HiddenAbstractMemberBase {
                 // must implement hidden: fun hid(x: Int): Int
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
             }
         """.trimIndent()
     }
@@ -26719,6 +26731,62 @@ class KotlinIntrospectorTest {
             abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid {
                 // must implement hidden: fun h(t: List<String>): String
             }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by body of class overriding one of them joined with another supertype`() {
+        // kotlinc 2.4.21 merges h(t: T) given String with h(t: String) at the join, the body of h(t: X) implementing both (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadBodyJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadBodyJoin [page 1/1]
+            abstract class HiddenOverloadBodyJoin : HiddenOverloadBodyMid<String>, HiddenStringFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload not implemented by body of class overriding other one along single path`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadBodySub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadBodySub [page 1/1]
+            abstract class HiddenOverloadBodySub : HiddenOverloadBodyMid<String> {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by body of class overriding abstract one of class joined with another supertype`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the body of h(t: X) implementing h(t: X) declared abstract above it (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReimplementedOverloadJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReimplementedOverloadJoin [page 1/1]
+            abstract class HiddenReimplementedOverloadJoin : HiddenReimplementedOverloadMid<String>, HiddenStringFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload declared abstract by class joined with another supertype`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReabstractedOverloadJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReabstractedOverloadJoin [page 1/1]
+            abstract class HiddenReabstractedOverloadJoin : HiddenReabstractedOverloadMid<String>, HiddenStringFace {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by default of Java interface overriding generic one at join`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the Java h(String) implementing both overloads at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReabstractedJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReabstractedJavaDefaultJoin [page 1/1]
+            abstract class HiddenReabstractedJavaDefaultJoin : HiddenGenericReabstracted<String>, HiddenStringFace, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverride
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by default of Java interface joined with them`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the Java h(String) implementing both overloads at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadsJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadsJavaDefaultJoin [page 1/1]
+            abstract class HiddenOverloadsJavaDefaultJoin : HiddenAbstractOverloadsMid, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultFace
         """.trimIndent()
     }
 

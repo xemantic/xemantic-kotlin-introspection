@@ -212,3 +212,61 @@ internal interface UnloadableExposedFace {
 
 @Suppress("EXPOSED_SUPER_INTERFACE")
 abstract class UnloadableInternalExposing : UnloadableExposedFace, AbsentGreetingMarker
+
+// A body of a class which cannot be loaded overriding one of the hidden overloads of a loadable interface, h(t: X) given String,
+// implementing both where a class joins them with another supertype of the signature, so that kotlinc 2.4.21 compiles
+// a concrete subclass (#390)
+interface LoadableHiddenAbstractOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class UnloadableHiddenOverloadBodyMid<X> : LoadableHiddenAbstractOverloads<X>, AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String = ""
+}
+
+interface LoadableHiddenStringFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class UnloadableHiddenOverloadBodyJoin : UnloadableHiddenOverloadBodyMid<String>(), LoadableHiddenStringFace
+
+// and so a method of a Java interface of the JVM signature, an abstract one next to a default of h(t: T) given String,
+// or a default one next to the abstract overloads, joined by a class which cannot be loaded (#390)
+interface LoadableHiddenDefaultOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String = ""
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+interface UnloadableHiddenDefaultOverloadsMid<X> : LoadableHiddenDefaultOverloads<X>, AbsentGreetingMarker
+
+abstract class UnloadableHiddenDefaultOverloadsJavaJoin : UnloadableHiddenDefaultOverloadsMid<String>, LoadableJavaStringFace
+
+abstract class UnloadableHiddenAbstractOverloadsMid : LoadableHiddenAbstractOverloads<String>, AbsentGreetingMarker
+
+abstract class UnloadableHiddenOverloadsJavaDefaultJoin : UnloadableHiddenAbstractOverloadsMid(), LoadableJavaStringDefaultFace
+
+// and so a default of a Java interface which cannot be loaded, extending a Kotlin interface which cannot be loaded either,
+// told by its class file (#390)
+interface UnloadableHiddenStringBodyFace : LoadableHiddenAbstractOverloads<String>, AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: String): String = ""
+}
+
+interface LoadableHiddenGenericSide<Y> : LoadableHiddenAbstractOverloads<Y>
+
+abstract class UnloadableJavaFaceJoin : UnloadableJavaStringDefaultFace, LoadableHiddenGenericSide<String>
+
+// A public member of the signature of an internal abstract one of another module, which it does not override,
+// of a class which cannot be loaded: kotlinc 2.4.21 tells nothing of the internal member on that classpath,
+// only "cannot access 'AbsentGreetingMarker'" (#390)
+abstract class UnloadablePlainOverOtherModuleInternal :
+    com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase(), AbsentGreetingMarker {
+    fun ia(): String = ""
+}
