@@ -3015,3 +3015,26 @@ abstract class JavaListTakerImplementationJoin :
 // merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
 abstract class NullableStringListTakerJavaListTakerImplementationJoin :
     NullableStringListTaker, JavaListTakerImplementationJoin()
+
+interface NotNullKeyNullableValueTaker {
+    fun take(key: String, value: String?): String?
+}
+
+// a Java interface given another nullability per type parameter, joined with its Java implementation,
+// taking the String given for its K as a platform type
+abstract class JavaKeyValueTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation<String, String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin :
+    NotNullKeyNullableValueTaker, JavaKeyValueTakerImplementationJoin()
+
+abstract class JavaStringKeyValueTakerJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// and so is the one of the join of a Java class giving the types itself (#429)
+abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
+    NotNullKeyNullableValueTaker, JavaStringKeyValueTakerJoin()
+

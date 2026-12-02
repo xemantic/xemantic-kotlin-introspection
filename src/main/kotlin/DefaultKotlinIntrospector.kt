@@ -6227,21 +6227,39 @@ internal class DefaultKotlinIntrospector(
                     joinCandidates(join)?.firstOrNull { it.className == candidate.className && it.key == candidate.key }
                         ?.takeIf { it.isTakingKotlinTypes }
                 }
-                if (joined != null && join != null && candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)) {
+                // told at the positions of a type parameter of the class of one of the methods merged, as given,
+                // like the T of the apply(T) of Function, not of a type wrapping it, like a List<T>, which stays a platform type,
+                // and only of a type which is no platform one: not nullable as taken, as a platform type is taken nullable,
+                // or given nullable, like the String? of Function<String?, String?>, unlike the String given for the K
+                // of a Java `JW<K, T>`, a String! taken as String?, which the compiler merges with either,
+                // so that the join is told only when every such position is, as before otherwise (#429)
+                val joinedParameters = (joined?.effectiveMember as? Member.Function)?.function?.valueParameters
+                // the type arguments each of the methods merged is given along each path, of the type of its class as reached
+                val givenTypes by lazy(LazyThreadSafetyMode.NONE) {
+                    typedReaches(related.keys).mapNotNull { (reach, type) -> type?.let { related.getValue(reach.name).single() to it } }
+                }
+                // whether a type parameter of the class of one of them, which the value parameter at the position takes, is given nullable
+                fun isGivenNullableAt(position: Int): Boolean = givenTypes.any { (member, type) ->
+                    val parameter = (member.member as? Member.Function)?.declaration?.valueParameters?.getOrNull(position)
+                    val id = (parameter?.type?.classifier as? KmClassifier.TypeParameter)?.id
+                    val index = member.kmClass.typeParameters.indexOfFirst { it.id == id }
+                    index >= 0 && member.takesClassTypeParameterAt(position) && type.arguments.getOrNull(index)?.type?.isNullable == true
+                }
+                var isUntold = false
+                val nullability = joinedParameters?.indices?.map { position ->
+                    val isNullable = joinedParameters[position].type.isNullable
+                    val takesTypeParameter = related.values.any { members -> members.any { it.takesClassTypeParameterAt(position) } }
+                    val isTold = takesTypeParameter && (!isNullable || isGivenNullableAt(position))
+                    if (takesTypeParameter && !isTold) isUntold = true
+                    isNullable.takeIf { isTold }
+                }?.takeUnless { isUntold }
+                if (joined != null && join != null && nullability != null &&
+                    candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)
+                ) {
                     candidate.isTakingKotlinTypes = true
-                    val parameters = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters
-                    if (parameters != null) {
-                        // told at the positions of a type parameter of the class of one of the methods merged, as given,
-                        // like the T of the apply(T) of Function, not of a type wrapping it, like a List<T>, which stays a platform type
-                        val nullability = parameters.indices.map { position ->
-                            parameters[position].type.isNullable.takeIf {
-                                related.values.any { members -> members.any { it.takesClassTypeParameterAt(position) } }
-                            }
-                        }
-                        val classes = contributionOrderOf(join).keys + join
-                        walked.filter { it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate) }
-                            .forEach { it.joinTold = classes to nullability }
-                    }
+                    val classes = contributionOrderOf(join).keys + join
+                    walked.filter { it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate) }
+                        .forEach { it.joinTold = classes to nullability }
                     return@forEach
                 }
                 val isCompeting = kotlinFunctions.any { kotlin ->

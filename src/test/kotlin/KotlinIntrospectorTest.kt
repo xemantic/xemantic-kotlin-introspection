@@ -10153,6 +10153,31 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Kotlin member named before join of Java interface given another nullability per type parameter with its implementation`() {
+        // the String given for the K of the Java interface stays a platform type, so that the join tells nothing of its nullability:
+        // one member, implemented, rejecting take(null, "") (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
+            open fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named before join of Java interface given another nullability per type parameter with Java class giving the types`() {
+        // the same one member (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
+            open fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Kotlin member named below join of interface with Java implementation of it declared after`() {
         // the join has one member of the types of the Function, whatever the order of its supertypes, merged with the apply(x: String)
         // of the Kotlin interface, so that apply(null) does not compile (#429)
