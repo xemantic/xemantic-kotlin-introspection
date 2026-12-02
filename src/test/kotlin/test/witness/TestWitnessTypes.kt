@@ -19,6 +19,8 @@
 package com.xemantic.kotlin.introspection.test.witness
 
 import com.xemantic.kotlin.introspection.test.other.JavaPlatformBoxes
+import com.xemantic.kotlin.introspection.test.other.JavaPrivatelyConstructed
+import com.xemantic.kotlin.introspection.test.other.JavaPrivatelyConstructedWithOpenSubclass
 
 // An extension of a type parameter bounded recursively, like T : Comparable<T>, on a kotlin.* or java.* supertype
 // referring to the type parameters of the class, is listed when a type the type parameter of the class can take,
@@ -188,3 +190,107 @@ fun <T : Comparable<T>> WitnessBoxOfComparable<T>.witnessComparableBox() {}
 interface WitnessSelfBoundedKeyMap<V : WitnessSelfBoundedKeyMap<V>> : Map<V, V>
 
 interface WitnessComparableToItselfMap<V> : Map<V, V>, Comparable<WitnessComparableToItselfMap<V>>
+
+// also when the types of the bounds of the class are more than the witnesses taken of them, see #411:
+// V of List<String> makes a Map<V, String> a Map<List<T>, T>, next to the W of the five types its bound refers to
+
+interface WitnessFirstClosed
+
+interface WitnessSecondClosed
+
+interface WitnessStringValueBoundedPairMap<V, W : Pair<Comparable<WitnessFirstClosed>, Comparable<WitnessSecondClosed>>> : Map<V, String>
+
+// a class whose constructors are all private is extended only through a nested subclass a type of another module can extend, see #411,
+// not through a companion object, like of a factory function, a final nested subclass, nor a privately constructed one,
+// also of a Java class
+
+abstract class WitnessPrivatelyConstructedWithFactory private constructor() {
+    companion object {
+        fun create(): WitnessPrivatelyConstructedWithFactory = object : WitnessPrivatelyConstructedWithFactory() {}
+    }
+}
+
+interface WitnessPrivatelyConstructedWithFactoryKeyMap<V : WitnessPrivatelyConstructedWithFactory> : Map<V, V>
+
+abstract class WitnessPrivatelyConstructedWithFinalSubclass private constructor() {
+    class Final : WitnessPrivatelyConstructedWithFinalSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithFinalSubclassKeyMap<V : WitnessPrivatelyConstructedWithFinalSubclass> : Map<V, V>
+
+abstract class WitnessPrivatelyConstructedWithPrivatelyConstructedSubclass private constructor() {
+    abstract class Nested private constructor() : WitnessPrivatelyConstructedWithPrivatelyConstructedSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithPrivatelyConstructedSubclassKeyMap<V : WitnessPrivatelyConstructedWithPrivatelyConstructedSubclass> : Map<V, V>
+
+interface WitnessJavaPrivatelyConstructedKeyMap<V : JavaPrivatelyConstructed> : Map<V, V>
+
+// unlike through an open nested subclass, also nested in another nested class,
+// like by abstract class Y : WitnessPrivatelyConstructedWithOpenSubclass.Holder.Open(), List<Y>, Comparable<Y>
+
+abstract class WitnessPrivatelyConstructedWithOpenSubclass private constructor() {
+    class Holder {
+        abstract class Open : WitnessPrivatelyConstructedWithOpenSubclass()
+    }
+}
+
+interface WitnessPrivatelyConstructedWithOpenSubclassKeyMap<V : WitnessPrivatelyConstructedWithOpenSubclass> : Map<V, V>
+
+interface WitnessJavaPrivatelyConstructedWithOpenSubclassKeyMap<V : JavaPrivatelyConstructedWithOpenSubclass> : Map<V, V>
+
+// a type extending a class comparable to itself is a Comparable of itself too, as Comparable is contravariant, see #411,
+// like abstract class Y : WitnessComparableLeaf(), List<Y> for a Map<V, V> as a Map<T, List<T>> of T : Comparable<T>,
+// but not one which is a List of itself too, as Y : WitnessComparableListLeaf(), Set<Y> is a Collection<WitnessComparableListLeaf>
+// and a Collection<Y>, which kotlinc rejects ("has inconsistent values")
+
+fun <T : Comparable<T>> Map<T, Set<T>>.witnessComparableKeysOfSets() {}
+
+abstract class WitnessComparableLeaf : Comparable<WitnessComparableLeaf>
+
+interface WitnessComparableLeafKeyMap<V : WitnessComparableLeaf> : Map<V, V>
+
+abstract class WitnessComparableListLeaf : Comparable<WitnessComparableListLeaf>, List<WitnessComparableListLeaf>
+
+interface WitnessComparableListLeafKeyMap<V : WitnessComparableListLeaf> : Map<V, V>
+
+// also through an internal, or a protected, nested subclass, which a public subclass of its module might extend,
+// like the public Java JavaInternallyNestedSubclass of WitnessPrivatelyConstructedWithInternalSubclass.Nested, see #411,
+// as the internal constructors, see isOnlyDeclaredOtherThan
+
+abstract class WitnessPrivatelyConstructedWithInternalSubclass private constructor() {
+    internal abstract class Nested : WitnessPrivatelyConstructedWithInternalSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithInternalSubclassKeyMap<V : WitnessPrivatelyConstructedWithInternalSubclass> : Map<V, V>
+
+abstract class WitnessPrivatelyConstructedWithProtectedSubclass private constructor() {
+    protected abstract class Nested : WitnessPrivatelyConstructedWithProtectedSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithProtectedSubclassKeyMap<V : WitnessPrivatelyConstructedWithProtectedSubclass> : Map<V, V>
+
+// a V of List<String> makes a Map<V, String> a Map<List<T>, T> also next to a bound referring to more types
+// than the witnesses taken of them past MAX_WITNESS_TYPES, see #411
+
+interface WitnessThirdClosed
+
+interface WitnessFourthClosed
+
+interface WitnessFifthClosed
+
+interface WitnessStringValueDeeplyBoundedPairMap<
+    V,
+    W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
+> : Map<V, String>
+
+// also through an inner nested subclass, which a public subclass of its module, given an outer instance, might extend,
+// like the public Java JavaInnerNestedSubclass, see #411, also of a Java class
+
+abstract class WitnessPrivatelyConstructedWithInnerSubclass private constructor() {
+    abstract inner class Inner : WitnessPrivatelyConstructedWithInnerSubclass()
+}
+
+interface WitnessPrivatelyConstructedWithInnerSubclassKeyMap<V : WitnessPrivatelyConstructedWithInnerSubclass> : Map<V, V>
+
+interface WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap<V : JavaPrivatelyConstructedWithInnerSubclass> : Map<V, V>

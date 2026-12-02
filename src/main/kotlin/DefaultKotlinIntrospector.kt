@@ -2345,7 +2345,8 @@ internal class DefaultKotlinIntrospector(
     /**
      * The synthetic property named [name] which Kotlin also reads a getter as, see [syntheticProperty],
      * a `var` when the class has a [setter] of it, which only its subclasses can call when the [setter] is protected,
-     * unlike the getter, of the [getterVisibility].
+     * unlike the getter, of the [getterVisibility], or which is no part of the API, though kotlinc calls it anyway,
+     * see [SyntheticSetter.isCalledAnyway], not listed then.
      */
     private class SyntheticProperty(val name: String, private val getterVisibility: Visibility, val setter: SyntheticSetter?) {
 
@@ -2356,7 +2357,9 @@ internal class DefaultKotlinIntrospector(
         val hint: String
             get() = buildString {
                 append(if (setter != null) "var " else "val ").append(escapeIdentifier(name))
-                if (setter != null && setter.member.visibility != Visibility.PUBLIC && getterVisibility == Visibility.PUBLIC) {
+                if (setter != null && !setter.isUncallable && setter.member.visibility != Visibility.PUBLIC &&
+                    getterVisibility == Visibility.PUBLIC
+                ) {
                     append(" (protected set)")
                 }
             }
@@ -2366,12 +2369,15 @@ internal class DefaultKotlinIntrospector(
     /**
      * The setter of a [SyntheticProperty], a [member] the class declares, or inherits, as the [candidate],
      * or a function of the class of the [uncallableDeclarations], the class itself, or one of its supertypes,
-     * which is not part of the API, like a private one, see [settersInDeclarationOrder].
+     * which is not part of the API, like a private one, see [settersInDeclarationOrder],
+     * though kotlinc may still call it, when [isCalledAnyway], like some internal functions of a generic Kotlin class,
+     * which makes the property a `var` with no setter to list.
      */
     private class SyntheticSetter(
         val member: Member.Function,
         val candidate: InheritedCandidate?,
-        private val uncallableDeclarations: ClassDeclarations? = null
+        private val uncallableDeclarations: ClassDeclarations? = null,
+        val isCalledAnyway: Boolean = false
     ) {
 
         val isUncallable: Boolean get() = uncallableDeclarations != null
@@ -2425,6 +2431,8 @@ internal class DefaultKotlinIntrospector(
             }
             val setter = property.setter ?: continue
             when {
+                // not part of the API, though kotlinc calls it, see SyntheticSetter.isCalledAnyway
+                setter.isUncallable -> {}
                 setter.candidate != null -> inherited += setter.candidate
                 setter.member.function !in hiddenJvmOnlyFunctions(setter.member.function.name) -> declared += setter.member
             }
@@ -2957,6 +2965,27 @@ internal class DefaultKotlinIntrospector(
                 // one which is not part of the API, of a supertype, as kotlinc substitutes it, like the protected setP(T)
                 // of a Mid<T> given Int, but a private one, kept unsubstituted, passed over already, see settersInDeclarationOrder
                 val type = if (isUncallable && setterDeclarations !== declarations) {
+                    // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
+                    // like the setP(p: T) of a DN<T> : G<T?> for the T getP() of G<T> given T?, whatever T is given then,
+                    // unless a generic Java class below DN passes its type variable on, read as a platform type then (#405)
+                    // and a definitely non-null one, like setP(p: T & Any), also none of an unbounded type parameter
+                    // of the class, like the W of LB<W> : DB<W>, read as a platform type, unlike of a W : Any, whatever passes it on
+                    if (setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
+                        declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable
+                    ) {
+                        // and a bare one sets none of an unbounded type parameter of the class told not null,
+                        // like the W & Any of a @NotNull T getP() of G<T> given W, which kotlinc sets only by a setP(p: T & Any)
+                        val getter = getterType.type
+                        val isGetterNotNull = getter.isDefinitelyNonNull || (getterType.isJava && getterType.isNullabilityTold(""))
+                        val isOfNullableTypeParameter = getter.isNullableTypeParameterOf(members.kmClass)
+                        val isRejected = if (declaredType.isDefinitelyNonNull) {
+                            getter.isNullable || (isOfNullableTypeParameter && !isGetterNotNull)
+                        } else {
+                            (getter.isNullable && !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
+                                (isOfNullableTypeParameter && isGetterNotNull)
+                        }
+                        if (isRejected) return false
+                    }
                     inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
                 } else {
                     declaredType.asInherited(isDeclared = setterDeclarations === declarations)
@@ -2969,7 +2998,48 @@ internal class DefaultKotlinIntrospector(
             // also a method of a Java class which is not part of the API, like a private one, which cannot be called
             val setter = settersInDeclarationOrder(setters, setterName, declarations, getterDeclarations, members.scope)
                 .firstOrNull { it.sets() }
-            SyntheticProperty(name, function.visibility, setter?.takeUnless { it.isUncallable })
+            SyntheticProperty(name, function.visibility, setter?.takeUnless { it.isUncallable && !it.isCalledAnyway })
+        }
+    }
+
+    /**
+     * Whether a generic Java class passes a type variable of its own on to the [superclass], on the way from the [inheriting] class,
+     * the classes between passing their type variables too, like `JP<W> extends DN<W>`, unlike `JN extends L0<Integer>`
+     * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
+     * or whether the [superclass] is not one of the superclasses.
+     */
+    /**
+     * Whether the type is of a type parameter of the [kmClass], which may stand for a nullable type,
+     * like an unbounded `W`, or a `W : CharSequence?`, unlike a `W : Any`,
+     * referred to by the id standing for it in a member the class inherits, see [inheritingTypeParameterId].
+     */
+    private fun KmType.isNullableTypeParameterOf(kmClass: KmClass): Boolean {
+        val id = (classifier as? KmClassifier.TypeParameter)?.id ?: return false
+        val typeParameter = kmClass.typeParameters.firstOrNull { inheritingTypeParameterId(it.id) == id } ?: return false
+        return typeParameter.upperBounds.all { it.isNullable }
+    }
+
+    private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
+        if (inheriting == null || superclass == null) return false
+        return reflectedValue(default = true) {
+            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
+            if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
+            // from the class right below the superclass down, while each passes a type variable of its own on
+            for (type in chain.asReversed()) {
+                val passes = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty().any { argument ->
+                    fun JavaType.mentionsTypeVariable(): Boolean = when (this) {
+                        is TypeVariable<*> -> true
+                        is ParameterizedType -> actualTypeArguments.any { it.mentionsTypeVariable() }
+                        is WildcardType -> (upperBounds + lowerBounds).any { it.mentionsTypeVariable() }
+                        is GenericArrayType -> genericComponentType.mentionsTypeVariable()
+                        else -> false
+                    }
+                    argument.mentionsTypeVariable()
+                }
+                if (!passes) return@reflectedValue false
+                if (!type.isAnnotationPresent(Metadata::class.java)) return@reflectedValue true
+            }
+            false
         }
     }
 
@@ -2988,6 +3058,8 @@ internal class DefaultKotlinIntrospector(
      * A private function of a generic supertype, which kotlinc does not substitute, see `FirClassSubstitutionScope`,
      * takes no type of a type parameter of the class then, so that the private `setValue(T)` of a `Box<T>` is no setter
      * of the `getValue()` its subclass inherits, unlike a private `setCount(Integer)`.
+     * An internal function of a generic Kotlin class is taken too, but kotlinc 2.4.21 calls it from another module
+     * in some shapes, see `isCalledAnyway`, which makes the property a `var`.
      */
     private fun settersInDeclarationOrder(
         setters: List<SyntheticSetter>,
@@ -3000,23 +3072,41 @@ internal class DefaultKotlinIntrospector(
         fun KmType.refersToTypeParameter(): Boolean =
             classifier is KmClassifier.TypeParameter || arguments.any { it.type?.refersToTypeParameter() == true } ||
                 outerType?.refersToTypeParameter() == true
-        // whether the class is reached through a generic subclass of it, given type arguments, other than the class itself,
-        // like KM<W> of KM<W> : KG<W>, through which kotlinc 2.4.21 no longer sees an internal function of KG, whatever its types,
-        // unlike through a class which is not generic, like KMC : KG<Int>, or by the class itself, like X : KG<Int>, as probed
+        // whether the class is reached through a generic subclass of it, the class itself, or one of its supertypes,
+        // like KM<W> : KG<W>, or KM<W> : KG<Int>, unlike through a class which is not generic, like KMC : KG<Int>
+        val reachedThroughGenericSubclass = HashMap<Class<*>, Boolean>()
         fun isReachedThroughGenericSubclass(clazz: Class<*>?): Boolean {
             if (root == null || clazz == null) return false
-            return reflectedValue(default = false) {
-                val visited = HashSet<Class<*>>()
-                val pending = ArrayDeque(listOf(root))
-                while (pending.isNotEmpty()) {
-                    val type = pending.removeFirst()
-                    if (!visited.add(type)) continue
-                    val supertypes = listOfNotNull(type.superclass) + type.interfaces
-                    if (clazz in supertypes) return@reflectedValue type != root && type.typeParameters.isNotEmpty()
-                    pending += supertypes
+            return reachedThroughGenericSubclass.getOrPut(clazz) {
+                reflectedValue(default = false) {
+                    val visited = HashSet<Class<*>>()
+                    val pending = ArrayDeque(listOf(root))
+                    while (pending.isNotEmpty()) {
+                        val type = pending.removeFirst()
+                        if (!visited.add(type)) continue
+                        val supertypes = listOfNotNull(type.superclass) + type.interfaces
+                        if (clazz in supertypes) return@reflectedValue type.typeParameters.isNotEmpty()
+                        pending += supertypes
+                    }
+                    false
                 }
-                false
             }
+        }
+        // whether kotlinc 2.4.21 calls an internal function of a generic Kotlin class from another module anyway,
+        // assigning the synthetic property, as probed (#405), whatever type it takes, like setP(p: Int?), or setP(p: T), of D<T>:
+        // on any class, also D<Int> itself, unless the class of the getter is a generic class above D, like a G<T> of T getP(),
+        // whatever it is given, like D<T> : G<T>, or G<Int> through a class between, and then only on a class reaching D
+        // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>,
+        // which kotlinc rejects (cannot access), as it does for an internal function of a class which is not generic,
+        // while a getter class which is not generic, like a G of Integer getP(), or a Java class below D, lets it be called anywhere
+        fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
+            if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
+            if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
+            val clazz = classDeclarations.clazz ?: return false
+            val getterClass = getterDeclarations.clazz
+            val isBelowGenericGetterClass = getterClass != null && getterClass != clazz &&
+                getterClass.typeParameters.isNotEmpty() && getterClass.isAssignableFrom(clazz)
+            return !isBelowGenericGetterClass || isReachedThroughGenericSubclass(clazz)
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,
         // all of them in the order of their declarations, if told
@@ -3026,10 +3116,13 @@ internal class DefaultKotlinIntrospector(
             val uncallable = kmClass.functions.filter { function ->
                 function.name == setterName && !scope.isApi(function.visibility) &&
                     !(isInherited && function.visibility == Visibility.PRIVATE && kmClass.typeParameters.isNotEmpty() &&
-                        function.valueParameters.any { it.type.refersToTypeParameter() }) &&
-                    !(isInherited && function.visibility == Visibility.INTERNAL && classDeclarations !is JavaClass &&
-                        isReachedThroughGenericSubclass(classDeclarations.clazz))
-            }.map { SyntheticSetter(Member.Function(it), candidate = null, uncallableDeclarations = classDeclarations) }
+                        function.valueParameters.any { it.type.refersToTypeParameter() })
+            }.map { function ->
+                SyntheticSetter(
+                    Member.Function(function), candidate = null, uncallableDeclarations = classDeclarations,
+                    isCalledAnyway = isCalledAnyway(function, classDeclarations)
+                )
+            }
             if (uncallable.isEmpty() && classDeclarations !is JavaClass) return api
             val positions = IdentityHashMap<KmFunction, Int>()
             if (classDeclarations is JavaClass) {
@@ -3515,6 +3608,7 @@ internal class DefaultKotlinIntrospector(
      * @param nullableArgumentPositions the positions of the value parameters of the [member] of a Java class declared of a type parameter
      *   of its class, which a Kotlin class gives a nullable type argument for, like the `T` of `accept(T)` of a Java `JavaAcceptor<T>`
      *   for `X : JavaAcceptor<String?>()`, a `String?`, not a platform type, see [InheritedCandidate.isNullabilityClash],
+     *   and the ones of its parameters annotated nullable, see [InheritedCandidate.annotatedNullableArgumentPositions],
      *   none when another member is of its JVM signature, see [inheritedCandidates].
      */
     private inner class InheritedCandidate(
@@ -3587,6 +3681,39 @@ internal class DefaultKotlinIntrospector(
          * see [jvmTwinSignatures].
          */
         var implementingCandidate: InheritedCandidate? = null
+
+        /**
+         * Whether the [member] is an operator for the compiler, though not declared as one, as a method of a Java class,
+         * or interface, implementing it, or declaring it again, is contributed before it and the members it overrides,
+         * see [inheritedCandidates], which the compiler takes for an operator, like any Java method of the name and shape of one,
+         * like the `get(String)` of `JavaGet implements Get` for `X : JavaGet()`, or `X : JavaGet(), Get`,
+         * but not for `X : Get, JavaGet()`, as K2 merges them into the member contributed first,
+         * nor for `Y : Get, X()` of `X : JavaGet(), GetAgain`, where `GetAgain` declares the `get` of `Get` again.
+         */
+        var isJavaOperatorFirst: Boolean = false
+
+        /**
+         * Whether the [member] is an operator for the compiler, as the member of its merged group K2 takes the status of is,
+         * whatever the member listed, see [inheritedCandidates], or `null` when not told so:
+         * of the members returning the same type, the one contributed first,
+         * like no operator for `X : K, KS` of a `K` declaring `get` without the operator modifier, and `KS` with it,
+         * also when the member listed overrides both, like for `X : K, KRS` of `KRS : K, KS`,
+         * or an operator for `X : JavaIntLookup(), IntLookup` of an unrelated Java `int get(int)` next to `fun get(index: Int): Int`,
+         * and of Kotlin members returning types differing in nullability only, the most specific one,
+         * but never told next to a member returning a platform type, see [returnsPlatformType].
+         */
+        var contributedOperator: Boolean? = null
+
+        /**
+         * The [member] as an operator, when it [isJavaOperatorFirst], or as its [contributedOperator] tells.
+         */
+        fun operatorMember(member: Member): Member {
+            val function = (member as? Member.Function)?.function ?: return member
+            val isOperator = contributedOperator ?: (isJavaOperatorFirst || function.isOperator)
+            return if (function.isOperator == isOperator) member else {
+                Member.Function(function.withModality(function.modality).also { it.isOperator = isOperator }, member.declaration)
+            }
+        }
 
         /**
          * The JVM method of a Java class merged with the listed [member], which stands for it, see [inheritedCandidates],
@@ -3913,15 +4040,9 @@ internal class DefaultKotlinIntrospector(
          * only when [isInheritedByOpenClass], as otherwise no member is rendered open, nor final.
          */
         fun renderedMember(isInheritedByOpenClass: Boolean): Member {
-            val member = effectiveMember.let { member ->
-                // the method of a Java class implementing the member is an operator for the compiler, like a get(String),
-                // which a call like x[""] takes then, also when the Kotlin member is not declared as one
-                val function = (member as? Member.Function)?.function
-                val isJavaOperator = (implementingCandidate?.effectiveMember as? Member.Function)?.function?.isOperator == true
-                if (function == null || function.isOperator || !isJavaOperator) member else {
-                    Member.Function(function.withModality(function.modality).also { it.isOperator = true }, (member as Member.Function).declaration)
-                }
-            }
+            // the method of a Java class implementing the member, contributed first, is an operator for the compiler,
+            // like a get(String), which a call like x[""] takes then, also when the Kotlin member is not declared as one
+            val member = operatorMember(effectiveMember)
             val modality = (implementationModality ?: interfaceModality)?.takeUnless { it == member.modality } ?: return member
             val isRendered = modality == Modality.ABSTRACT || kmClass.kind != ClassKind.INTERFACE || isInheritedByOpenClass
             return if (isRendered) member.withModality(modality) else member
@@ -4134,6 +4255,33 @@ internal class DefaultKotlinIntrospector(
          */
         var kotlinGivenPositions: Set<Int> = emptySet()
 
+        /**
+         * The [kotlinGivenPositions] given by a Kotlin class, not by a Java class annotating the elements of an array,
+         * which kotlinc takes as a Java array, of the `(out)` of Java, like the `Array<(out) String?>` of `JavaAcceptor<@Nullable String[]>`,
+         * unlike the invariant `Array<String?>` of `JavaAcceptor<Array<String?>>`, see [isFlexibleArrayAt].
+         */
+        var kotlinClassGivenPositions: Set<Int> = emptySet()
+
+        // whether a value parameter of the member is a Java array of nullable elements, which kotlinc takes projected (out),
+        // see isFlexibleArrayAt, like the Array<(out) String?>! of a @Nullable String[]
+        val hasFlexibleNullableArray: Boolean
+            get() = (member as? Member.Function)?.function?.valueParameters?.indices?.any { position ->
+                isFlexibleArrayAt(position) &&
+                    (member as Member.Function).function.valueParameters[position].type.arguments.singleOrNull()?.type?.isNullable == true
+            } == true
+
+        // whether the value parameter at the position of the member of a Java class is an array of Java, no vararg, which kotlinc
+        // takes projected (out), like the Array<(out) String?>! of a @Nullable String[], also of a type parameter of its class
+        // given by a Java class, unlike one given by a Kotlin class, see kotlinClassGivenPositions
+        fun isFlexibleArrayAt(position: Int): Boolean {
+            val function = member as? Member.Function ?: return false
+            if (declarations !is JavaClass) return false
+            val parameter = function.function.valueParameters.getOrNull(position) ?: return false
+            val declared = function.declaration.valueParameters.getOrNull(position) ?: return false
+            return parameter.varargElementType == null && declared.varargElementType == null &&
+                (parameter.type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME && position !in kotlinClassGivenPositions
+        }
+
         // whether the member is one of a JDK class, whose nullability javaNullabilityOf does not tell, the types as enhanced
         private val isJdkMember: Boolean by lazy(LazyThreadSafetyMode.NONE) {
             reflectedValue(default = true) { (declarations as? JavaClass)?.clazz?.isJdkClass != false }
@@ -4323,6 +4471,18 @@ internal class DefaultKotlinIntrospector(
                 val isOtherNullable = other.givenElementNullability.getOrNull(index)
                 isNullable != null && isOtherNullable != null && isNullable != isOtherNullable
             }
+
+        /**
+         * Whether the [member] takes a value parameter told not nullable, see [isNotNullAt], where the one of the [other] candidate
+         * is annotated nullable, see [isAnnotatedNullableAt], or the other way round, which the compiler keeps apart,
+         * like the `T @NotNull []` of a Java interface given `String` next to a `String @Nullable []` of a Java class.
+         */
+        fun isKeptApartByToldNullabilityFrom(other: InheritedCandidate): Boolean {
+            val size = (member as? Member.Function)?.function?.valueParameters?.size ?: return false
+            return (0 until size).any { position ->
+                isNotNullAt(position) && other.isAnnotatedNullableAt(position) || other.isNotNullAt(position) && isAnnotatedNullableAt(position)
+            }
+        }
 
         private fun elementNullability(isTakingKotlinGiven: Boolean): List<Boolean?> = run {
             (member as? Member.Function)?.function?.valueParameters?.mapIndexed { position, parameter ->
@@ -5161,8 +5321,14 @@ internal class DefaultKotlinIntrospector(
         // also through a Java class passing on its own type parameter, like the T of `interface JavaMid<T> extends JavaAcceptor<T>`,
         // see InheritedCandidate.kotlinGivenPositions
         val givenByKotlin = HashMap<String, List<Boolean>>()
+        // the same, given by a Kotlin class only, not by a Java class annotating the elements of an array, which keeps the (out)
+        // of the Java array, see InheritedCandidate.kotlinClassGivenPositions
+        val givenByKotlinClass = HashMap<String, List<Boolean>>()
         kmClass.supertypes.forEach { supertype ->
-            (supertype.classifier as? KmClassifier.Class)?.name?.let { givenByKotlin.putIfAbsent(it, supertype.arguments.map { declarations !is JavaClass }) }
+            (supertype.classifier as? KmClassifier.Class)?.name?.let {
+                givenByKotlin.putIfAbsent(it, supertype.arguments.map { declarations !is JavaClass })
+                givenByKotlinClass.putIfAbsent(it, supertype.arguments.map { declarations !is JavaClass })
+            }
         }
         // the names of the direct supertypes of each class walked, in the order of declaration, see contribution below
         val directSupertypes = hashMapOf(kmClass.name to kmClass.supertypes.classNames())
@@ -5192,6 +5358,10 @@ internal class DefaultKotlinIntrospector(
         val walkedClasses = HashMap<String, Class<*>>()
         // the declarations of the supertypes walked, by their names, see picksNotNull below
         val walkedDeclarations = HashMap<String, ClassDeclarations>()
+        // the internal functions of the name of the Kotlin supertypes walked: the names of their classes, their signatures,
+        // substituted like the candidates, and the names of their value parameters, which kotlinc counts for the names a call may use,
+        // like the hidden ones, though they are no candidates, see InheritedCandidate.ambiguousNamePositions
+        val internalFunctionNames = ArrayList<Triple<String, String, List<String>>>()
         // the Java classes of the user code nearest to the inheriting class, depth-first, the class itself, if it is one,
         // or the first ones reached through its Kotlin supertypes, which enhance the methods they inherit, see joined below
         val nearestJavaClasses by lazy(LazyThreadSafetyMode.NONE) {
@@ -5242,7 +5412,10 @@ internal class DefaultKotlinIntrospector(
                 val javaSupertypes = rawJavaSupertypes(foundName, supertype) { it.unlocated(declarations) }
                 javaClasses += name
                 directSupertypes[name] = javaSupertypes.classNames()
-                javaSupertypes.classNames().forEach { givenByKotlin.putIfAbsent(it, emptyList()) }
+                javaSupertypes.classNames().forEach {
+                    givenByKotlin.putIfAbsent(it, emptyList())
+                    givenByKotlinClass.putIfAbsent(it, emptyList())
+                }
                 pending += javaSupertypes
                 return
             }
@@ -5257,18 +5430,33 @@ internal class DefaultKotlinIntrospector(
             declaredSupertypes[name] = superKmClass to superSupertypes
             superDeclarations.clazz?.let { walkedClasses[name] = it }
             walkedDeclarations[name] = superDeclarations
+            if (superDeclarations !is JavaClass) {
+                superKmClass.functions.forEach { function ->
+                    if (function.name == memberName && function.visibility == Visibility.INTERNAL) {
+                        val internal = Member.Function(function).substituted(substitution, inheritingNames)
+                        internalFunctionNames += Triple(name, internal.signature(inheritingNames), function.valueParameters.map { it.name })
+                    }
+                }
+            }
             if (superDeclarations !is JavaClass) superSupertypes.classNames().forEach { referrers.putIfAbsent(it, superDeclarations) }
-            superSupertypes.forEach { superSupertype ->
-                val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEach
+            superSupertypes.forEachIndexed { supertypeIndex, superSupertype ->
+                val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEachIndexed
+                givenByKotlinClass.putIfAbsent(superName, superSupertype.arguments.map { argument ->
+                    val passed = (argument.type?.classifier as? KmClassifier.TypeParameter)?.id
+                        ?.let { id -> superKmClass.typeParameters.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+                    if (passed != null) givenByKotlinClass[name]?.getOrNull(passed) == true else superDeclarations !is JavaClass
+                })
                 givenByKotlin.putIfAbsent(superName, superSupertype.arguments.mapIndexed { index, argument ->
                     val passed = (argument.type?.classifier as? KmClassifier.TypeParameter)?.id
                         ?.let { id -> superKmClass.typeParameters.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
                     when {
                         passed != null -> givenByKotlin[name]?.getOrNull(passed) == true
                         superDeclarations !is JavaClass -> true
-                        // or the elements of an array a Java class gives annotated, like JavaAcceptor<@NotNull String[]>
+                        // or the elements of an array a Java class gives annotated, like JavaAcceptor<@NotNull String[]>,
+                        // the supertype told by the name kotlin-reflect tells, of its JVM class, not relocated
                         else -> superDeclarations.clazz?.let { clazz ->
-                            annotatesGivenArrayElements(clazz, superName.replace('/', '.'), index)
+                            val jvmSuperName = (superKmClass.supertypes[supertypeIndex].classifier as? KmClassifier.Class)?.name
+                            jvmSuperName != null && annotatesGivenArrayElements(clazz, jvmSuperName, index)
                         } == true
                     }
                 })
@@ -5396,12 +5584,13 @@ internal class DefaultKotlinIntrospector(
                         }
                     }
                     if (superDeclarations is JavaClass && declared is Member.Function && !isReachedRaw) {
-                        val given = givenByKotlin[name].orEmpty()
-                        candidate.kotlinGivenPositions = declared.declaration.valueParameters.indices.filterTo(HashSet()) { index ->
+                        fun givenPositions(given: List<Boolean>) = declared.declaration.valueParameters.indices.filterTo(HashSet()) { index ->
                             (declared.declaration.valueParameters[index].type.classifier as? KmClassifier.TypeParameter)?.let { parameter ->
                                 parameter.id in substitution && given.getOrNull(superKmClass.typeParameters.indexOfFirst { it.id == parameter.id }) == true
                             } == true
                         }
+                        candidate.kotlinGivenPositions = givenPositions(givenByKotlin[name].orEmpty())
+                        candidate.kotlinClassGivenPositions = givenPositions(givenByKotlinClass[name].orEmpty())
                     }
                 }
             }
@@ -5470,7 +5659,8 @@ internal class DefaultKotlinIntrospector(
             }
         }
         orderContributions(kmClass.name, if (declarations is JavaClass) 0 else null)
-        // a member of a Java class given a nullable type argument is kept apart from the members which are not nullable,
+        // a member of a Java class given a nullable type argument, or taking a parameter annotated nullable,
+        // is kept apart from the members which are not nullable,
         // see InheritedCandidate.isNullabilityClash, only when no Kotlin member is of its JVM signature, overriding it on the JVM,
         // like the accept(t: T) of a Kotlin `GenericAcceptor<String>` the accept(T) of a Java class given String?,
         // which are told as merged then, also with the other members, like without the nullable type argument
@@ -5636,8 +5826,8 @@ internal class DefaultKotlinIntrospector(
         // which stay one member, whatever the members of the other classes they are merged with, as the class inherits
         // the single member of the class merging them, like the apply(x: String?) of a Kotlin interface merged by
         // `Join : JavaStringApplier(), Function<String?, String?>, StringApplier, NullableStringApplier`,
-        // also for `X : StringApplier, Join()`, though not merged with the apply(x: String) of StringApplier on its own
-        // the groups of several candidates sharing a member joined, as one
+        // also for `X : StringApplier, Join()`, though not merged with the apply(x: String) of StringApplier on its own,
+        // and so do the groups of several candidates sharing a member joined, united as one, see InheritedCandidate.joinUnit
         joinedMembers.forEach { (candidate, members) ->
             val joined = listOf(candidate) + members
             val units = joined.mapNotNullTo(Collections.newSetFromMap(IdentityHashMap())) { it.joinUnit }
@@ -5855,6 +6045,24 @@ internal class DefaultKotlinIntrospector(
         // the classes of the targets reached from the inheriting class, depth-first in the order of declaration
         // of the direct supertypes, by the first path to each, by the positions among the direct supertypes,
         // once passing a platform giver, and once not, not walked through
+        // whether the class of the [target] name is reached along more than one path of the direct supertypes,
+        // or the walk is too long to tell
+        fun isReachedAlongSeveralPaths(target: String): Boolean {
+            var paths = 0
+            var steps = 0
+            fun walk(name: String): Boolean {
+                for (supertype in directSupertypes[name].orEmpty()) {
+                    if (++steps > 10_000) return true
+                    if (supertype == target) {
+                        if (++paths > 1) return true
+                    } else if (walk(supertype)) {
+                        return true
+                    }
+                }
+                return false
+            }
+            return walk(kmClass.name)
+        }
         fun reaches(targets: Set<String>): List<Reach> {
             val reaches = ArrayList<Reach>()
             val visited = HashSet<Pair<String, Boolean>>()
@@ -6010,14 +6218,44 @@ internal class DefaultKotlinIntrospector(
                 // so that the Java method, of the types of the picked one, wins over them, see listed,
                 // told only of a Java class named first, as a direct supertype, next to the picked one, a direct supertype too:
                 // its method, taking platform types, is merged with all of them then, while declared after the picked one,
-                // or joined with it by a class below, it leaves the Kotlin member apart, which is not told
-                val isFirstDirectSupertype = contributions.first().let { (first, member) -> member === candidate && first.path.size == 1 } &&
-                    reach.path.size == 1
+                // or joined with it by a class below, it leaves the Kotlin member apart, which is not told —
+                // also when both are direct supertypes of a class above, whose one member a class below inherits,
+                // like the join of `Join : JavaFunctionImpl<String>(), Function<String, String>, NullableStringApplier`
+                // for `X : Join()`, and when the picked one is reached through Kotlin interfaces passing it on,
+                // declaring no member of the name, like `interface StringFunction : Function<String, String>` (#397),
+                // while a Kotlin member the joining class does not reach, named next to it by a class below, still competes
+                // when it takes null where the picked one does not, or the other way round, like the apply(x: String?)
+                // of `X : Join(), NullableStringApplier` for `Join : JavaFunctionImpl<String>(), Function<String, String>`,
+                // which kotlinc keeps apart from the one member of the join, which is not told
+
+                // whether the Kotlin member takes null at each position the function does, and only there
+                fun InheritedCandidate.takesNullAsIn(function: Member.Function): Boolean {
+                    val parameters = (member as Member.Function).function.valueParameters
+                    val others = function.function.valueParameters
+                    return parameters.size == others.size && parameters.indices.all { parameters[it].type.isNullable == others[it].type.isNullable }
+                }
+                // the classes along the path from the kmClass, the one reached last
+                fun classesAlong(path: List<Int>): List<String>? {
+                    var name = kmClass.name
+                    return path.map { index -> directSupertypes[name]?.getOrNull(index)?.also { name = it } ?: return null }
+                }
+                val parting = contributions.first().first.path.dropLast(1)
+                // the class joining the Java class and the picked one, or null of the kmClass itself
+                val joining = if (parting.isEmpty()) null else classesAlong(parting)?.last()
+                val isFirstDirectSupertype = contributions.first().let { (first, member) ->
+                    member === candidate && reach.path.size > parting.size && reach.path.take(parting.size) == parting &&
+                        (parting.isEmpty() || joining != null) &&
+                        classesAlong(reach.path)?.drop(parting.size)?.dropLast(1)?.all { through ->
+                            through !in javaClasses && walked.none { it.name == through } &&
+                                directSupertypes[through].orEmpty().count(::contributesMember) == 1
+                        } == true
+                }
                 val isCompeting = kotlinFunctions.any { kotlin ->
                     kotlin.arity() == candidate.arity() && related.values.any { members ->
                         members.any { it.overrides(kotlin) || kotlin.overrides(it) || it.isMergedWith(kotlin) || kotlin.isMergedWith(it) }
                     } && (
                         isPlatform || !isFirstDirectSupertype ||
+                            (joining != null && kotlin.name !in contributionOrderOf(joining) && !kotlin.takesNullAsIn(reached)) ||
                             (compareSpecificity(returnType, kotlin.member.returnType, supertypeNamesOf) ?: 0) <= 0
                         )
                 }
@@ -6171,6 +6409,31 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 if (reabstracting != null) Modality.ABSTRACT else modality
+            }
+            // a Kotlin member the method is merged with, implemented, or declared again, also by a Kotlin interface next to a Java one,
+            // like `X : JavaAbstractGet, GetAgain`, is an operator, as the compiler takes the operator modifier of the member contributed first,
+            // in the order of declaration of the direct supertypes, depth-first, see contributionOrderOf, also the ones of a Java class,
+            // its superclass first, like for `X : JavaGet(), Get`, unlike `X : Get, JavaGet()`, or `JavaJoin implements Get, JavaDefaultGet`,
+            // when it comes before the Kotlin member, and the ones it overrides, like the get of Get, which GetAgain declares again,
+            // contributed first for `Y : Get, X()`, so that the member is no operator then
+            if ((candidate.member as? Member.Function)?.function?.isOperator == true) {
+                val order = contributionOrderOf(kmClass.name)
+                fun orderOf(name: String) = if (name == kmClass.name) -1 else order[name] ?: Int.MAX_VALUE
+                val javaOrder = orderOf(candidate.name)
+                val merged = implementing + kotlinCandidates.filter { kotlin ->
+                    kotlin !in implementing && overriddenClosure(kotlin).any { it in candidate.overridden } &&
+                        !candidate.refines(kotlin, supertypeNamesOf)
+                }
+                // compared with every Kotlin member of the group merged, also of another branch, like the get of an unrelated
+                // OtherGet the Java method implements, next to the get of Get, contributed first for `Y : Get, X()`
+                // of `X : JavaOtherGet(), GetAgain`, and with the members they override
+                val group = (merged + kotlinCandidates.filter { candidate.isMergedWith(it) || it.isMergedWith(candidate) }).distinct()
+                val closure = group.flatMapTo(HashSet()) { overriddenClosure(it) }
+                // or with the first one of them, when an operator itself, like the operator get of Get, contributed first,
+                // merged with the get of OtherGet, no operator, which the Java method implements, an operator then too
+                val first = (kotlinCandidates.filter { it.key in closure } + group).minByOrNull { orderOf(it.name) }
+                val isFirstOperator = (first?.member as? Member.Function)?.function?.isOperator == true
+                if (first != null && (javaOrder < orderOf(first.name) || isFirstOperator)) merged.forEach { it.isJavaOperatorFirst = true }
             }
             // the implementation of a Java class wins over the declaration of a Java interface, also walked before it
             (implementing + redeclared).forEach {
@@ -6479,6 +6742,8 @@ internal class DefaultKotlinIntrospector(
         // whatever the order of the supertypes, or else the one of the lower rank, like contributed first, see listed
         fun isJavaClassMember(candidate: InheritedCandidate) =
             candidate.declarations is JavaClass && candidate.kmClass.kind != ClassKind.INTERFACE
+        fun isKotlinClassMember(candidate: InheritedCandidate) =
+            candidate.declarations !is JavaClass && candidate.declarations !is BuiltinClass && candidate.kmClass.kind != ClassKind.INTERFACE
         fun wins(a: InheritedCandidate, aIndex: Int, b: InheritedCandidate, bIndex: Int): Boolean =
             when (val specificity = a.compareReturnType(b, supertypeNamesOf)) {
                 null -> false
@@ -6692,9 +6957,12 @@ internal class DefaultKotlinIntrospector(
                 val head = groups[candidate] ?: return@forEach
                 // the method of a Java interface merged above a Java subclass, see mergedAbove, gives its form only,
                 // like the @NotNull String... to an acceptAll(a: Array<String>?), unlike its types, as the group listed
-                // inherits the ones of the members below it, like the method of a Java class implementing it on the JVM
+                // inherits the ones of the members below it, like the method of a Java class implementing it on the JVM,
+                // but not of a member of a Kotlin class, implementing it on the JVM, which takes its types like for the class
+                // joining them, like the List<Integer> of a Java interface the take(values: List<Int>) of an open Kotlin class,
+                // so that take(null) compiles, unlike the member of a Kotlin interface, which keeps its own types there
                 val isAbove = mergedAbove.any { it === head }
-                val picked = if (!isAbove || !head.isVarargLike(candidate)) head else {
+                val picked = if (!isAbove || !head.isVarargLike(candidate) || isKotlinClassMember(candidate) && !head.hasFlexibleNullableArray) head else {
                     ordered.firstOrNull { it !== head && groups[it] === head } ?: return@forEach
                 }
                 if (picked === candidate || candidate.jvmMethod != null || candidate.declarations is BuiltinClass ||
@@ -6748,6 +7016,34 @@ internal class DefaultKotlinIntrospector(
             // but below it only of members the compiler merges, not kept apart by the elements of their arrays, as given,
             // see InheritedCandidate.isKeptApartByGivenElementsFrom, like the go(T) given Array<String>? next to the @Nullable T...
             // given String, listed merged, whose form a Java subclass keeps
+            // or of the same form, both taking arrays, or varargs, of other types, where they differ, like the go(T) of a Java interface
+            // given Array<out String?> next to the go(String @NotNull []) of a Java class, so that go(null) compiles,
+            // but not of the members the compiler keeps apart by the nullability told, see isKeptApartByToldNullabilityFrom,
+            // nor of the ones which differ only by an array projected `out` where the Java one takes it invariant, see isOutOf,
+            // whose (out) the projection tells already, like the Array<out String?> given by a Kotlin class for a @Nullable String[],
+            // nor of a Java array of nullable elements, whose (out) an invariant Array<String?> would drop, see isFlexibleArrayAt,
+            // like the @Nullable String[] of a Java interface next to the String[] of a Java class, which an Array<String> is passed to
+            fun isTakingTypesOfSameForm(picked: InheritedCandidate, candidate: InheritedCandidate): Boolean {
+                if (picked.isKeptApartByGivenElementsFrom(candidate) || picked.isKeptApartByToldNullabilityFrom(candidate)) return false
+                // nor of a generic class reached along several paths, which may give it other type arguments, as kotlinc takes
+                // the ones of the first path, like the JI_G of `JIG_A, JI_G<Array<String?>>`, where JIG_A extends JI_G<String[]>,
+                // also through the same Java class passing its type parameter on, like JMid of `JIMG_A, JMid<Array<String?>>`
+                if (isReachedAlongSeveralPaths(picked.name)) return false
+                val parameters = (picked.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
+                val own = (candidate.effectiveMember as? Member.Function)?.function?.valueParameters ?: return false
+                if (parameters.size != own.size) return false
+                val differing = parameters.indices.filter { index ->
+                    val element = own[index].varargElementType
+                    val pickedElement = parameters[index].varargElementType
+                    !own[index].type.isOutOf(parameters[index].type) ||
+                        (element == null) != (pickedElement == null) || element != null && !element.isOutOf(pickedElement!!)
+                }
+                return differing.isNotEmpty() && differing.all { index ->
+                    (own[index].type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
+                        (parameters[index].type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
+                        !(picked.isFlexibleArrayAt(index) && parameters[index].type.arguments.singleOrNull()?.type?.isNullable == true)
+                }
+            }
             fun isPartingAtKotlinClass(a: InheritedCandidate, b: InheritedCandidate): Boolean {
                 val aReach = reaches(setOf(a.name)).firstOrNull() ?: return false
                 val bReach = reaches(setOf(b.name)).firstOrNull() ?: return false
@@ -6762,7 +7058,8 @@ internal class DefaultKotlinIntrospector(
                     (isJavaClassMember(candidate) ||
                         candidate.declarations is JavaClass && !picked.isKeptApartByGivenElementsFrom(candidate)) &&
                     picked.declarations is JavaClass && !isJavaClassMember(picked) &&
-                    !picked.isVarargLike(candidate) && picked.compareReturnType(candidate, supertypeNamesOf) == 0
+                    (!picked.isVarargLike(candidate) || isTakingTypesOfSameForm(picked, candidate)) &&
+                    picked.compareReturnType(candidate, supertypeNamesOf) == 0
                 ) {
                     candidate.takeTypesOf(picked)
                 }
@@ -6964,11 +7261,7 @@ internal class DefaultKotlinIntrospector(
                 val names = kotlinMembers.mapTo(LinkedHashSet()) { kotlin ->
                     (kotlin.member as Member.Function).function.valueParameters.map { it.name }
                 }
-                // nor when another listed member takes the same types, not to list two members alike,
-                // a member of its own on the JVM, told by its JVM signature, see inheritedMembers
-                val signature = java.effectiveMember.twinSignature(inheritingNames)
-                val isTwin = any { other -> other !== java && other.effectiveMember.twinSignature(inheritingNames) == signature }
-                if (isNoOverride || isTwin) return@forEach
+                if (isNoOverride) return@forEach
                 // while of names which disagree, the compiler lets a call name only the parameters they agree on,
                 // like the v of put(k: K, v: V) and put(q: K, v: V), the others named as by the first Kotlin member,
                 // see InheritedCandidate.ambiguousNamePositions
@@ -7014,18 +7307,133 @@ internal class DefaultKotlinIntrospector(
                     }
                     joined += overridden
                 } while (overridden.isNotEmpty())
-                val isJoined = merged.isNotEmpty() || directSupertypes[kmClass.name].orEmpty().count { supertype ->
+                // or of a generic class, whose members the compiler substitutes, also along a single path, like the put(r: T)
+                // of `RQ<T> : GQ<T>` overriding the put(q: T) of GQ for `X : RQ<Int>`, unlike the put(r: Int) of `RQ3 : GQ<Int>`
+                // and the internal functions of its signature, merged with it, like the internal put(i: T) of an abstract class
+                // given Int next to the put(t: T) of GenericPut<Int>, unlike an internal put(i: String), an overload,
+                // or overridden by them, counted like the members they override, so not along a single path,
+                // like the internal put(i: Int) of A4 overridden by the put(x: Int) of `B4 : A4()`, for `X : B4()`
+                val (overriddenInternal, mergedInternal) = internalFunctionNames
+                    .filter { (_, signature, names) -> signature == kotlin.signature && names.size == parameters.size }
+                    .partition { (className, _, _) -> joined.any { className.replace('/', '.') in supertypeNamesOf(it.name) } }
+                val isJoined = merged.isNotEmpty() || mergedInternal.isNotEmpty() || kotlin.kmClass.typeParameters.isNotEmpty() ||
+                    directSupertypes[kmClass.name].orEmpty().count { supertype ->
                     joined.any { it.name == supertype || it.name.replace('/', '.') in supertypeNamesOf(supertype) }
                 } > 1
-                if (!isJoined || joined.size < 2) return@forEach
+                val internalNames = (mergedInternal + overriddenInternal).map { it.third }
+                if (!isJoined || joined.size + internalNames.size < 2) return@forEach
                 kotlin.ambiguousNamePositions = parameters.indices.filterTo(HashSet()) { index ->
-                    joined.any { (it.member as Member.Function).function.valueParameters[index].name != parameters[index].name }
+                    joined.any { (it.member as Member.Function).function.valueParameters[index].name != parameters[index].name } ||
+                        internalNames.any { it[index] != parameters[index].name }
                 }
             }
             return this
         }
+        // the listed Kotlin functions are operators for the compiler when the member of their group K2 takes the status of is,
+        // see InheritedCandidate.contributedOperator: of the members merged with the listed one, or overridden by them,
+        // the one of the class reached first, depth-first in the order of declaration of the direct supertypes, see contributionOrderOf,
+        // when they all return the same type, also when it overrides that one, like the get of K, no operator, for `X : K, KRS`,
+        // or else, of Kotlin members returning types differing only in nullability, the one each class picks of the ones
+        // its direct supertypes contribute, of the most specific return type, the first one of them,
+        // like the operator get of KRS returning String, over the get of KS returning String?, for `X : KS, KRS`,
+        // but not when the first one is a method of a Java class, see InheritedCandidate.isJavaOperatorFirst,
+        // unless returning a primitive type on the JVM, see below, a hidden one,
+        // nor when they return other types, nor next to another listed member merged with them, which the compiler may group otherwise
+        fun List<InheritedCandidate>.withContributedOperators(): List<InheritedCandidate> {
+            if (declarations is JavaClass) return this
+            if (none { it.isJavaOperatorFirst } && walked.none { (it.member as? Member.Function)?.function?.isOperator == true }) return this
+            val order = contributionOrderOf(kmClass.name)
+            fun orderOf(name: String) = order[name] ?: Int.MAX_VALUE
+            fun InheritedCandidate.isRelatedTo(other: InheritedCandidate) =
+                overrides(other) || other.overrides(this) || isMergedWith(other) || other.isMergedWith(this)
+            fun InheritedCandidate.returnType() = (member as Member.Function).function.returnType
+            fun InheritedCandidate.isKotlin() = declarations !is JavaClass && declarations !is BuiltinClass && jvmMethod == null
+            // of the same classifier, nullability, and type arguments, also nested, see isSameIgnoringNullability
+            fun KmType.isExactly(other: KmType): Boolean = isNullable == other.isNullable && isSameIgnoringNullability(other) &&
+                arguments.zip(other.arguments).all { (argument, otherArgument) ->
+                    val type = argument.type
+                    val otherType = otherArgument.type
+                    type == null || otherType == null || type.isExactly(otherType)
+                }
+            forEach { listed ->
+                if (listed.member !is Member.Function || !listed.isKotlin()) return@forEach
+                val group = Collections.newSetFromMap(IdentityHashMap<InheritedCandidate, Boolean>()).also { it += listed }
+                val pending = ArrayDeque(listOf(listed))
+                while (pending.isNotEmpty()) {
+                    val member = pending.removeFirst()
+                    walked.forEach { other ->
+                        if (other !in group && other.member is Member.Function && member.isRelatedTo(other)) {
+                            group += other
+                            pending += other
+                        }
+                    }
+                }
+                if (any { it !== listed && it in group } || group.any { it.isHidden || it.declarations is BuiltinClass }) return@forEach
+                if (group.none { (it.member as Member.Function).function.isOperator } && !listed.isJavaOperatorFirst) return@forEach
+                // but not of a member returning a platform type, like a Kotlin member of a type parameter given by a Java class,
+                // or a Java method returning another nullability than the Kotlin members, like a @NotNull String next to String?,
+                // which the compiler ranks by specificity, not modelled here, keeping the member as without this rule
+                if (group.any { it.returnsPlatformType }) return@forEach
+                val kotlinReturns = group.filter { it.isKotlin() }.map { it.returnType() }
+                val returnType = kotlinReturns.first()
+                if (group.any { !it.isKotlin() && it.returnType().isNullable != returnType.isNullable }) return@forEach
+                if (kotlinReturns.all { it.isExactly(returnType) } && group.all { it.returnType().isSameIgnoringNullability(returnType) }) {
+                    val first = group.minBy { orderOf(it.name) }
+                    if (group.count { orderOf(it.name) == orderOf(first.name) } > 1) return@forEach
+                    val firstFunction = (first.member as Member.Function).function
+                    if (first.isKotlin()) {
+                        listed.contributedOperator = firstFunction.isOperator
+                    }
+                    // or a method of a Java class of the name and shape of an operator, see isJavaOperator, returning a primitive type
+                    // on the JVM, or void, which the Kotlin members return too, also when it implements none of them,
+                    // like the compareTo(String) of a Java class unrelated to the compareTo(s: String) of K for `X : JavaCompare(), K`,
+                    // unlike one returning a boxed type, like Integer, an Int! below the Int of the Kotlin members,
+                    // or a platform type, like a get(String) returning String!, as the compiler picks
+                    // the get(key: String) of K returning String then, the more specific
+                    val jvmReturn = first.jvmMethod?.signature?.descriptor?.let { AsmType.getReturnType(it).sort }
+                    if (first.declarations is JavaClass && firstFunction.isOperator && !returnType.isNullable &&
+                        jvmReturn != null && jvmReturn != AsmType.OBJECT && jvmReturn != AsmType.ARRAY && jvmReturn != AsmType.METHOD
+                    ) {
+                        listed.contributedOperator = true
+                    }
+                    return@forEach
+                }
+                // returning types differing only in nullability, of Kotlin members only
+                if (group.any { !it.isKotlin() } || !kotlinReturns.all { type ->
+                        type.isSameIgnoringNullability(returnType) && type.arguments.zip(returnType.arguments).all { (a, b) ->
+                            a.type == null || b.type == null || a.type!!.isExactly(b.type!!)
+                        }
+                    }
+                ) {
+                    return@forEach
+                }
+                val groupClassNames = group.mapTo(HashSet()) { it.name }
+                val picks = HashMap<String, InheritedCandidate?>()
+                var isUntold = false
+                // the member the class contributes, its own, or the one it picks, or null when it contributes none
+                fun pick(name: String, depth: Int): InheritedCandidate? {
+                    if (depth > 64) { isUntold = true; return null }
+                    if (name in picks) return picks[name]
+                    val own = group.filter { it.name == name }
+                    val picked = if (own.isNotEmpty()) {
+                        own.singleOrNull() ?: null.also { isUntold = true }
+                    } else {
+                        val contributed = directSupertypes[name].orEmpty()
+                            .filter { supertype -> supertype in groupClassNames || groupClassNames.any { it.replace('/', '.') in supertypeNamesOf(supertype) } }
+                            .mapNotNull { pick(it, depth + 1) }
+                        contributed.firstOrNull { !it.returnType().isNullable } ?: contributed.firstOrNull()
+                    }
+                    picks[name] = picked
+                    return picked
+                }
+                val picked = pick(kmClass.name, 0)
+                if (picked != null && !isUntold) listed.contributedOperator = (picked.member as Member.Function).function.isOperator
+            }
+            return this
+        }
         if (candidates.none { it.isHidden }) {
-            return withInheritedThroughApi(listed(notOverridden, isContributionOrdered = true).withoutCalledInstead()).namedByKotlinMembers()
+            return withInheritedThroughApi(listed(notOverridden, isContributionOrdered = true).withoutCalledInstead())
+                .namedByKotlinMembers().withContributedOperators()
         }
         val candidatesByClass = candidates.groupBy { it.name }
         val contributions = HashMap<Pair<String, InheritedCandidate>, List<InheritedCandidate>>()
@@ -7099,7 +7507,7 @@ internal class DefaultKotlinIntrospector(
                 }
                 .withoutCalledInstead(),
             isPickedOverHidden = { candidate -> contribution(kmClass.name, candidate).singleOrNull() === candidate }
-        ).namedByKotlinMembers()
+        ).namedByKotlinMembers().withContributedOperators()
     }
 
     /**
@@ -8123,6 +8531,10 @@ internal class DefaultKotlinIntrospector(
                     type.isSuspend && argument.isSuspend && type.withSuspendFunctionTypeClass() !== type &&
                         argument.withSuspendFunctionTypeClass() !== argument ->
                         accepts(type.asSuspendFunctionTypeClass(), argument.asSuspendFunctionTypeClass(), visited, isTypeArgument)
+                    // and a type of its own class already, like the SuspendFunction0<Unit> of List<suspend () -> Unit> as a Collection,
+                    // see supertypesOf, or a reference to a suspend function, like KSuspendFunction0<Unit>, its subtype, see #409
+                    type.isSuspend && !argument.isSuspend && type.withSuspendFunctionTypeClass() !== type ->
+                        accepts(type.asSuspendFunctionTypeClass(), argument, visited, isTypeArgument)
                     // an inner class of a class with type arguments, the same one, of an outer type accepting the one of the argument
                     type.outerType != null && !(
                         argumentClassifier.name == classifier.name &&
@@ -8201,6 +8613,15 @@ internal class DefaultKotlinIntrospector(
                     (type.classifier == AT_LEAST_CLASSIFIER && marked != null && isConvertedFromAnyOnly(marked))
             }
         }
+        // whether the parameter of this function, of a functional interface, takes every value of the function type of the extension,
+        // which Kotlin converts to it, like the lambdas, and the references, as of the function type of its abstract method,
+        // see samFunctionType, like `run(x: Runnable)` for `x: () -> Unit`, see #409, when it is of classes only, see isConcrete,
+        // not of a type parameter, nor standing for another type, like what a projection tells of a type argument of the class
+        fun acceptsConverted(type: KmType, shadowedType: KmType): Boolean {
+            if (!shadowedType.isLambdaConverted() || !type.isConcrete()) return false
+            val converted = samFunctionType(type)?.takeIf { it.isConcrete() } ?: return false
+            return accepts(converted, shadowedType, HashSet())
+        }
         return valueParameters.take(givenCount).zip(extension.valueParameters).all { (parameter, shadowed) ->
             val type = parameter.type
             isConverted = isConvertedTo(shadowed.type, extension.typeParameters)
@@ -8209,8 +8630,9 @@ internal class DefaultKotlinIntrospector(
                 isConverted -> convertedTypeArguments
                 else -> classTypeArguments
             }
+            val substituted = type.substituted(substitution)
             parameter.name == shadowed.name && parameter.varargElementType == null &&
-                accepts(type.substituted(substitution), shadowed.type, HashSet())
+                (accepts(substituted, shadowed.type, HashSet()) || acceptsConverted(substituted, shadowed.type))
         }
     }
 
@@ -8266,7 +8688,8 @@ internal class DefaultKotlinIntrospector(
      * like `bar.run { }` of `fun Bar.run(x: Runnable)` next to `fun <U : Runnable> run(x: U)`,
      * or `box.put { it.length }` of `fun Box<in (String) -> Unit>.put(x: (String) -> Unit)` next to `fun put(x: T)` of `class Box<T>`:
      * a function type, to which a lambda is typed, of its shape, and a reference adapted, like one returning a value to return `Unit`,
-     * a suspend function type, a functional interface, and any Java interface, which might be one, or a class which is not found,
+     * a suspend function type, a functional interface, and a Java interface which might be one, see [isNeverJavaFunctionalInterface],
+     * or a class which is not found,
      * or a type parameter which might stand for one of them, bounded by them, or by `Any`, only,
      * unlike any other class, like `String`, or `List<String>`, or a function reference type, like `KFunction0<Unit>`.
      */
@@ -8286,7 +8709,9 @@ internal class DefaultKotlinIntrospector(
                     name == ANY_CLASS_NAME -> false
                     name.replace('/', '.') == FUNCTION_CLASS_NAME -> true
                     else -> (builtinClasses[name] ?: loadKmClass(name))?.let { it.kind == ClassKind.INTERFACE && it.isFunInterface }
-                        ?: findClassByMetadataName(name)?.clazz?.let { reflectedValue(default = true) { it.isInterface } }
+                        ?: findClassByMetadataName(name)?.clazz?.let { clazz ->
+                            reflectedValue(default = true) { clazz.isInterface && !isNeverJavaFunctionalInterface(clazz) }
+                        }
                         ?: true
                 }
             }
@@ -8338,9 +8763,7 @@ internal class DefaultKotlinIntrospector(
         val clazz = findClassByMetadataName(name)?.clazz ?: return false
         return reflectedValue(default = false) {
             clazz.isInterface && clazz.interfaces.isEmpty() &&
-                clazz.methods.filter { java.lang.reflect.Modifier.isAbstract(it.modifiers) }.all { method ->
-                    method.genericParameterTypes.all { it is Class<*> }
-                }
+                javaAbstractMethods(clazz).all { method -> method.genericParameterTypes.all { it is Class<*> } }
         }
     }
 
@@ -8361,7 +8784,8 @@ internal class DefaultKotlinIntrospector(
      * as its supertype of the class of the [type], which no Kotlin metadata tells, or `null` if it has none:
      * `Function<R>`, like `Function<String>` of `() -> String`, or of `suspend () -> String`, see #376,
      * and of a function reference type also `KFunction<R>`, `KCallable<R>`, like of `KSuspendFunction0<String>`,
-     * and its function type, like `Function1<String, Unit>` of `KFunction1<String, Unit>`, of the shape of the [type],
+     * and its function type, like `Function1<String, Unit>` of `KFunction1<String, Unit>`, or `SuspendFunction0<Unit>`
+     * of `KSuspendFunction0<Unit>`, see #409, of the shape of the [type],
      * see [isFunctionTypeShapedLike], as a function reference is no lambda.
      * A function type returning `Unit` has none but `Function<*>` and `Function<Any?>`, as a reference to a function returning anything
      * is coerced to it, like `bar.on(::describe)` of `fun Bar.on(x: () -> Unit)`, while a `KFunction0<String>` is no `Function<Unit>`,
@@ -8383,7 +8807,7 @@ internal class DefaultKotlinIntrospector(
             isCoercedToUnit -> null
             typeName == FUNCTION_CLASS_NAME || (isReference && (typeName == KFUNCTION_CLASS_NAME || typeName == KCALLABLE_CLASS_NAME)) ->
                 classType(typeName.replace('.', '/')).also { it.arguments += told.arguments.last() }
-            isReference && !functionTypeClass.kind.isSuspend && typeName == FunctionTypeKind.FUNCTION.kotlinName(functionTypeClass.arity) ->
+            isReference && typeName == functionTypeClass.kind.functionTypeKind.kotlinName(functionTypeClass.arity) ->
                 classType(typeName.replace('.', '/')).also {
                     it.arguments += argument.arguments
                     it.annotations += type.annotations
@@ -8655,7 +9079,8 @@ internal class DefaultKotlinIntrospector(
             declarations !is JavaClass || (member as? Member.Function)?.function?.isShadowingJavaMethod != false
         } +
             inheritedCandidates(kmClass, declarations, name, apiClass, hidingExtensions = mutableListOf()).mapNotNull { candidate ->
-                candidate.member.takeUnless {
+                // an operator for the compiler, also when implemented by a Java method, see InheritedCandidate.isJavaOperatorFirst
+                candidate.operatorMember(candidate.member).takeUnless {
                     (candidate.declarations is JavaClass || (candidate.declarations is BuiltinClass && candidate.jvmMethod != null)) &&
                         (it as? Member.Function)?.function?.isShadowingJavaMethod == false
                 }
@@ -8688,7 +9113,8 @@ internal class DefaultKotlinIntrospector(
      * Not the ones of the `kotlin.*` and `java.*` packages, as the standard library lowers the priority of some of its extensions,
      * with an internal annotation, like `@LowPriorityInOverloadResolution`.
      * Not told is a call giving explicitly the type argument of the shadowed one, which reaches it,
-     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`.
+     * like `fin.describe<Sup>()` of `fun <T : Sup> T.describe()` next to `fun Fin.describe()`,
+     * nor two generic ones of which neither is more specific, ambiguous for kotlinc, so that a call of them does not compile.
      */
     @OptIn(ExperimentalContextParameters::class)
     private fun ListedExtensions.withoutLessSpecific(supertypes: ClassSupertypes, isOnlyCalledOnName: Boolean): ListedExtensions {
@@ -8878,7 +9304,8 @@ internal class DefaultKotlinIntrospector(
         scope: ApiClass
     ): List<KmFunction> = names.flatMap { name ->
         inheritedCandidates(kmClass, declarations, name, scope, hidingExtensions = mutableListOf()).mapNotNull { candidate ->
-            (candidate.member as? Member.Function)?.function?.takeUnless {
+            // an operator for the compiler, also when implemented by a Java method, see InheritedCandidate.isJavaOperatorFirst
+            (candidate.operatorMember(candidate.member) as? Member.Function)?.function?.takeUnless {
                 it.receiverParameterType != null || (candidate.declarations is BuiltinClass && candidate.jvmMethod != null) ||
                     (candidate.declarations is JavaClass && !it.isShadowingJavaMethod)
             }
@@ -9717,6 +10144,7 @@ internal class DefaultKotlinIntrospector(
         otherTypes: () -> List<KmType>
     ): Boolean {
         if (receiver == null || receiver.classifier is KmClassifier.TypeAlias) return true
+        if (hasUndeclarableExplicitTypeParameter(receiver, typeParameters, otherTypes)) return false
         return try {
             isCallableOnClass(receiver, typeParameters, returnType, otherTypes)
         } catch (_: TypeArgumentsTooDeep) {
@@ -9765,7 +10193,8 @@ internal class DefaultKotlinIntrospector(
                 // given each of the witnesses, see witnessed, also next to a function type, see #376,
                 // the extension callable when kotlinc infers its type parameters for one of them, which is not Nothing, see #366
                 if (!isInferredByCall && isNotModelled && isModelled && isBoundedByEachOther && !isWitness && kmClass.typeParameters.isNotEmpty()) {
-                    val isWitnessedCallable = witnessed(receiver, typeParameters.flatMap { it.upperBounds }, located, isFunctionTypeTold = true)
+                    val witnesses = witnessed(receiver, typeParameters.flatMap { it.upperBounds }, located, isFunctionTypeTold = true)
+                    val isWitnessedCallable = witnesses
                         .any { witnessed ->
                             val witnessedReached = witnessed.types[classReceiverIndexKey(receiver)]
                             // kotlinc failing on one of them, see TypeArgumentsTooDeep, tells nothing of the other ones
@@ -9777,6 +10206,24 @@ internal class DefaultKotlinIntrospector(
                                 }
                         }
                     if (isWitnessedCallable) return true
+                    // each type parameter of the class matched in an invariant position against a type of the receiver,
+                    // which is then the only type it can take, so that the extension is callable only when it is on that witness,
+                    // also when kotlinc fails on it, see TypeArgumentsTooDeep, see #399
+                    // the witnesses built from the pins, not looked up among the witnesses, which may lack one, like a nullable one,
+                    // see #423, each of them satisfying the bounds of the type parameters of the class, at least one,
+                    // and none of them not told, which might be the one callable
+                    val pinned = witnesses.takeIf { it.isNotEmpty() }?.let { pinnedTypeArguments(receiver, reached) }
+                    if (pinned != null) {
+                        var isAnyNotTold = false
+                        var isAnyBuilt = false
+                        val isPinnedCallable = pinned.asSequence()
+                            .mapNotNull { pinnedWitness(it, classReceiverIndexKey(receiver), witnesses) { isAnyNotTold = true } }
+                            .any { witness ->
+                                isAnyBuilt = true
+                                witness.isCallableOn(receiver, typeParameters, returnType, otherTypes)
+                            }
+                        if (!isPinnedCallable && isAnyBuilt && !isAnyNotTold) return false
+                    }
                 }
                 // a function type matched leniently, like before #319, where the inference of type parameters
                 // bounded by each other is not modelled, like next to Nothing, or with a value parameter referring to one
@@ -9797,6 +10244,146 @@ internal class DefaultKotlinIntrospector(
             }
             is KmClassifier.TypeAlias -> true
         }
+    }
+
+    /**
+     * The types each type parameter of the class can only take for the [receiver] of an extension to be matched against
+     * the single one of the [reached] supertypes, as matched in an invariant position against a type of the receiver
+     * referring to no type parameter, like `DeepComparable` for `V` of `DeepPair<V, V>` against `DeepPair<T, DeepComparable>`,
+     * also within an invariant type argument, like the `MutableList<V>` of `DeepPair<MutableList<V>, V>`, see #399,
+     * as nullable, like `DeepComparable?` against `DeepPair<T, DeepComparable?>`,
+     * and up to the nullability where it is definitely not nullable, or a platform type, like `V & Any`, or `V!` of a Java supertype,
+     * against `DeepComparable`, either `DeepComparable` or `DeepComparable?`, each such combination a substitution, see #423,
+     * or `null` unless each type parameter of the class the supertype refers to is pinned so, to one type which is not `Nothing`,
+     * the other ones, like the unused `W` of `DeepPair<V, V>`, telling nothing of the match,
+     * or when the pins contradict each other, which [isCallableOn] tells otherwise.
+     * A type parameter matched nullable there, like `V?`, a type nested in a platform type, like the `V!` of `(Mutable)List<V!>!`,
+     * or one of a projected type argument, does not pin it, as another type might match.
+     */
+    private fun ClassSupertypes.pinnedTypeArguments(receiver: KmType, reached: List<KmType>): List<Map<Int, KmType>>? {
+        val supertype = reached.singleOrNull() ?: return null
+        val ids = kmClass.typeParameters.mapTo(HashSet()) { it.id }
+        // the types each pinned type parameter can take, by their structures
+        val pinned = HashMap<Int, Map<String, KmType>>()
+        // whether nothing contradicts a pin
+        fun pin(expected: KmType, actual: KmType, variance: KmVariance): Boolean {
+            if (expected.flexibleTypeUpperBound != null || expected.platformMarkers != 0 || actual.platformMarkers != 0) return true
+            val actualClassifier = actual.classifier
+            if (actualClassifier is KmClassifier.TypeParameter) {
+                // but not a V & Any given for a type parameter of Java, (V & Any)!, which kotlinc matches like a platform type,
+                // while a type given for V makes it not nullable, like String of String & Any, see substituted
+                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids || actual.isNullable ||
+                    (actual.isDefinitelyNonNull && actual.flexibleTypeUpperBound != null)
+                ) {
+                    return true
+                }
+                val name = (expected.classifier as? KmClassifier.Class)?.name ?: return true
+                if (name == NOTHING_CLASS_NAME || !expected.refersOnlyTo { false }) return true
+                val types = if (actual.isDefinitelyNonNull || actual.flexibleTypeUpperBound != null) {
+                    // V & Any is a type, not nullable, for V of either it or its nullable type,
+                    // and V! for V of either it, a platform type then, which kotlinc matches like a nullable one too, or its nullable type
+                    if (expected.isNullable) return false
+                    val nullable = expected.copy().also { it.isNullable = true }
+                    val notNullable = if (actual.isDefinitelyNonNull) expected else expected.copy().also {
+                        it.flexibleTypeUpperBound = KmFlexibleTypeUpperBound(nullable, typeFlexibilityId = null)
+                    }
+                    listOf(notNullable, nullable)
+                } else {
+                    listOf(expected)
+                }
+                // by their structures up to the flexibility, a platform type X! and X being the same type argument X,
+                // kept as the platform type, matching like both, see #423
+                fun KmType.key() = copy().also { it.flexibleTypeUpperBound = null }.structureKey()
+                val keyed = types.associateBy { it.key() }
+                val previous = pinned[actualClassifier.id]
+                val merged = if (previous == null) keyed else previous.filterKeys { it in keyed }.mapValues { (key, type) ->
+                    if (type.flexibleTypeUpperBound != null) type else keyed.getValue(key)
+                }
+                pinned[actualClassifier.id] = merged
+                return merged.isNotEmpty()
+            }
+            if (actual.flexibleTypeUpperBound != null) return true
+            val name = (actualClassifier as? KmClassifier.Class)?.name ?: return true
+            if ((expected.classifier as? KmClassifier.Class)?.name != name || expected.arguments.size != actual.arguments.size) return true
+            val variances = declaredVariances(name)?.takeIf { it.size == actual.arguments.size } ?: return true
+            return expected.arguments.indices.all { index ->
+                val expectedArgument = expected.arguments[index]
+                val actualArgument = actual.arguments[index]
+                val expectedType = expectedArgument.type ?: return@all true
+                val actualType = actualArgument.type ?: return@all true
+                if (expectedArgument.variance != KmVariance.INVARIANT || actualArgument.variance != KmVariance.INVARIANT) return@all true
+                pin(expectedType, actualType, variance.compose(variances[index]))
+            }
+        }
+        if (!pin(receiver, supertype, KmVariance.OUT)) return null
+        val referred = ids.filterTo(HashSet()) { id -> !supertype.refersOnlyTo { it != id } }
+        if (referred.isEmpty() || pinned.keys != referred) return null
+        // not past MAX_WITNESSES combinations, like of many type parameters each a platform type, see #423
+        if (pinned.values.fold(1L) { count, types -> if (count > MAX_WITNESSES) count else count * types.size } > MAX_WITNESSES) return null
+        return pinned.entries.fold(listOf(emptyMap())) { substitutions, (id, types) ->
+            substitutions.flatMap { substitution -> types.values.map { substitution + (id to it) } }
+        }
+    }
+
+    /**
+     * These supertypes with the types of the [substitution] given for the type parameters of the class it pins,
+     * see [pinnedTypeArguments], a witness, see [witnessed], or `null` when they do not satisfy the bounds of these type parameters,
+     * also when telling it fails, see [TypeArgumentsTooDeep], as told of the not nullable type of a platform type,
+     * or, when such a bound refers to another type parameter of the class, like `W` of `V : W`,
+     * the one of the [witnesses] of the same supertypes of the [key], which are of neither nullable nor platform types.
+     * The [notTold] ones, `null` too, are a nullable type, or a platform type, without such a witness, see #423,
+     * and a nullable type whose violation of nullable bounds is not told otherwise, like `String?` of `V : Comparable<V>?`.
+     */
+    private fun ClassSupertypes.pinnedWitness(
+        substitution: Map<Int, KmType>,
+        key: String,
+        witnesses: List<ClassSupertypes>,
+        notTold: () -> Unit
+    ): ClassSupertypes? {
+        val pinnedTypeParameters = kmClass.typeParameters.filter { it.id in substitution }
+        // a bound which is just a type parameter of the class the supertype does not refer to, of no bounds but Any?,
+        // like W of V : W, which can be the type V is pinned to, satisfies it, see #423
+        val freeIds = kmClass.typeParameters.filter { typeParameter ->
+            typeParameter.id !in substitution && typeParameter.upperBounds.all { it.isNullableAny() }
+        }.mapTo(HashSet()) { it.id }
+        fun KmType.isFree() = (classifier as? KmClassifier.TypeParameter)?.id in freeIds
+        if (pinnedTypeParameters.any { typeParameter ->
+                typeParameter.upperBounds.any { bound -> !bound.isFree() && !bound.refersOnlyTo { it in substitution } }
+            }
+        ) {
+            val pinnedReached = types[key]?.map { it.substituted(substitution).structureKey() }
+            val witness = substitution.values.takeIf { types -> types.none { it.isNullable || it.flexibleTypeUpperBound != null } }?.let {
+                witnesses.firstOrNull { witnessed -> witnessed.types[key]?.map { it.structureKey() } == pinnedReached }
+            }
+            return witness ?: null.also { notTold() }
+        }
+        val matcher = ReceiverMatcher(this, emptyList(), receiverTypeParameterId = null, self = kmClass.name)
+        fun KmType.plain() = copy().also { it.isNullable = false; it.flexibleTypeUpperBound = null }
+        // the bounds checked with the not nullable types, as kotlinc checks a platform type, and then the nullable ones
+        fun isSatisfied(given: Map<Int, KmType>) = pinnedTypeParameters.all { typeParameter ->
+            typeParameter.upperBounds.filterNot { it.isFree() }.all { bound ->
+                try {
+                    matcher.isToldSubtype(given.getValue(typeParameter.id), bound.substituted(given))
+                } catch (_: TypeArgumentsTooDeep) {
+                    false
+                }
+            }
+        }
+        if (!isSatisfied(substitution.mapValues { (_, type) -> type.plain() })) return null
+        if (substitution.values.any { it.isNullable }) {
+            // a nullable type violating a bound which is not nullable, or else telling it
+            if (pinnedTypeParameters.any { typeParameter ->
+                    substitution.getValue(typeParameter.id).isNullable && typeParameter.upperBounds.any { !it.isNullable && it.classifier is KmClassifier.Class }
+                }
+            ) {
+                return null
+            }
+            if (!isSatisfied(substitution.mapValues { (_, type) -> if (type.isNullable) type else type.plain() })) return null.also { notTold() }
+        }
+        val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substituted(substitution) } }
+        return ClassSupertypes(
+            kmClass, names, witnessedTypes, supertypesOfSupertypes, supertypesOfJavaTypes, isWitness = true, located = located
+        )
     }
 
     /**
@@ -9879,7 +10466,10 @@ internal class DefaultKotlinIntrospector(
      * like `List<String>` of `Map<List<T>, T>` for `Map<V, String>`, see #386, up to [MAX_WITNESS_TYPES],
      * each type parameter given each of them, or, when the combinations are more than [MAX_WITNESSES],
      * each of the first ones, as many as can be combined, and all of them the same one of the others,
-     * as far as they satisfy the bounds of the type parameters, like only `Nothing` of `V : List<V>`.
+     * as far as they satisfy the bounds of the type parameters, like only `Nothing` of `V : List<V>`,
+     * and, of more types than [MAX_WITNESS_TYPES], also each combination of the ones satisfying the bounds of each type parameter
+     * which refer to no type parameter, when these are not more than [MAX_WITNESSES], so that a type derived from the receiver
+     * is a witness next to the many types a bound refers to, like `List<String>` next to `W : Pair<Comparable<A>, Comparable<B>>`, see #411.
      * `Nothing` does not count as a type argument of the class itself, see #366, but stands for a type which can be declared,
      * like `interface X : List<X>, Comparable<X>`, told by [isDeclarableFor], also for a type parameter passed through Java,
      * the platform type `V!`, as kotlinc takes `X!` like `X`, while not all the shapes it takes `Nothing` in for `Nothing!`.
@@ -9960,11 +10550,18 @@ internal class DefaultKotlinIntrospector(
                 .filter { it.refersOnlyTo { false } }
         }
         // the ones derived from the receiver last, not to push a type of a bound past MAX_WITNESS_TYPES
-        val candidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + receiverDerivedTypes())
+        val derivedTypes = receiverDerivedTypes()
+        val allCandidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + derivedTypes)
             .distinctBy { it.structureKey() }
+        val candidates = allCandidates.take(MAX_WITNESS_TYPES)
+        // the ones past MAX_WITNESS_TYPES, the ones derived from the receiver first, so that the many types of the bounds,
+        // like of W : Pair<Comparable<A>, Pair<Comparable<B>, …>>, leave room for them, see #411,
+        // given only to the type parameters whose bounds referring to no type parameter they satisfy
+        val overflowCandidates = allCandidates.drop(MAX_WITNESS_TYPES)
+            .sortedBy { candidate -> derivedTypes.none { it.structureKey() == candidate.structureKey() } }
             .take(MAX_WITNESS_TYPES)
         // told once for these candidates, like the witnesses, as the supertypes they are matched with are the same
-        return witnessed.getOrPut(candidates.joinToString(" ") { it.structureKey() }) {
+        return witnessed.getOrPut((candidates + overflowCandidates).joinToString(" ") { it.structureKey() }) {
             // the classes the supertypes, and the witnesses, refer to, other than the built-in types
             fun KmType.classNames(): List<String> =
                 listOfNotNull((classifier as? KmClassifier.Class)?.name?.takeIf { it !in builtinClasses }) +
@@ -9976,7 +10573,7 @@ internal class DefaultKotlinIntrospector(
             val resolvesOwnSignature by lazy(LazyThreadSafetyMode.NONE) {
                 find(kmClass.name)?.clazz?.let { resolvesGenericSignature(it) } == true
             }
-            val isAnnotatedByJava = ((reached + candidates).flatMapTo(LinkedHashSet()) { it.classNames() } + kmClass.name).any { name ->
+            fun isAnnotatedByJava(types: List<KmType>) = (types.flatMapTo(LinkedHashSet()) { it.classNames() } + kmClass.name).any { name ->
                 annotatingJavaSupertypeArguments.getOrPut(name) {
                     // also one which cannot be loaded, like one kotlin-reflect fails on, see #362,
                     // found by its located name when relocated with the class, like by shading, see ClassDeclarations.located,
@@ -9987,7 +10584,7 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
             }
-            if (isAnnotatedByJava) return@getOrPut emptyList()
+            if (isAnnotatedByJava(reached + candidates)) return@getOrPut emptyList()
             // as many of the first ones as can be combined, at least one,
             // counted only up to past MAX_WITNESSES, not to overflow, like 8^21 of 21 type parameters
             var combined = candidates.size
@@ -9998,17 +10595,29 @@ internal class DefaultKotlinIntrospector(
             }
             val same = candidates.asSequence().drop(combined).map { witness -> typeParameters.associate { it.id to witness } }
             val matcher = ReceiverMatcher(this, emptyList(), receiverTypeParameterId = null, self = kmClass.name)
-            (combinations + same)
+            fun satisfiesBounds(witness: KmType, bounds: List<KmType>, substitution: Map<Int, KmType>) =
+                // no witness when kotlinc fails to tell whether it satisfies the bound, see TypeArgumentsTooDeep, see #376
+                try {
+                    bounds.all { matcher.isToldSubtype(witness, it.substituted(substitution)) }
+                } catch (_: TypeArgumentsTooDeep) {
+                    false
+                }
+            // each type parameter given also the candidates past MAX_WITNESS_TYPES, see #411, as far as they satisfy its bounds
+            // referring to no type parameter, when all of these can be combined, also with the other candidates
+            val overflowCombinations = overflowCandidates.takeUnless { it.isEmpty() || isAnnotatedByJava(it) }?.let { overflow ->
+                val given = typeParameters.map { typeParameter ->
+                    val closedBounds = typeParameter.upperBounds.filter { bound -> bound.refersOnlyTo { false } }
+                    (candidates + overflow).filter { satisfiesBounds(it, closedBounds, emptyMap()) }
+                }
+                val count = given.fold(1L) { count, witnesses -> if (count > MAX_WITNESSES) count else count * witnesses.size }
+                if (count > MAX_WITNESSES) return@let null
+                typeParameters.zip(given).fold(sequenceOf(emptyMap<Int, KmType>())) { substitutions, (typeParameter, witnesses) ->
+                    substitutions.flatMap { substitution -> witnesses.asSequence().map { substitution + (typeParameter.id to it) } }
+                }.filter { substitution -> substitution.values.any { witness -> overflow.any { it === witness } } }
+            }.orEmpty()
+            (combinations + same + overflowCombinations)
                 .filter { substitution ->
-                    typeParameters.all { typeParameter ->
-                        val witness = substitution.getValue(typeParameter.id)
-                        // no witness when kotlinc fails to tell whether it satisfies the bound, see TypeArgumentsTooDeep, see #376
-                        try {
-                            typeParameter.upperBounds.all { matcher.isToldSubtype(witness, it.substituted(substitution)) }
-                        } catch (_: TypeArgumentsTooDeep) {
-                            false
-                        }
-                    }
+                    typeParameters.all { typeParameter -> satisfiesBounds(substitution.getValue(typeParameter.id), typeParameter.upperBounds, substitution) }
                 }
                 .map { substitution ->
                     val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substituted(substitution) } }
@@ -10054,14 +10663,22 @@ internal class DefaultKotlinIntrospector(
         } catch (_: Exception) {
             return false
         }
-        // the one of the descriptor of the metadata, or, as relocating rewrites the descriptor, the only one of as many parameters
+        // the one of the descriptor of the metadata, or, as relocating rewrites the descriptor, the only one of as many parameters,
+        // or, of several ones, the only one of the same descriptor but for the packages of the classes, which relocating rewrites, see #411
         val parameterCount = AsmType.getArgumentTypes(jvmSignature.descriptor).size
+        val sameCount = methods.filter { AsmType.getArgumentTypes(it.second).size == parameterCount }
         val method = methods.singleOrNull { it.second == jvmSignature.descriptor }
-            ?: methods.singleOrNull { AsmType.getArgumentTypes(it.second).size == parameterCount }
+            ?: sameCount.singleOrNull()
+            ?: relocatedDescriptorKey(jvmSignature.descriptor).let { key -> sameCount.singleOrNull { relocatedDescriptorKey(it.second) == key } }
             ?: return false
         val classNames = signatureClassNames(method.third ?: method.second) ?: return false
         return classNames.any { findClassByBinaryName(it.replace('/', '.')) == null }
     }
+
+    // the method descriptor with the classes named by their simple names, which relocating, like by shading, does not rewrite,
+    // like (Ljava/util/Map;LAbsent;)V of (Ljava/util/Map;Lshaded/com/example/Absent;)V, see namesMissingClass
+    private fun relocatedDescriptorKey(descriptor: String): String =
+        descriptor.replace(Regex("L[^;<]*/([^/;<]+);")) { "L${it.groupValues[1]};" }
 
     /**
      * Whether a type can be declared for each type parameter of the class of the given [ids], given `Nothing` as a witness,
@@ -10075,6 +10692,8 @@ internal class DefaultKotlinIntrospector(
      * of the class, like `List<V>` of `JavaList<V>` of `List<JavaList<V>>` for `List<List<T>>`,
      * no final class which is no subclass of the others, nor a class no type of another module can extend, see [isOnlyDeclaredOtherThan],
      * nor two classes which are not interfaces, neither of them a subclass of the other, see [isEmptyIntersectionOfClasses],
+     * nor one a supertype of other type arguments than another one of the same generic class, which kotlinc rejects,
+     * but for a contravariant one satisfied by a supertype, like the `Comparable<Leaf>` of `Leaf` for a `Comparable<V>` of a `V : Leaf`, see #411,
      * nor a `CharSequence`, and a `List` of an element which is no supertype of `Char`, like of itself,
      * whose `get(index: Int)` clash, like for `V : CharSequence` of `Map<V, V>` as a `Map<T, List<T>>`,
      * unlike a `List<Char>`, or a `Collection<V>`.
@@ -10148,24 +10767,40 @@ internal class DefaultKotlinIntrospector(
         }
         // the type arguments of the supertypes of each class it is a subtype of, by the names of their classes,
         // the type parameter standing for it, like V of Comparable<V>, as SELF_TYPE_ARGUMENT, but none referring to another one,
-        // of the type parameters of the classes which are not covariant, as a subtype of List<CharSequence> can be a List<itself>
-        fun supertypeArgumentsOf(type: KmType, selfIds: Set<Int>): List<Pair<String, String>> {
+        // of the type parameters of the classes which are not covariant, as a subtype of List<CharSequence> can be a List<itself>,
+        // and the one of a contravariant type parameter of a class of a single one, like Comparable<Leaf>, of a supertype of the type,
+        // one of the [selfNames] of the classes it is a subtype of, as such a supertype is the Comparable<itself> too, see #411,
+        // and, [withCovariant], also the ones of the covariant type parameters
+        fun supertypeArgumentsOf(type: KmType, selfIds: Set<Int>, selfNames: Set<String>, withCovariant: Boolean = false): List<Pair<String, String>> {
             val name = (type.classifier as? KmClassifier.Class)?.name ?: return emptyList()
             fun key(supertype: KmType): String? {
                 val variances = declaredVariances((supertype.classifier as? KmClassifier.Class)?.name ?: return null)
                     ?.takeIf { it.size == supertype.arguments.size } ?: return null
                 val keys = ArrayList<String>()
                 supertype.arguments.forEachIndexed { index, argument ->
-                    if (variances[index] == KmVariance.OUT) return@forEachIndexed
+                    if (variances[index] == KmVariance.OUT && !withCovariant) return@forEachIndexed
                     val argumentType = argument.type?.takeIf { argument.variance == KmVariance.INVARIANT } ?: return null
                     keys += when (val classifier = argumentType.classifier) {
                         is KmClassifier.TypeParameter -> if (classifier.id in selfIds && !argumentType.isNullable) SELF_TYPE_ARGUMENT else return null
-                        else -> if (argumentType.refersOnlyTo { false }) argumentType.structureKey() else return null
+                        is KmClassifier.Class -> when {
+                            !argumentType.refersOnlyTo { false } -> return null
+                            // of a class of no type arguments, as a Comparable<Comparable<DeepComparable>> is not of any Comparable, see #376
+                            variances.size == 1 && variances[index] == KmVariance.IN && argumentType.arguments.isEmpty() &&
+                                (classifier.name == ANY_CLASS_NAME || selfNames.any { isOf(it, classifier.name) }) ->
+                                argumentType.structureKey() + SELF_SATISFYING_SUFFIX
+                            else -> argumentType.structureKey()
+                        }
+                        is KmClassifier.TypeAlias -> if (argumentType.refersOnlyTo { false }) argumentType.structureKey() else return null
                     }
                 }
                 return keys.joinToString(",")
             }
             val own = listOfNotNull(key(type)?.let { name.replace('/', '.') to it })
+            // of a type of type arguments, like Collection<V> of Set<V>, or Iterable<String> of Collection<String>,
+            // substituted, only of the covariant ones too
+            if (withCovariant && type.arguments.isNotEmpty()) return own + supertypesOfSupertype(name).types.keys.flatMap { supertypeName ->
+                supertypesOf(type, supertypeName).orEmpty().mapNotNull { supertype -> key(supertype)?.let { supertypeName to it } }
+            }
             if (!type.refersOnlyTo { false }) return own
             return own + supertypesOfSupertype(name).types.flatMap { (supertypeName, types) ->
                 types.mapNotNull { supertype -> supertype.takeIf { it.refersOnlyTo { false } }?.let { key(it) }?.let { supertypeName to it } }
@@ -10175,12 +10810,26 @@ internal class DefaultKotlinIntrospector(
             val names = requiring.types.mapNotNullTo(LinkedHashSet()) { (type, _) -> (type.classifier as? KmClassifier.Class)?.name }
             // a supertype of other type arguments than another one of the same generic class, which kotlinc rejects ("has inconsistent values"),
             // like Comparable<V> of V : Comparable<V>, and Comparable<Comparable<DeepComparable>> of DeepComparable, see #376
-            val supertypeArguments = requiring.types.flatMap { (type, isOfExtension) ->
-                supertypeArgumentsOf(type, if (isOfExtension) requiring.aliases else setOf(id))
+            fun argumentsOfSupertypes(withCovariant: Boolean) = requiring.types
+                .flatMap { (type, isOfExtension) ->
+                    supertypeArgumentsOf(type, if (isOfExtension) requiring.aliases else setOf(id), names, withCovariant)
+                }
+                .filter { (_, arguments) -> arguments.isNotEmpty() }
+                .groupBy({ it.first }, { it.second }).values
+            // the type itself of a contravariant one, like Comparable<V>, satisfied by a Comparable<Leaf> of a supertype Leaf, see #411
+            fun isInconsistent(arguments: List<String>): Boolean {
+                val distinct = arguments.distinct()
+                val given = if (distinct.any { it.endsWith(SELF_SATISFYING_SUFFIX) }) distinct - SELF_TYPE_ARGUMENT else distinct
+                return given.map { it.removeSuffix(SELF_SATISFYING_SUFFIX) }.distinct().size > 1
             }
-            isEmptyIntersectionOfClasses(names) || names.any { isOnlyDeclaredOtherThan(it, names) } ||
-                supertypeArguments.filter { (_, arguments) -> arguments.isNotEmpty() }
-                    .groupBy({ it.first }, { it.second }).values.any { it.distinct().size > 1 } ||
+            // but not when a type argument of another one, also of a covariant type parameter, is inconsistent,
+            // like the List<V> of V : List<V> next to the List<Leaf> of Leaf : List<Leaf>, Comparable<Leaf>
+            fun isInconsistentSupertypes(): Boolean {
+                val arguments = argumentsOfSupertypes(withCovariant = false)
+                if (arguments.none { it.distinct().size > 1 }) return false
+                return arguments.any { isInconsistent(it) } || argumentsOfSupertypes(withCovariant = true).any { isInconsistent(it) }
+            }
+            isEmptyIntersectionOfClasses(names) || names.any { isOnlyDeclaredOtherThan(it, names) } || isInconsistentSupertypes() ||
                 (names.any { isOf(it, CHAR_SEQUENCE_CLASS_NAME) } && requiring.types.any { (type, isOfExtension) ->
                     isListClashingWithCharSequence(type, if (isOfExtension) requiring.aliases else setOf(id))
                 })
@@ -10378,21 +11027,106 @@ internal class DefaultKotlinIntrospector(
      * unless it is a subtype of all of them, nor a class extending it, like of a sealed class, or interface,
      * as kotlinc rejects extending one from another module, but through its sealed subclasses,
      * nor of a final class, an enum class, an object, nor of a class whose constructors are all private, see #386,
-     * unless it declares nested classes, which might extend it, while one whose constructors are internal is not told,
+     * unless a nested class which is not private, also an inner one, extends it, and can be extended in turn, see #411,
+     * also of a Java class, see [isOnlyDeclaredOtherThanAsJava], while one whose constructors are internal is not told,
      * as a public open subclass its module declares, which no index tells, makes it extendable, like `abstract class Sub : Base()`,
      * as far as the classes can be loaded, while a final class of the [names] which is no subtype of the others is told
      * by [isEmptyIntersectionOfClasses] anyway.
      */
     private fun ClassSupertypes.isOnlyDeclaredOtherThan(metadataName: String, names: Set<String>, depth: Int = 0): Boolean {
         if (names.all { isSubclass(metadataName, it) }) return false
-        val declared = findClassByMetadataName(metadataName)?.kmClass ?: return false
+        val found = findClassByMetadataName(metadataName) ?: return false
+        val declared = found.kmClass ?: return isOnlyDeclaredOtherThanAsJava(found, metadataName, names, depth)
+        // the nested classes, also the ones nested in them, but the private ones, and the ones nested in them
+        fun visibleNestedClasses(outer: String, kmClass: KmClass, nestingDepth: Int): List<String> =
+            if (nestingDepth >= MAX_SEALED_DEPTH) emptyList() else kmClass.nestedClasses.flatMap { simpleName ->
+                val name = "$outer.$simpleName"
+                val nested = findClassByMetadataName(name)?.kmClass
+                when {
+                    // one which cannot be loaded might extend it
+                    nested == null -> listOf(name)
+                    // but an internal, or a protected, one, which a public subclass of its module might extend,
+                    // like a Java one, as the internal constructors, see #411
+                    nested.visibility in PRIVATE_VISIBILITIES -> emptyList()
+                    else -> listOf(name) + visibleNestedClasses(name, nested, nestingDepth + 1)
+                }
+            }
         return when {
             declared.modality == Modality.SEALED ->
                 depth < MAX_SEALED_DEPTH && declared.sealedSubclasses.all { isOnlyDeclaredOtherThan(it, names, depth + 1) }
             declared.kind == ClassKind.INTERFACE || declared.kind == ClassKind.ANNOTATION_CLASS -> false
             declared.kind != ClassKind.CLASS || declared.modality == Modality.FINAL -> true
-            else -> declared.nestedClasses.isEmpty() && declared.constructors.isNotEmpty() &&
-                declared.constructors.all { it.visibility in PRIVATE_VISIBILITIES }
+            // of private constructors only, extended only within the class, like by its nested classes, see #411,
+            // so only through a nested subclass which is not private, and which a type of it can extend in turn,
+            // also an inner one, which a public subclass of its module, given an outer instance, might extend, see #411
+            else -> declared.constructors.isNotEmpty() && declared.constructors.all { it.visibility in PRIVATE_VISIBILITIES } &&
+                depth < MAX_SEALED_DEPTH && visibleNestedClasses(metadataName, declared, nestingDepth = 0).all { nested ->
+                    val nestedClass = findClassByMetadataName(nested)?.let { it.kmClass ?: it.javaClassHeader }
+                    nestedClass != null && (!isSubclass(nested, metadataName) || isOnlyDeclaredOtherThan(nested, names, depth + 1))
+                }
+        }
+    }
+
+    /**
+     * Whether no type which can be declared, also in its package, is a subtype of the Java class [found] by the given [metadataName],
+     * and of all the classes of the [names], see [isOnlyDeclaredOtherThan]: a final class, or an enum one,
+     * or one of private constructors only, but through a nested subclass which is not private, also an inner one, see #411,
+     * as far as they can be reflected.
+     */
+    private fun ClassSupertypes.isOnlyDeclaredOtherThanAsJava(found: FoundClass, metadataName: String, names: Set<String>, depth: Int): Boolean {
+        val clazz = found.clazz ?: return false
+        return reflectedValue(default = false) {
+            when {
+                clazz.isInterface || clazz.isAnnotation -> false
+                Modifier.isFinal(clazz.modifiers) || clazz.isEnum -> true
+                // but the synthetic one javac for Java 8 adds for the nested classes to call a private one, see #411
+                else -> clazz.declaredConstructors.filterNot { it.isSynthetic }.all { Modifier.isPrivate(it.modifiers) } && depth < MAX_SEALED_DEPTH &&
+                    javaNestedClassesOf(clazz, nestingDepth = 0).all { nested ->
+                        !clazz.isAssignableFrom(nested) || isOnlyDeclaredOtherThan(kotlinClassName(nested), names, depth + 1)
+                    }
+            }
+        }
+    }
+
+    // the nested classes of a Java class, also the ones nested in them, but not the private ones, nor the ones nested in them
+    private fun javaNestedClassesOf(clazz: Class<*>, nestingDepth: Int): List<Class<*>> =
+        if (nestingDepth >= MAX_SEALED_DEPTH) emptyList() else clazz.declaredClasses
+            .filterNot { Modifier.isPrivate(it.modifiers) }
+            .flatMap { listOf(it) + javaNestedClassesOf(it, nestingDepth + 1) }
+
+    /**
+     * Whether no type which can be declared, see [isOnlyDeclaredOtherThan], is a subtype of all the [types], told by their classes,
+     * as `Nothing`, or `Nothing?`, does not count, see #366, like no subtype of a sealed class of another module and `CharSequence`,
+     * unless a subclass of the classpath is one, see #427, while the class of a single type is a type itself.
+     */
+    private fun ClassSupertypes.isUndeclarableIntersection(types: List<KmType>): Boolean {
+        val names = types.mapNotNullTo(LinkedHashSet()) { (it.classifier as? KmClassifier.Class)?.name }
+        return NOTHING_CLASS_NAME in names || names.any { isOnlyDeclaredOtherThan(it, names) }
+    }
+
+    /**
+     * Whether a type parameter of an extension which only a type argument given explicitly tells, like `W` of `x.ext<_, W>()`,
+     * neither the [receiver], nor the [otherTypes], nor a bound of a type parameter they tell, see [ReceiverMatcher.CallInference],
+     * can be given no type other than `Nothing`, which does not count, like an inferred one, see #427,
+     * like `W : Nothing`, or `W` of `W : SealedOfAnotherModule, W : CharSequence`, see [isUndeclarableIntersection],
+     * while one bounded by another type parameter is not told.
+     */
+    private fun ClassSupertypes.hasUndeclarableExplicitTypeParameter(
+        receiver: KmType,
+        typeParameters: List<KmTypeParameter>,
+        otherTypes: () -> List<KmType>
+    ): Boolean {
+        if (typeParameters.isEmpty()) return false
+        val told = HashSet(typeParameterIdsReferredBy(listOf(receiver) + otherTypes(), typeParameters))
+        do {
+            val bounded = typeParameters.filter { typeParameter ->
+                typeParameter.id !in told && typeParameter.upperBounds.any { bound -> !bound.refersOnlyTo { it !in told } }
+            }
+        } while (told.addAll(bounded.map { it.id }))
+        return typeParameters.any { typeParameter ->
+            typeParameter.id !in told && typeParameter.upperBounds.isNotEmpty() &&
+                typeParameter.upperBounds.all { it.classifier is KmClassifier.Class } &&
+                isUndeclarableIntersection(typeParameter.upperBounds)
         }
     }
 
@@ -10536,14 +11270,17 @@ internal class DefaultKotlinIntrospector(
     /**
      * A position a type parameter of a class, of the given [id], is matched in, see `ReceiverMatcher.isClassTypeParameterTyped`,
      * against the [type] of the extension, in a position of the [variance], used there as the [use] tells,
-     * unless the type it takes there is not [isTold], like against a type parameter of the extension.
+     * unless the type it takes there is not [isTold], like against a type parameter of the extension,
+     * matched while the bounds are checked when [isOfBounds], whose types of the class take the place of the type parameters
+     * of the extension, see `ReceiverMatcher.satisfiesBounds`.
      */
     private class ClassTypeParameterPosition(
         val id: Int,
         val type: KmType,
         val variance: KmVariance,
         val use: ClassTypeParameterUse,
-        val isTold: Boolean = true
+        val isTold: Boolean = true,
+        val isOfBounds: Boolean = false
     )
 
     /**
@@ -10827,10 +11564,13 @@ internal class DefaultKotlinIntrospector(
          * also of a type parameter bounding it, like of `W`, is not checked in contravariant, and covariant, positions alone,
          * as the type it takes is not told then.
          * Matched against the types referring to type parameters of the extension, in invariant positions,
-         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable].
+         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable],
+         * and matched against a type parameter of the extension which an invariant position pins to `Nothing`,
+         * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing].
          */
         private fun isClassTypeParameterTyped(): Boolean {
             if (!isUnifiable()) return false
+            if (classTypeParameterTypes.any { it.isPinnedToNothing() }) return false
             val told = classTypeParameterTypes.filter { it.isTold }
             if (told.isEmpty()) return true
             // whether each type parameter of the class is matched only against types referring to no type parameter,
@@ -10898,9 +11638,11 @@ internal class DefaultKotlinIntrospector(
                                 (position.use == ClassTypeParameterUse.NOT_NULLABLE || position.use == ClassTypeParameterUse.NOT_NULLABLE_PLATFORM)
                         } -> false
                     // Nothing does not count as a type it takes, see #366, so that a type other than Nothing is a subtype
-                    // of the upper ones, and of the bounds of classes, like no Int of V : CharSequence, unless a lower one tells it
+                    // of the upper ones, and of the bounds of classes, like no Int of V : CharSequence, unless a lower one tells it,
+                    // and one which can be declared, like no subtype of a sealed class of another module, see #427
                     candidates == null && lower.all { it.isNothingClass } &&
-                        (upper.any { it.isNothingClass } || isEmptyIntersection(upper + classBoundsOf(id))) -> false
+                        (upper.any { it.isNothingClass } || isEmptyIntersection(upper + classBoundsOf(id)) ||
+                            supertypes.isUndeclarableIntersection(upper + classBoundsOf(id))) -> false
                     candidates == null -> lower.all { subtype ->
                         upper.all { isSubtypeAsTold(subtype, it) } &&
                             comparableBounds.all { bound -> isSubtypeAsTold(subtype, bound.substituted(mapOf(id to subtype))) } &&
@@ -11027,9 +11769,10 @@ internal class DefaultKotlinIntrospector(
                     resolved.arguments.any { argument -> argument.type?.let { occurs(key, it, isResolvedExtension) } == true }
             }
 
-            // the key of the nullability of the type, or null when not told, like of a platform type
+            // the key of the nullability of the type, or null when not told, like of a platform type,
+            // but for one made nullable, like V!? of T? for T of V!, which is V?, see #403
             private fun KmType.nullabilityKey(isExtension: Boolean): Long? {
-                if (flexibleTypeUpperBound != null || platformMarkers and (JAVA_RAW or JAVA_ERASURE or JAVA_INEXACT_ERASURE) != 0) return null
+                if ((flexibleTypeUpperBound != null && !isNullable) || platformMarkers and (JAVA_RAW or JAVA_ERASURE or JAVA_INEXACT_ERASURE) != 0) return null
                 return when (classifier) {
                     is KmClassifier.Class -> if (isNullable) UNIFIED_NULLABLE else UNIFIED_NOT_NULLABLE
                     is KmClassifier.TypeAlias -> null
@@ -11050,11 +11793,12 @@ internal class DefaultKotlinIntrospector(
                 }
             }
 
-            // whether this type parameter has a bound of a class which is not nullable, like T : Any, or V : Comparable<V>
+            // whether this type parameter has a bound of a class which is not nullable, like T : Any, or V : Comparable<V>,
+            // or a definitely not nullable one, like U : T & Any, see #403
             private fun KmType.isBoundedByNotNullableClass(isExtension: Boolean): Boolean {
                 val id = (classifier as KmClassifier.TypeParameter).id
                 val typeParameter = if (isExtension) typeParameters[id] else classTypeParametersInScope[id]
-                return typeParameter?.upperBounds.orEmpty().any { it.classifier is KmClassifier.Class && !it.isNullable }
+                return typeParameter?.upperBounds.orEmpty().any { (it.classifier is KmClassifier.Class || it.isDefinitelyNonNull) && !it.isNullable }
             }
 
             private fun unifyNullability(type: KmType, isExtension: Boolean, other: KmType, isOtherExtension: Boolean) {
@@ -11088,8 +11832,8 @@ internal class DefaultKotlinIntrospector(
              * also through the type parameters bounding them, like `T` of `U : T`, but for `Nothing`, a subtype of any type,
              * and the nullable types the nullable subtypes of a type parameter, like `String?` of `T` in a covariant position,
              * also of the type parameters bounding it, and not nullable the subtypes of a not nullable one, like of `T : Any`.
-             * The classes of platform types, which may be the mutable collections, and of Java, which may be built-in types,
-             * tell nothing.
+             * The classes of platform types, which may be the mutable collections, tell nothing,
+             * while a JDK class named in Kotlin, like `java.util.AbstractList`, tells its class, as for the unifier, see #403.
              * The type parameters of the class take the types of the positions telling them, see [isClassTypeParameterTyped],
              * and a type other than `Nothing`, or `Nothing?`, which does not count as a type argument making an extension callable,
              * see #366: a subtype other than `Nothing`, or else a type of a class which is a subtype of all the classes of its supertypes,
@@ -11109,7 +11853,7 @@ internal class DefaultKotlinIntrospector(
                 // of a suspend function type the class of its own, like SuspendFunction0 of suspend () -> String, see matchesAtDepth,
                 // as the types unified are, not the function type of one more parameter it is stored as
                 fun KmType.toldClassName(): String? = (withSuspendFunctionTypeClass().classifier as? KmClassifier.Class)?.name
-                    ?.takeIf { flexibleTypeUpperBound == null && !it.startsWith("java/") }
+                    ?.takeIf { flexibleTypeUpperBound == null }
                 variables.forEach { (typeParameter, isExtension) ->
                     val type = typeParameterType(typeParameter.id)
                     val root = type.root(isExtension)
@@ -11151,9 +11895,10 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 // a type parameter of the class in a covariant position of one of the extension is a subtype of it,
-                // like V of Map<V, V> of T of Map<T?, T>, nullable then, and a supertype in a contravariant one, see #382
+                // like V of Map<V, V> of T of Map<T?, T>, nullable then, and a supertype in a contravariant one, see #382,
+                // but for the positions of the bounds checked, whose types are no types of the extension, like the equations
                 val subtyping = classTypeParameterTypes.mapNotNull { position ->
-                    if (position.isTold || position.variance == KmVariance.INVARIANT || position.type.variableKey(isExtension = true) == null) {
+                    if (position.isTold || position.isOfBounds || position.variance == KmVariance.INVARIANT || position.type.variableKey(isExtension = true) == null) {
                         return@mapNotNull null
                     }
                     val classType = typeParameterType(position.id).takeIf { it.variableKey(isExtension = false) != null } ?: return@mapNotNull null
@@ -11351,12 +12096,30 @@ internal class DefaultKotlinIntrospector(
             }
         }
 
+        // the type parameters of the class, and of its outer classes, which are not nullable, like V : Any, or V : W of W : Any
+        private val notNullableClassTypeParameters by lazy(LazyThreadSafetyMode.NONE) {
+            notNullableTypeParameters(classTypeParametersInScope.values.toList())
+        }
+
+        // whether this type parameter of the class is never nullable, like V & Any, or V of V : Any, but for a platform type
+        private fun KmType.isNeverNullableClassTypeParameter(): Boolean {
+            val id = (classifier as? KmClassifier.TypeParameter)?.id ?: return false
+            return !isNullable && flexibleTypeUpperBound == null && id in classTypeParametersInScope &&
+                (isDefinitelyNonNull || id in notNullableClassTypeParameters)
+        }
+
         // whether this not nullable type of the extension is a class, or a type parameter bounded only by not nullable classes,
         // or one used as definitely not nullable, like T & Any
-        private fun KmType.isNeverNullable(): Boolean = when (val classifier = classifier) {
+        private fun KmType.isNeverNullable(depth: Int = 0): Boolean = when (val classifier = classifier) {
             is KmClassifier.Class -> true
+            // also bounded by a definitely not nullable type, like U of U : T & Any, see #403,
+            // or by a type parameter which is never nullable, like U of U : W, W : Any, see #427
             is KmClassifier.TypeParameter -> isDefinitelyNonNull || typeParameters[classifier.id]?.upperBounds.orEmpty().let { bounds ->
-                bounds.isNotEmpty() && bounds.all { it.classifier is KmClassifier.Class && !it.isNullable }
+                (bounds.isNotEmpty() && bounds.all { it.classifier is KmClassifier.Class && !it.isNullable }) ||
+                    bounds.any { it.isDefinitelyNonNull && !it.isNullable } ||
+                    (depth < typeParameters.size && bounds.any { bound ->
+                        bound.classifier is KmClassifier.TypeParameter && !bound.isNullable && bound.isNeverNullable(depth + 1)
+                    })
             }
             is KmClassifier.TypeAlias -> false
         }
@@ -11854,6 +12617,23 @@ internal class DefaultKotlinIntrospector(
             ) {
                 return matches(expectedType, actualType, KmVariance.INVARIANT, isStrict)
             }
+            // of an invariant type parameter, kotlinc takes Nothing of the class as the same type argument as out Nothing,
+            // and the other way round, Any? as in Any?, and in Nothing as out Any?, as it captures them, see alternativeProjectionOf, #403,
+            // pinning a type parameter of the extension to Nothing, but where the types it is inferred from are compared, see typeMatcher,
+            // or while the bounds are checked, a type parameter of the class it makes only Nothing not counting, see isPinnedToNothing, #427
+            if (declaredVariance == KmVariance.INVARIANT && actual.type != null) {
+                alternativeProjectionOf(actualVariance, actualType)?.let { (alternativeVariance, alternativeType) ->
+                    val composed = variance.compose(expectedVariance)
+                    if (alternativeVariance == expectedVariance && (!alternativeType.isNothing || !expectedType.isNullable) &&
+                        (!alternativeType.isNothing || composed == KmVariance.OUT ||
+                            (!isRememberingTypesMatched && boundsChecked.isEmpty() &&
+                                typeParameterIdsReferredBy(listOf(expectedType), typeParameters.values.toList())
+                                    .all { it in typeParameters && it != receiverTypeParameterId }))
+                    ) {
+                        return matches(expectedType, alternativeType, composed, isStrict)
+                    }
+                }
+            }
             if (variance == KmVariance.INVARIANT) {
                 // a star projection of an invariant type parameter, the same as in Nothing, and as out Any?, either way
                 if (declaredVariance != KmVariance.INVARIANT) return false
@@ -11879,6 +12659,19 @@ internal class DefaultKotlinIntrospector(
             } else {
                 matches(expectedType, bound, variance.compose(containing), isStrict)
             }
+        }
+
+        // the type argument of an invariant type parameter kotlinc takes as the same as the one of the variance and the type, see argumentMatches,
+        // like Nothing as out Nothing, and the other way round, Any? as in Any?, and in Nothing as out Any?,
+        // but not out Any? as in Nothing, which kotlinc takes as the same only for some types, like T & Any of in T & Any
+        private fun alternativeProjectionOf(variance: KmVariance, type: KmType): Pair<KmVariance, KmType>? = when {
+            type.flexibleTypeUpperBound != null || type.platformMarkers != 0 -> null
+            type.isNothing && variance == KmVariance.OUT -> KmVariance.INVARIANT to type
+            type.isNothing && variance == KmVariance.INVARIANT -> KmVariance.OUT to type
+            type.isNothing && variance == KmVariance.IN -> STAR
+            type.isNullableAny() && variance == KmVariance.IN -> KmVariance.INVARIANT to type
+            type.isNullableAny() && variance == KmVariance.INVARIANT -> KmVariance.IN to type
+            else -> null
         }
 
         /**
@@ -11980,6 +12773,10 @@ internal class DefaultKotlinIntrospector(
                     (!actual.isNullable || variance == KmVariance.IN || expected.isNullable || expected.isSubstitutedPlatformType() ||
                         (expected.flexibleTypeUpperBound != null && expected.classifier is KmClassifier.Class && isClassTypeParameterTold) ||
                         !expected.isNeverNullable()) &&
+                    // nor is a nullable type, like T?, or String?, in a contravariant position, a subtype of one of the class
+                    // which is never nullable, like V & Any, also of @NotNull V of Java, or V of V : Any, see #403
+                    (variance != KmVariance.IN || !expected.isNullable || expected.flexibleTypeUpperBound != null ||
+                        boundsChecked.isNotEmpty() || !actual.isNeverNullableClassTypeParameter()) &&
                     // nor is the type parameter of a class bounded by a class a type of an unrelated class,
                     // like V : Comparable<V> no List<T>, in an invariant, or a contravariant, position
                     (variance == KmVariance.OUT || isClassOfClassTypeParameter(expected, actual)) &&
@@ -11990,13 +12787,15 @@ internal class DefaultKotlinIntrospector(
                         // used as it is, like V?, telling the nullability against a type parameter of the extension, see isBoundedConsistently
                         if (position == null || !expected.refersToNoTypeParameter()) {
                             (actual.classifier as? KmClassifier.TypeParameter)?.let {
+                                // a platform type made nullable, like V!? of T?, being V?, see classTypeParameterPositionOf
                                 val use = when {
-                                    actual.flexibleTypeUpperBound != null -> ClassTypeParameterUse.PLATFORM
                                     actual.isNullable -> ClassTypeParameterUse.NULLABLE
+                                    actual.flexibleTypeUpperBound != null -> ClassTypeParameterUse.PLATFORM
                                     actual.isDefinitelyNonNull -> ClassTypeParameterUse.NOT_NULLABLE
                                     else -> ClassTypeParameterUse.PLAIN
                                 }
-                                classTypeParameterTypes += ClassTypeParameterPosition(it.id, expected, variance, use, isTold = false)
+                                classTypeParameterTypes +=
+                                    ClassTypeParameterPosition(it.id, expected, variance, use, isTold = false, isOfBounds = boundsChecked.isNotEmpty())
                             }
                         }
                     }
@@ -12254,17 +13053,21 @@ internal class DefaultKotlinIntrospector(
             if (boundsChecked.isEmpty()) constrainedBy += Triple(id, actual, variance)
             if (isCollecting) return true
             val others = inferred.getOrPut(id) { mutableListOf() }
+            val typeMatcherPositions = if (others.isEmpty()) 0 else typeMatcher.classTypeParameterTypes.size
+            // whether the subtype is a subtype of the supertype, see typeMatcher, matched the other way round too,
+            // telling the types a type parameter of the class in the supertype takes, see pinsClassTypeParameterToNothingSince
+            fun isSubtypeMatched(subtype: KmType, supertype: KmType): Boolean =
+                typeMatcher.matches(supertype, subtype, KmVariance.OUT, isStrict) && typeMatcher.tellsPositions(subtype, supertype, KmVariance.IN, isStrict)
             val isInferred = others.all { (other, otherVariance) ->
                 if (variance == KmVariance.INVARIANT && otherVariance == KmVariance.INVARIANT) {
-                    typeMatcher.matches(other, actual, KmVariance.INVARIANT, isStrict)
+                    typeMatcher.matches(other, actual, KmVariance.INVARIANT, isStrict) &&
+                        typeMatcher.tellsPositions(actual, other, KmVariance.INVARIANT, isStrict)
                 } else {
                     // a subtype of the other one, unless either of them is contravariant, or covariant, respectively
-                    (variance == KmVariance.IN || otherVariance == KmVariance.OUT ||
-                        typeMatcher.matches(other, actual, KmVariance.OUT, isStrict)) &&
-                        (variance == KmVariance.OUT || otherVariance == KmVariance.IN ||
-                            typeMatcher.matches(actual, other, KmVariance.OUT, isStrict))
+                    (variance == KmVariance.IN || otherVariance == KmVariance.OUT || isSubtypeMatched(actual, other)) &&
+                        (variance == KmVariance.OUT || otherVariance == KmVariance.IN || isSubtypeMatched(other, actual))
                 }
-            }
+            } && (others.isEmpty() || !typeMatcher.pinsClassTypeParameterToNothingSince(typeMatcherPositions))
             // the same type in a position of the same variance tells nothing more
             if (others.none { (other, otherVariance) -> otherVariance == variance && other.hasSameStructure(actual) }) {
                 others += actual to variance
@@ -12272,6 +13075,45 @@ internal class DefaultKotlinIntrospector(
                 if (isInferringFromBounds) typesInferredFromBounds += actual
             }
             return isInferred && satisfiesBounds(id, actual, variance, isStrict)
+        }
+
+        // whether this position of a type parameter of the class, covariant, or invariant, against a type parameter of the extension
+        // which an invariant position makes Nothing, or Nothing?, makes it only Nothing, or Nothing?, which does not count, see #366,
+        // like V of W2p<MutableList<Nothing>, V> for W2p<MutableList<T>, T>, where V is a subtype of T, see #427
+        private fun ClassTypeParameterPosition.isPinnedToNothing(): Boolean {
+            if (isTold || isOfBounds || id == UNTOLD_TYPE_PARAMETER_ID || variance == KmVariance.IN) return false
+            val expected = (type.classifier as? KmClassifier.TypeParameter)?.id
+                ?.takeIf { it in typeParameters && it != receiverTypeParameterId } ?: return false
+            // also through the type parameters bounding it, like T of U : T, of which it is a subtype too,
+            // the same Nothing, or a subtype of Nothing?, like T & Any of MutableList<T & Any> for MutableList<out Nothing>
+            return (boundingClosures[expected].orEmpty() + expected).any { pinned ->
+                pinned != receiverTypeParameterId &&
+                    inferred[pinned].orEmpty().any { (type, variance) -> variance != KmVariance.OUT && type.isNothingClass }
+            }
+        }
+
+        // matches the expected type, against the actual one referring to a type parameter of the class, only for the positions
+        // it tells, see pinsClassTypeParameterToNothingSince, forgotten when it is not matched, always true,
+        // telling nothing else, like whether what is not told was matched, see isUntold
+        private fun tellsPositions(expected: KmType, actual: KmType, variance: KmVariance, isStrict: Boolean): Boolean {
+            if (actual.refersOnlyTo { false }) return true
+            val count = classTypeParameterTypes.size
+            val wasUntold = isUntold
+            if (!matches(expected, actual, variance, isStrict)) {
+                while (classTypeParameterTypes.size > count) classTypeParameterTypes.removeAt(classTypeParameterTypes.lastIndex)
+            }
+            isUntold = wasUntold
+            return true
+        }
+
+        // whether a type parameter of the class can only be Nothing, or Nothing?, by a position matched since the given count of them,
+        // which does not count, see #366, like V of MutableList<V> compared with MutableList<out Nothing>,
+        // both of which a type parameter of the extension is inferred from, see infer, #427
+        private fun pinsClassTypeParameterToNothingSince(count: Int): Boolean = (count until classTypeParameterTypes.size).any { index ->
+            val position = classTypeParameterTypes[index]
+            position.isTold && position.id != UNTOLD_TYPE_PARAMETER_ID && classTypeParameterConstraintOf(position).let { constraint ->
+                constraint?.candidates?.all { it.isNothingClass } == true || constraint?.upper?.isNothingClass == true
+            }
         }
 
         /**
@@ -14514,21 +15356,27 @@ internal class DefaultKotlinIntrospector(
     /**
      * The function type of the abstract method of the functional interface of the [type], see [isConstructedInsteadOf],
      * which Kotlin converts a lambda, a function reference, and a value of a function type to,
-     * like `() -> Unit` of `Runnable`, or of `fun interface Task { fun run() }`, of no type parameters,
+     * like `() -> Unit` of `Runnable`, or of `fun interface Task { fun run() }`, or `(String) -> Unit` of `Task<String>` of
+     * `fun interface Task<T> { fun run(t: T) }`, of the type arguments substituted, invariant ones only,
      * or `null` if it is not one, like an interface which is no fun interface, or its abstract method is not told:
-     * of a Java interface, of a method which is not generic, taking only primitive types, and returning one, or nothing, whose types are no platform types,
-     * of a Kotlin fun interface, declaring it, extending `Any` only, without a receiver, context parameters, or type parameters.
+     * of a Java interface, see [javaSamFunctionType],
+     * of a Kotlin fun interface, also of type parameters, declaring it, extending `Any` only,
+     * the method of no receiver, context parameters, or type parameters of its own.
      */
     private fun samFunctionType(type: KmType): KmType? {
         val name = (type.classifier as? KmClassifier.Class)?.name ?: return null
-        if (type.arguments.isNotEmpty() || FunctionTypeClass.of(name.replace('/', '.')) != null) return null
+        if (FunctionTypeClass.of(name.replace('/', '.')) != null) return null
         fun functionType(parameters: List<KmType>, returnType: KmType) =
             classType(FunctionTypeKind.FUNCTION.metadataName(parameters.size)).also { functionType ->
                 (parameters + returnType).mapTo(functionType.arguments) { KmTypeProjection(KmVariance.INVARIANT, it) }
             }
+        // the type arguments of the type, by the positions of the type parameters, invariant ones only, as given
+        val typeArguments = type.arguments.map { projection ->
+            projection.type?.takeIf { projection.variance == KmVariance.INVARIANT } ?: return null
+        }
         val kmClass = builtinClasses[name] ?: loadKmClass(name)
         if (kmClass != null) {
-            if (kmClass.kind != ClassKind.INTERFACE || !kmClass.isFunInterface || kmClass.typeParameters.isNotEmpty() ||
+            if (kmClass.kind != ClassKind.INTERFACE || !kmClass.isFunInterface || kmClass.typeParameters.size != typeArguments.size ||
                 kmClass.supertypes.any { (it.classifier as? KmClassifier.Class)?.name != ANY_CLASS_NAME }
             ) {
                 return null
@@ -14540,22 +15388,103 @@ internal class DefaultKotlinIntrospector(
             ) {
                 return null
             }
-            return functionType(abstract.valueParameters.map { it.type }, abstract.returnType)
+            // like (String) -> Unit of `fun interface Task<T> { fun run(t: T) }` given as Task<String>
+            val substitution = kmClass.typeParameters.map { it.id }.zip(typeArguments).toMap()
+            return functionType(abstract.valueParameters.map { it.type.substituted(substitution) }, abstract.returnType.substituted(substitution))
         }
         val clazz = findClassByMetadataName(name)?.clazz ?: return null
-        return reflectedValue(default = null) {
-            if (!clazz.isInterface || clazz.typeParameters.isNotEmpty()) return@reflectedValue null
-            val method = clazz.methods.filter { method ->
-                Modifier.isAbstract(method.modifiers) &&
-                    runCatching { Any::class.java.getMethod(method.name, *method.parameterTypes) }.isFailure
-            }.singleOrNull() ?: return@reflectedValue null
-            // a generic method, to which Kotlin converts no lambda
-            if (method.typeParameters.isNotEmpty()) return@reflectedValue null
-            fun Class<*>.primitiveType() = JAVA_PRIMITIVE_TYPE_NAMES[this.name]?.let { classType(it) }
-            val parameters = method.parameterTypes.map { it.primitiveType() ?: return@reflectedValue null }
-            functionType(parameters, method.returnType.primitiveType() ?: return@reflectedValue null)
-        }
+        return reflectedValue(default = null) { javaSamFunctionType(clazz, typeArguments)?.let { (parameters, returnType) -> functionType(parameters, returnType) } }
     }
+
+    /**
+     * The types of the parameters, and the return type, of the abstract method of the Java functional interface, the [clazz],
+     * given the [typeArguments], see [samFunctionType], or `null` if it is not told to be one, like of a generic method,
+     * to which Kotlin converts no lambda, also of no parameters, like `<T> void run()`, see #409.
+     * The same method inherited from several interfaces, like `run()` of `JAB extends JA, JB`, is one,
+     * of the most specific return type, but of no types of the type variables then, and only when the joined methods
+     * agree on the nullability of their types, as K2 types it by the one telling it, like `() -> String` of `String get()`
+     * joined with `@NotNull String get()`, see #409.
+     * A platform type, like the `String!` of `void run(String)`, is the type of the most values it is converted from:
+     * not nullable as a parameter, nullable as the return type, like of `(String) -> Unit`, or `() -> String?`,
+     * but the platform types of a JDK class, of a method overriding another one, and of a method a Kotlin interface declares,
+     * whose nullability might be told otherwise, are of the nullability which the conversion accepts anyway, see [toKmJavaFunction],
+     * nullable as a parameter, not nullable as the return type, unless they nest other types, like `List<String>`, which are not told then,
+     * while a type nested in a platform type, like the `String!` of `List<String!>`, is of either nullability.
+     */
+    private fun javaSamFunctionType(clazz: Class<*>, typeArguments: List<KmType>): Pair<List<KmType>, KmType>? {
+        if (!clazz.isInterface || clazz.typeParameters.size != typeArguments.size) return null
+        val abstract = javaAbstractMethods(clazz)
+        val first = abstract.firstOrNull() ?: return null
+        // a generic method, to which Kotlin converts no lambda
+        if (abstract.any { it.typeParameters.isNotEmpty() || it.name != first.name || !it.parameterTypes.contentEquals(first.parameterTypes) }) {
+            return null
+        }
+        val method = if (abstract.size == 1) first else {
+            if (abstract.any { it.declaringClass.typeParameters.isNotEmpty() }) return null
+            abstract.firstOrNull { candidate -> abstract.all { it.returnType.isAssignableFrom(candidate.returnType) } } ?: return null
+        }
+        // the type variables of the clazz only, which the type arguments are given for
+        if (method.declaringClass != clazz && method.declaringClass.typeParameters.isNotEmpty()) return null
+        val scope = ReflectedTypeParameters(clazz.typeParameters.withIndex().associate { (index, typeVariable) -> typeVariable.name to index })
+        // the types of each of the joined methods, which K2 merges by the nullability one of them tells, see #409
+        val joined = abstract.map { javaSamTypes(it, scope) ?: return null }
+        val (parameters, returnType) = joined[abstract.indexOf(method)]
+        val isAgreed = joined.all { (otherParameters, otherReturnType) ->
+            otherParameters.map { it.structureKey() } == parameters.map { it.structureKey() } &&
+                otherReturnType.isNullable == returnType.isNullable &&
+                (otherReturnType.classifier != returnType.classifier || otherReturnType.structureKey() == returnType.structureKey()) &&
+                (otherReturnType.classifier == returnType.classifier || (otherReturnType.arguments.isEmpty() && returnType.arguments.isEmpty()))
+        }
+        if (!isAgreed) return null
+        val substitution = typeArguments.withIndex().associate { (index, type) -> index to type }
+        return parameters.map { it.substituted(substitution) } to returnType.substituted(substitution)
+    }
+
+    /**
+     * The types of the parameters, and the return type, of the abstract [method] of a Java functional interface,
+     * see [javaSamFunctionType], of the type variables of its class in the [scope], or `null` if they are not told.
+     */
+    private fun javaSamTypes(method: Method, scope: ReflectedTypeParameters): Pair<List<KmType>, KmType>? {
+        val function = method.toKmJavaFunction(scope, isFinalClass = false)
+        val declaring = method.declaringClass
+        val isPlatformTold = !declaring.isJdkClass && !declaring.isAnnotationPresent(Metadata::class.java) &&
+            declaring.interfaces.none { overridesIn(it, method) }
+        // the nested types, which the nullability of either side might not be told for then
+        if (!isPlatformTold && (function.valueParameters.map { it.type } + function.returnType).any { it.arguments.isNotEmpty() }) return null
+        fun KmType.converted(position: Int?): KmType {
+            val isPlatform = isPlatformTold && !javaNullabilityTold(method, position)("")
+            return if (isPlatform) copy().also { it.isNullable = position == null } else this
+        }
+        return function.valueParameters.mapIndexed { position, parameter -> parameter.type.converted(position) } to
+            function.returnType.converted(position = null)
+    }
+
+    // the abstract methods of the Java interface, but the ones of the public methods of Object, like equals(Object) of Comparator,
+    // the one of a functional interface, see javaSamFunctionType
+    private fun javaAbstractMethods(clazz: Class<*>): List<Method> = clazz.methods.filter { method ->
+        Modifier.isAbstract(method.modifiers) && runCatching { Any::class.java.getMethod(method.name, *method.parameterTypes) }.isFailure
+    }
+
+    /**
+     * Whether the Java interface, the [clazz], is surely no functional interface, see [isConvertedTo], so that no lambda,
+     * nor a function reference, is converted to it: one of no abstract methods, see [javaAbstractMethods],
+     * of abstract methods of different names, or numbers of parameters, or whose only abstract method is generic,
+     * like `<T> void run(int)`, or `<T> void run()`, see #409,
+     * unlike one of the methods of a Kotlin interface, which might have bodies not told on the JVM, like of `DefaultImpls`,
+     * or of the same name and number of parameters, which an override of a generic method might merge into one, see [javaSamFunctionType].
+     */
+    private fun isNeverJavaFunctionalInterface(clazz: Class<*>): Boolean {
+        val abstract = javaAbstractMethods(clazz)
+        val first = abstract.firstOrNull() ?: return true
+        if (abstract.any { it.declaringClass.isAnnotationPresent(Metadata::class.java) }) return false
+        if (abstract.any { it.name != first.name || it.parameterCount != first.parameterCount }) return true
+        return abstract.all { it.typeParameters.isNotEmpty() }
+    }
+
+    // whether a method of the name, and of the number of parameters, of the method is declared by the interface, or its superinterfaces
+    private fun overridesIn(type: Class<*>, method: Method): Boolean =
+        type.declaredMethods.any { it.name == method.name && it.parameterCount == method.parameterCount } ||
+            type.interfaces.any { overridesIn(it, method) }
 
     private fun formatSupertypes(
         kmClass: KmClass,
@@ -16836,12 +17765,6 @@ private class TypeProjections(val projections: Map<Int, KmTypeProjection>) {
 // a property invoked through an infix invoke, called by an infix call too, see membersCalledByName
 private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = true }
 
-// the Kotlin types of the Java primitive types, by their names, and of void, see samFunctionType
-private val JAVA_PRIMITIVE_TYPE_NAMES = mapOf(
-    "boolean" to "kotlin/Boolean", "char" to "kotlin/Char", "byte" to "kotlin/Byte", "short" to "kotlin/Short", "int" to "kotlin/Int",
-    "float" to "kotlin/Float", "long" to "kotlin/Long", "double" to "kotlin/Double", "void" to UNIT_CLASS_NAME
-)
-
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }
 
@@ -17563,6 +18486,9 @@ private const val MAX_WITNESS_TYPES = 8
 // a type argument standing for the type which a type parameter of a class given Nothing as a witness stands for, see isDeclarableFor
 private const val SELF_TYPE_ARGUMENT = "<self>"
 
+// the suffix of a type argument of a contravariant type parameter which a type it is a supertype of satisfies, see isDeclarableFor
+private const val SELF_SATISFYING_SUFFIX = "<satisfying self>"
+
 // the most combinations of the types given for the type parameters of a class, see WITNESS_TYPES
 private const val MAX_WITNESSES = 64
 
@@ -17719,6 +18645,25 @@ private fun KmFunction.isAccessorShaped(parameterCount: Int): Boolean =
 private val KmType.isUnit: Boolean get() = (classifier as? KmClassifier.Class)?.name == UNIT_CLASS_NAME
 
 private const val UNIT_CLASS_NAME = "kotlin/Unit"
+
+/**
+ * Whether this type is the [other] one, of the same classifier, nullability and type arguments,
+ * or an array projected `out`, where the [other] one is invariant, of the same elements otherwise, like `Array<out String?>`
+ * of `Array<String?>`, see `inheritedCandidates`.
+ */
+private fun KmType.isOutOf(other: KmType): Boolean {
+    fun KmType.isSameAs(other: KmType, isProjectable: Boolean): Boolean =
+        classifier == other.classifier && isNullable == other.isNullable && arguments.size == other.arguments.size &&
+            arguments.zip(other.arguments).all { (argument, otherArgument) ->
+                val type = argument.type
+                val otherType = otherArgument.type
+                val isProjected = isProjectable && (classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
+                    argument.variance == KmVariance.OUT && otherArgument.variance == KmVariance.INVARIANT
+                (argument.variance == otherArgument.variance || isProjected) &&
+                    if (type == null || otherType == null) type == otherType else type.isSameAs(otherType, isProjectable = false)
+            }
+    return isSameAs(other, isProjectable = true)
+}
 
 /**
  * Whether this type is the [other] one, of the same classifier and type arguments, regardless of the nullability of either,

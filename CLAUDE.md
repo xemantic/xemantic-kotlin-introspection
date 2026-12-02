@@ -76,6 +76,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `java.util.List` and `java.util.Set` have the `size` property and no `size()`, and `java.util.Map.Entry` has both `key` and `getKey()` —
   so `reflectedJavaClass` keeps a table of the Java-viewed ones (`JAVA_VIEWED_BUILTIN_INTERFACES`), verified with kotlinc 2.4.21.
 
+- A mistyped `val x: Int = x.put(z = 1)` reports only the type mismatch, hiding `no parameter with name 'z' found` and the prohibited names —
+  probe a named call with `val x: Any? = …`, and its type by a call of its own.
+
 - When probing kotlinc, a probe file with many errors can leave out some of them, like an `unresolved reference` of a later call,
   so a call reported as compiling there may not compile — confirm such a shape in a file of its own,
   assigning the call to a mistyped `val x: Int = …`, whose error names the type it resolves to.
@@ -134,19 +137,22 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   though kotlinc says `cannot infer type for type parameter 'E'. Specify it explicitly.`
   Never count a call compiling only with `Nothing` (#366): `x.ext<Nothing, _>()` of `<A : Comparable<A>, B : A> Sink<B>.ext()`
   compiles on nearly any contravariant receiver.
-  The next entry is the one shape not reconciled with this rule.
+  A type parameter which neither the receiver nor a bound refers to may be given explicitly with a declarable type, as the next entry tells (#423).
 
 - A plain `x.ext()` rejected by kotlinc does not tell that the extension cannot be called:
   a type parameter which neither the receiver nor a bound refers to, like `U` of `fun <T : Comparable<T>?, U : T> Ct<T & Any>.ext()`,
   given explicitly, changes what the ones its bound refers to are inferred as — `x.ext()` fails on a `Ct<String>` with `inferred type is 'String?'`, while `x.ext<_, String>()` compiles.
-  A probe judging an extension not callable must give such type parameters explicitly too, but not the ones the receiver refers to —
-  so #334 lists this platform-type shape, against the sweep rule above, which #343 decided later.
+  A probe judging an extension not callable must give such type parameters explicitly too, with declarable types, but not the ones the receiver refers to —
+  so #334 lists this platform-type shape, `x.ext<_, String>()` on a `TypedJavaStringSink`, as the `W` of `W : U` above is inferred (#423).
 
 - A kotlinc crash, like `IllegalStateException: Arguments depth is too high` (see `matchesOnce`), ends the whole compilation:
   a batch probe reports one such row per run, with no `error:` line, so keep the classes causing it out of a batch.
 
 - Whether kotlinc crashes (`Arguments depth is too high`) is not told by the path the model takes to its verdict,
   see `constrainsSubtypeOfIntersection`, `tellSubtypesInferredFrom` (#376).
+  No rule over the list of witnesses tells a row kotlinc crashes on, like one of "no witness skipped as `Nothing`":
+  the `Nothing` witness is generated, and skipped, wherever a class type parameter is in the matched supertype —
+  the rule hiding such rows is the one of the single witness an invariant position pins a type parameter to, see `pinnedTypeArguments` (#399, #423).
 
 - In a kotlinc probe `import java.util.function.*` does not bring `Function`: the default import of `kotlin.Function` wins over a star import,
   so `Function<String, String>` fails with `one type argument expected` — import `java.util.function.Function` explicitly.
@@ -188,8 +194,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - Pairing more JVM methods of a relocated class right is not a gain by itself: a package the JVM methods leave untold, as relocated to two packages,
   keeps the lookups of packages merged into one, like `p/lib/` and `p/ext/` into `m/`, from false matches —
   counting the prefix of a supertype for the prefix pairing (`prefixRelocatedPairs`), or telling a package by its other classes the JVM methods name,
-  fixed a few thousand listings of the #355 harness and broke a thousand of the merge layouts (#380), so measure such a rule on every layout.
-  Likewise, a rule telling a package which was left untold locates there every class of it no JVM method pairs, like a shrunk member's,
+  fixed a few thousand listings of the #355 harness and broke a thousand of the merge layouts (#380), so measure such a rule on every layout —
+  even the static methods of `@JvmStatic` functions paired with the signatures of their own companion object, not of the class,
+  turned the listings of a layout left half-told wrong (#401).
+  Telling a package which was left untold places there also the classes of it no JVM method pairs, like a shrunk member's,
   which turns into a false `override` — see `pairedPackages`.
 
 - A sweep judging an extension "callable only with `Nothing`" from a fixed list of type arguments misjudges it since `Nothing` does not count (#366, #362):
@@ -200,9 +208,19 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `C01<K, V : K> : Box<K>` with `fun <T : List<T>?> Box<T?>.f()` compiles only as `C01<SL1?, SL1>` (`interface SL1 : List<SL1>`),
   and 36 rows of the #334 sweep judged callable only with `Nothing` compile with such types, or a self-referring `interface Y : A29<Y>, Comparable<Y>` (#386).
 
-- A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module:
-  `abstract class Base internal constructor()` next to `abstract class Sub : Base()` lets a user declare `Y : Sub(), List<Y>, Comparable<Y>` for a `V : Base`,
-  and no index tells such subclasses, so only private constructors make a class undeclarable elsewhere, see `isOnlyDeclaredOtherThan` (#386).
+- A pool judging rows "callable only with `Nothing`" needs the types nesting `Nothing` which mirror a pin of the class's own supertypes (#427):
+  `<T> W2<MutableList<out T>, Sink<T>>` on `W2<MutableList<Nothing>, V>` compiles with `V = Sink<Nothing>`, which counts,
+  as the `Nothing` is fixed by the supertype, and over 300 rows of the #403 review's sweeps judged so compile with such types —
+  but not where only the reader's choice of `V` puts the `Nothing` in, like `K2<List<Nothing>>` of `K2<V : List<Int>> : Pr<V>`
+  for `<T : CharSequence> Pr<List<T>>`, which does not count (such rows are wrong on main too).
+
+- A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module, see `isOnlyDeclaredOtherThan` (#386).
+
+- A probe declaring a type of both `CharSequence` and a `Collection`, like `interface Y : L, Set<Y>, CharSequence`, fails with `must override 'isEmpty'`,
+  as `isEmpty()` is a member of both — declare it, `{ override fun isEmpty(): Boolean }`, or the sweep judges the row as rejected (#411).
+
+- kotlinc running out of memory on a large probe file, like 39000 lines, prints `exception: java.lang.OutOfMemoryError` and no `error:` line,
+  so a judge taking the probes with no error as compiling takes all of them — keep the batches to a few thousand probes, and stop on `exception:`.
 
 - Kotlin never passes named arguments to a Java method of its own, even one compiled with `-parameters`, so a Java method taking parameters never shadows an extension — see `isShadowingJavaMethod`;
   a Java method overriding a Kotlin member, or merged with one, takes the names of the Kotlin one though, like `k.over(x = 1)`, see the entry on `namedByKotlinMembers` below —
@@ -281,6 +299,15 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   one rejected with the modifier (`overrides nothing`) might be rejected without it too, as an `accidental override` of the same JVM signature,
   while an overload of the same JVM signature might compile, like `where T : Comparable<T>, T : Any` next to `<T : Comparable<T>>`, see `boundsMatch`.
 
+- A synthetic property assignment compiling from another module does not tell which setter it calls:
+  kotlinc 2.4.21 calls an internal setter of a generic Kotlin class there in some shapes, like `X.setP$module` for `x.p = 1`, see `isCalledAnyway` —
+  #372 took it for the public setter of a Java superclass, so read the bytecode (`javap -c`) of a probe telling a setter.
+  Whether it does depends on the class of the getter, not on the type the setter takes.
+
+- An assignment from a subclass in another module, like `class S : L0<Int>() { fun f() { p = 1 } }`, of a property kotlinc sets by the internal `setP` of a generic class,
+  passes the frontend and crashes the JVM backend (`No override for FUN IR_EXTERNAL_DECLARATION_STUB name:setP visibility:internal`) with no `error:` line —
+  a batch of such probes dies whole, so judge by the assignment from outside, and keep subclass probes in batches of their own.
+
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
   is an artifact of the receiver: the hint of the class listing stays `val` for the type parameter (#372), see `settersInDeclarationOrder` —
   and javac rejects a private `setValue(T)` next to a public one of the same substituted signature (`weaker access privileges`),
@@ -355,13 +382,21 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   while a Java class whose methods do not reflect, like of a parameter class missing, is not described by kotlin-reflect either,
   its member listed from the built-in type instead (#370).
 
-- Between two extensions of the same name, kotlinc calls one on a class over one on a type parameter whenever neither is more specific,
-  like `C?.f()` over `<T : S> T.f()`, or `I.f()` over `<T : S> T.f()`, on a `C : S, I`, while a type parameter is more specific than a class
-  its bounds are subclasses of, like `<T> T.f() where T : S, T : I` than `S.f()` — two generic ones are ambiguous then, see `ComparedReceiver`.
-
 - When probing kotlinc with Kotlin sources compiled in two runs into one output directory, like a library and its subclasses after javac,
   give the runs different `-module-name`s: the second `META-INF/main.kotlin_module` overwrites the first one,
   so that its top-level functions are `unresolved reference`s.
+
+- A named call passes an array to a vararg without a spread, like `go(a = arrayOf(""))` of `fun go(vararg a: String)`, unlike a positional one —
+  so a sweep judging a listed vararg by a named array call must count it as accepted.
+  A reference `val r: Marker = x::go` names a Java array of platform elements as `Array<(out) String!>`, telling it apart from the elements of a Kotlin member merged with it (#388).
+
+- `arrayOf("")` and `mutableListOf(1)` infer their element type from the parameter, so `go(arrayOf(""))` compiles on an `Array<String?>` member too —
+  only a value of a declared type, `val v: Array<String> = arrayOf(""); x.go(v)`, tells `Array<String>` from `Array<String?>`,
+  or the `(out)` of a Java `@Nullable String[]`, an `Array<(out) String?>`, from an invariant `Array<String?>` (#388).
+
+- The `operator` of a merged member depends on the specificity of the return types of the members merged, see `contributedOperator` —
+  sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
+  A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).

@@ -36,6 +36,7 @@ import kotlin.metadata.Visibility
 import kotlin.metadata.declaresDefaultValue
 import kotlin.metadata.isInner
 import kotlin.metadata.isNullable
+import kotlin.metadata.isSuspend
 import kotlin.metadata.kind
 import kotlin.metadata.modality
 import kotlin.metadata.jvm.JvmMethodSignature
@@ -1826,6 +1827,83 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should find supertype which class file of owner names by its metadata name next to Java supertype naming another copy of it`() {
+        // given
+        // like an app not relocated, its Java interface, a supertype before lib/sub/Listener, implementing another class
+        // of the metadata name lib/sub/Listener, by its JVM name: a copy relocated to s3/ or s2/, while the class file of the owner
+        // names lib/sub/Listener itself, and lib/Base either so too, or relocated to s1/
+        val owner = kmClass("app/Owner", supertype = "app/JMid").apply {
+            supertypes += type("lib/Base")
+            supertypes += type("lib/sub/Listener")
+        }
+        val classes = mapOf(
+            "lib/Base" to kmClass("lib/Base", null, "base"),
+            "s1/Base" to kmClass("lib/Base", null, "base"),
+            "lib/sub/Listener" to kmClass("lib/sub/Listener", null, "original"),
+            "s2/Listener" to kmClass("lib/sub/Listener", null, "relocated"),
+            "s3/Listener" to kmClass("lib/sub/Listener", null, "third")
+        )
+
+        // when
+        val overrides = listOf("lib/Base", "s1/Base").flatMap { baseName ->
+            val ownerClassFile = classFile("app/Owner", "app/JMid", baseName, "lib/sub/Listener")
+            listOf("s3/Listener", "s2/Listener", "lib/sub/Listener").flatMap { implemented ->
+                listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                    val resolver = overrideResolver(
+                        classes = classes,
+                        classFiles = mapOf("app/Owner" to classFile),
+                        unloadableClassFiles = mapOf(
+                            "app/JMid" to classFile("app/JMid", listOf(), interfaces = listOf(implemented), isInterface = true)
+                        )
+                    )
+                    listOf("base", "original", "relocated", "third").map {
+                        resolver.isOverride(OverrideResolver.Owner(owner), function(it))
+                    }
+                }
+            }
+        }
+
+        // then
+        // the class file of the owner, telling no relocation, names the original lib/sub/Listener, which is then the owner's own
+        assert(overrides == List(12) { listOf(true, true, false, false) })
+    }
+
+    @Test
+    fun `should not translate back name of Java supertype by which a class of that very metadata name is found`() {
+        // given
+        // like a library whose lib/sub/ is relocated to lib/, onto the name of lib/, itself relocated to lib/old/,
+        // next to the original lib/X, found by its own name, which a Java interface of the app, a supertype before it, implements,
+        // and which the relocation would translate back to lib/sub/X, the name of a class relocated to lib/X, found there
+        val owner = kmClass("app/Owner", supertype = "app/JMid").apply {
+            supertypes += type("lib/X")
+            supertypes += type("lib/sub/Y")
+        }
+        val classes = mapOf(
+            "lib/X" to kmClass("lib/X", null, "original"),
+            "lib/old/X" to kmClass("lib/X", null, "relocated"),
+            "lib/Y" to kmClass("lib/sub/Y", null, "y")
+        )
+
+        // when
+        val overrides = listOf("app/Owner", "shaded/app/Owner").flatMap { ownerName ->
+            listOf(listOf("lib/X"), listOf("lib/X", "lib/Y")).map { implemented ->
+                val resolver = overrideResolver(
+                    classes = classes,
+                    classFiles = mapOf(ownerName to classFile(ownerName, "app/JMid", "lib/old/X", "lib/Y")),
+                    unloadableClassFiles = mapOf(
+                        "app/JMid" to classFile("app/JMid", listOf(), interfaces = implemented, isInterface = true)
+                    )
+                )
+                listOf("original", "relocated", "y").map { resolver.isOverride(OverrideResolver.Owner(owner, ownerName), function(it)) }
+            }
+        }
+
+        // then
+        // the class file of the owner names lib/X relocated to lib/old/X, the owner's own, which the original copy is not taken for
+        assert(overrides == List(4) { listOf(false, true, true) })
+    }
+
+    @Test
     fun `should take nested class inherited through Java supertype of prefix relocated owner by the name the Java class refers to it by`() {
         // given
         // like an app relocated by the prefix shaded/, with lib/sub/ relocated alike, and lib/ to s1/, the class file complete,
@@ -2308,6 +2386,40 @@ class OverrideResolverTest {
         // then
         // the class file names shaded/lib/sub/Listener, which the prefix of the owner tells, rather than s1/sub/Listener
         assert(overrides == List(4) { listOf(true, true, false) })
+    }
+
+    @Test
+    fun `should find supertype relocated with prefix of relocated owner next to another supertype of its package relocated elsewhere`() {
+        // given
+        // like an app relocated by the prefix shaded/, with lib/ relocated alike, to shaded/lib/, but for lib/Base, relocated to s1/,
+        // which tells lib/ relocated to s1/, next to no class, a Kotlin class of the metadata name lib/Listener, or a Java class,
+        // in s1/Listener, where the relocation of lib/ to s1/ alone would look lib/Listener up
+        val owner = kmClass("app/Owner", supertype = "lib/Base").apply { supertypes += type("lib/Listener") }
+        val ownerClassFile = classFile("shaded/app/Owner", "s1/Base", "shaded/lib/Listener")
+        val decoys = listOf(
+            emptyMap<String, KmClass>() to emptyMap(),
+            mapOf("s1/Listener" to kmClass("lib/Listener", null, "decoy")) to emptyMap(),
+            emptyMap<String, KmClass>() to mapOf("s1/Listener" to classFile("s1/Listener", listOf("decoy()V"), isInterface = true))
+        )
+
+        // when
+        val overrides = decoys.flatMap { (kotlinDecoy, javaDecoy) ->
+            listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                val resolver = overrideResolver(
+                    classes = mapOf(
+                        "s1/Base" to kmClass("lib/Base", null, "base"),
+                        "shaded/lib/Listener" to kmClass("lib/Listener", null, "listen")
+                    ) + kotlinDecoy,
+                    classFiles = mapOf("shaded/app/Owner" to classFile),
+                    unloadableClassFiles = javaDecoy
+                )
+                listOf("base", "listen", "decoy").map { resolver.isOverride(OverrideResolver.Owner(owner, "shaded/app/Owner"), function(it)) }
+            }
+        }
+
+        // then
+        // the class file names shaded/lib/Listener, which the prefix of the owner tells, rather than s1/Listener
+        assert(overrides == List(6) { listOf(true, true, false) })
     }
 
     @Test
@@ -3615,6 +3727,289 @@ class OverrideResolverTest {
         assert(overrides == listOf(true, true))
     }
 
+    /**
+     * The owner of `should tell override of relocated Java supertype next to class left in subpackage of its original package`,
+     * overriding `sh(p/ext/JEvent, p/lib/JEv)` and `on(p/ext/Event, p/lib/Event)` of the Java interface `p/lib/JListener`.
+     */
+    private fun leftInSubpackageOwner() = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+        functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+        functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+    }
+
+    /**
+     * The resolver of `should tell override of relocated Java supertype next to class left in subpackage of its original package`,
+     * like an app shading its dependencies, relocating p/lib/ to s/lib/, but p/lib/Event to p/lib/zz/Event,
+     * the class file of `p/app/Owner` declaring the [extraMethods] and the [staticMethods] too.
+     */
+    private fun leftInSubpackageResolver(
+        extraMethods: List<String> = emptyList(),
+        staticMethods: List<String> = emptyList(),
+        classes: Map<String, KmClass> = emptyMap(),
+        classFiles: Map<String, ByteArray> = emptyMap()
+    ): OverrideResolver {
+        val methods = listOf("sh(Lp/ext/JEvent;Ls/lib/JEv;)V", "on(Lp/ext/Event;Lp/lib/zz/Event;)V")
+        return overrideResolver(
+            classes = classes,
+            classFiles = classFiles + (
+                "p/app/Owner" to classFile(
+                    "p/app/Owner", methods + extraMethods, interfaces = listOf("s/lib/JListener"), staticMethods = staticMethods
+                )
+            ),
+            unloadableClassFiles = mapOf("s/lib/JListener" to classFile("s/lib/JListener", methods, isInterface = true))
+        )
+    }
+
+    /**
+     * The companion object of `p/app/Owner` declaring `@JvmStatic @JvmOverloads fun jo(e: [parameterClass], n: Int = 0)`,
+     * by its metadata, and by its class file, declaring the [jvmMethods].
+     */
+    private fun jvmStaticCompanion(parameterClass: String, jvmMethods: List<String>): Pair<Map<String, KmClass>, Map<String, ByteArray>> {
+        val companion = kmClass("p/app/Owner.Companion").apply {
+            functions += functionTaking("jo", parameterClass, "kotlin/Int").apply {
+                valueParameters[1].declaresDefaultValue = true
+                signature = JvmMethodSignature("jo", "(L$parameterClass;I)V")
+            }
+        }
+        return mapOf("p/app/Owner.Companion" to companion) to
+            mapOf("p/app/Owner.Companion" to classFile("p/app/Owner\$Companion", jvmMethods))
+    }
+
+    @Test
+    fun `should tell class left in subpackage of its package next to static JVM methods of JvmStatic function of companion object`() {
+        // given
+        // the static JVM methods of @JvmStatic @JvmOverloads fun jo(e: p.lib.Event, n: Int = 0) of the companion object,
+        // delegating to its own JVM methods of the same descriptors
+        val owner = leftInSubpackageOwner().apply { companionObject = "Companion" }
+        val jvmMethods = listOf("jo(Lp/lib/zz/Event;I)V", "jo(Lp/lib/zz/Event;)V")
+        val (classes, classFiles) = jvmStaticCompanion("p/lib/Event", jvmMethods)
+        val resolver = leftInSubpackageResolver(staticMethods = jvmMethods, classes = classes, classFiles = classFiles)
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the static methods are the JVM methods of the members of the companion object, naming p/lib/Event as its signature does,
+        // so they do not keep p/lib/Event from being told relocated alone
+        assert(overrides == listOf(true, true))
+    }
+
+    @Test
+    fun `should not tell class left in subpackage of its package next to static JVM method which companion object does not declare`() {
+        // given
+        // a static JVM method naming p/lib/zz/Event, like one a bytecode tool adds, which the companion object does not declare
+        val owner = leftInSubpackageOwner().apply { companionObject = "Companion" }
+        val (classes, classFiles) = jvmStaticCompanion("p/lib/Event", listOf("jo(Lp/lib/zz/Event;I)V", "jo(Lp/lib/zz/Event;)V"))
+        val resolver = leftInSubpackageResolver(staticMethods = listOf("added(Lp/lib/zz/Event;)V"), classes = classes, classFiles = classFiles)
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the static method might be the JVM method of no member naming another class, so p/lib/Event is not told, as before
+        assert(overrides == listOf(false, false))
+    }
+
+    @Test
+    fun `should not tell class left in subpackage of its package next to static JVM method of companion object taking another class`() {
+        // given
+        // the static JVM methods of @JvmStatic @JvmOverloads fun jo(e: p.lib.sub.Event, n: Int = 0) of the companion object,
+        // naming p/lib/zz/Event, which p/lib/sub/Event is relocated to then
+        val owner = leftInSubpackageOwner().apply { companionObject = "Companion" }
+        val jvmMethods = listOf("jo(Lp/lib/zz/Event;I)V", "jo(Lp/lib/zz/Event;)V")
+        val (classes, classFiles) = jvmStaticCompanion("p/lib/sub/Event", jvmMethods)
+        val resolver = leftInSubpackageResolver(staticMethods = jvmMethods, classes = classes, classFiles = classFiles)
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // p/lib/Event told relocated to p/lib/zz/Event would not explain the JVM methods of the companion object, so it is not told
+        assert(overrides == listOf(false, false))
+    }
+
+    @Test
+    fun `should tell class left in subpackage of its package next to unexplained static JVM method of companion object naming another one`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ to s/lib/, but p/lib/Event to p/lib/zz/Event,
+        // p/lib/JEv to p/lib/yy/JEv, and p/lib/Other to q/Other, the classes missing, next to the static JVM method
+        // of @JvmStatic fun jo(e: p.lib.JEv, o: p.lib.Other) of the companion object, which nothing tells q/Other of
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            companionObject = "Companion"
+        }
+        val companion = kmClass("p/app/Owner.Companion").apply { functions += functionTaking("jo", "p/lib/JEv", "p/lib/Other") }
+        val methods = listOf("on(Lp/ext/Event;Lp/lib/zz/Event;)V", "sh(Lp/ext/JEvent;Lp/lib/yy/JEv;)V")
+        val delegate = "jo(Lp/lib/yy/JEv;Lq/Other;)V"
+        val resolver = overrideResolver(
+            classes = mapOf("p/app/Owner.Companion" to companion),
+            classFiles = mapOf(
+                "p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("s/lib/JListener"), staticMethods = listOf(delegate)),
+                "p/app/Owner.Companion" to classFile("p/app/Owner\$Companion", listOf(delegate))
+            ),
+            unloadableClassFiles = mapOf("s/lib/JListener" to classFile("s/lib/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // only p/lib/JEv, which the static method left unexplained names, is not told relocated alone,
+        // while p/lib/Event still is, so that the override taking it is matched, as before
+        assert(overrides == listOf(true, false))
+    }
+
+    @Test
+    fun `should tell class left in subpackage of merged package next to static JVM method of companion object naming another one`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ and p/ext/ to s/lib/, but p/lib/Event to p/lib/zz/Event,
+        // and p/lib/JEv to p/lib/yy/JEv, p/lib/Event missing, next to the static JVM method
+        // of @JvmStatic fun jo(e: p.lib.JEv) of the companion object
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            companionObject = "Companion"
+        }
+        val companion = kmClass("p/app/Owner.Companion").apply { functions += functionTaking("jo", "p/lib/JEv") }
+        val methods = listOf("on(Ls/lib/Event;Lp/lib/zz/Event;)V", "sh(Ls/lib/JEvent;Lp/lib/yy/JEv;)V")
+        val delegate = "jo(Lp/lib/yy/JEv;)V"
+        val resolver = overrideResolver(
+            classes = mapOf("p/app/Owner.Companion" to companion) + kotlinClasses(
+                "s/lib/Event" to "p/ext/Event", "s/lib/JEvent" to "p/ext/JEvent", "p/lib/yy/JEv" to "p/lib/JEv",
+                "s/lib/Other" to "p/lib/Other", "s/lib/sub/Event" to "p/lib/sub/Event"
+            ),
+            classFiles = mapOf(
+                "p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("s/lib/JListener"), staticMethods = listOf(delegate)),
+                "p/app/Owner.Companion" to classFile("p/app/Owner\$Companion", listOf(delegate))
+            ),
+            unloadableClassFiles = mapOf("s/lib/JListener" to classFile("s/lib/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // p/lib/JEv, which the static method names, is left out as before, as telling it relocated alone too
+        // would not tell the merged package, so that p/lib/Event is told alone, and the override taking it is matched
+        assert(overrides == listOf(true, true))
+    }
+
+    @Test
+    fun `should not take overload for override next to static JVM method of companion object of its shape in swapped packages`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/sub/ to p/lib/, and p/lib/ to p/lib/old/,
+        // the overload on(p/ext/Event, p/lib/sub/Event) of the override on(p/ext/Event, p/lib/Event) named on(Lp/ext/Event;Lp/lib/Event;)V,
+        // next to the static JVM method of @JvmStatic fun on(e: p.lib.sub.Event, f: p.ext.Event) of the companion object
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            functions += functionTaking("on", "p/ext/Event", "p/lib/sub/Event")
+            companionObject = "Companion"
+        }
+        val companion = kmClass("p/app/Owner.Companion").apply { functions += functionTaking("on", "p/lib/sub/Event", "p/ext/Event") }
+        val methods = listOf("on(Lp/ext/Event;Lp/lib/old/Event;)V", "sh(Lp/ext/JEvent;Lp/lib/old/JEv;)V")
+        val delegate = "on(Lp/lib/Event;Lp/ext/Event;)V"
+        val resolver = overrideResolver(
+            classes = mapOf("p/app/Owner.Companion" to companion) + kotlinClasses(
+                "p/lib/old/Event" to "p/lib/Event", "p/lib/Event" to "p/lib/sub/Event", "p/lib/old/JEv" to "p/lib/JEv", "p/ext/Event" to "p/ext/Event"
+            ),
+            classFiles = mapOf(
+                "p/app/Owner" to classFile(
+                    "p/app/Owner", methods + "on(Lp/ext/Event;Lp/lib/Event;)V", interfaces = listOf("p/lib/old/JListener"),
+                    staticMethods = listOf(delegate)
+                ),
+                "p/app/Owner.Companion" to classFile("p/app/Owner\$Companion", listOf(delegate))
+            ),
+            unloadableClassFiles = mapOf("p/lib/old/JListener" to classFile("p/lib/old/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the swapped packages name the classes of each other, so that the JVM methods cannot tell the overload from an override,
+        // while the static method of its shape, of a member of the companion object, keeps it from being taken for one,
+        // as a false override is worse than one which is not told, as before, see isShrunk
+        assert(overrides == listOf(true, true, false))
+    }
+
+    @Test
+    fun `should tell class left in subpackage of its package next to JVM methods of JvmOverloads function of mangled name`() {
+        // given
+        // @JvmOverloads fun ov(e: p.lib.Event, n: UInt = 0u), and fun ov2(e: p.lib.Event, n: UInt = 0u, m: Int = 1),
+        // whose JVM names are mangled for the UInt parameter, their overloads named by the hash of the parameters left,
+        // or not mangled, when no UInt is left, as kotlinc 2.4.21 compiles them
+        val owner = leftInSubpackageOwner().apply {
+            functions += functionTaking("ov", "p/lib/Event", "kotlin/UInt").apply {
+                valueParameters[1].declaresDefaultValue = true
+                signature = JvmMethodSignature("ov-Qn1smSk", "(Lp/lib/Event;I)V")
+            }
+            functions += functionTaking("ov2", "p/lib/Event", "kotlin/UInt", "kotlin/Int").apply {
+                valueParameters[1].declaresDefaultValue = true
+                valueParameters[2].declaresDefaultValue = true
+                signature = JvmMethodSignature("ov2-OsBMiQA", "(Lp/lib/Event;II)V")
+            }
+        }
+        val resolver = leftInSubpackageResolver(
+            extraMethods = listOf(
+                "ov-Qn1smSk(Lp/lib/zz/Event;I)V", "ov(Lp/lib/zz/Event;)V",
+                "ov2-OsBMiQA(Lp/lib/zz/Event;II)V", "ov2-Qn1smSk(Lp/lib/zz/Event;I)V", "ov2(Lp/lib/zz/Event;)V"
+            )
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the overloads are the JVM methods of the functions, so that p/lib/Event is told relocated alone
+        assert(overrides == listOf(true, true, false, false))
+    }
+
+    @Test
+    fun `should tell class left in subpackage of its package next to JVM method of JvmOverloads suspend function`() {
+        // given
+        // @JvmOverloads suspend fun su(e: p.lib.Event, n: Int = 0), whose overload keeps the trailing Continuation
+        val continuation = "Lkotlin/coroutines/Continuation;"
+        val owner = leftInSubpackageOwner().apply {
+            functions += functionTaking("su", "p/lib/Event", "kotlin/Int").apply {
+                isSuspend = true
+                valueParameters[1].declaresDefaultValue = true
+                signature = JvmMethodSignature("su", "(Lp/lib/Event;I$continuation)Ljava/lang/Object;")
+            }
+        }
+        val resolver = leftInSubpackageResolver(
+            extraMethods = listOf("su(Lp/lib/zz/Event;I$continuation)Ljava/lang/Object;", "su(Lp/lib/zz/Event;$continuation)Ljava/lang/Object;")
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the overload is the JVM method of the suspend function, so that p/lib/Event is told relocated alone
+        assert(overrides == listOf(true, true, false))
+    }
+
+    @Test
+    fun `should not tell overloads of function of malformed JVM descriptor next to class left in subpackage of its package`() {
+        // given
+        // a function declaring a default value, whose JVM descriptor in the metadata is malformed, next to a JVM method
+        // naming p/lib/zz/Event, which is then the one of no member
+        val owner = leftInSubpackageOwner().apply {
+            functions += functionTaking("bad", "p/lib/Event", "kotlin/Int").apply {
+                valueParameters[1].declaresDefaultValue = true
+                signature = JvmMethodSignature("bad", "(Lp/lib/Event;I")
+            }
+        }
+        val resolver = leftInSubpackageResolver(extraMethods = listOf("bad(Lp/lib/zz/Event;)V"))
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the malformed descriptor tells no overload, so that p/lib/Event is not told relocated alone, as before #380
+        assert(overrides == listOf(false, false, false))
+    }
+
     @Test
     fun `should tell override of Java supertype relocated alone into subpackage of relocated package of its parameter classes`() {
         // given
@@ -3637,6 +4032,57 @@ class OverrideResolverTest {
         // the Java interface is told relocated alone, by the name the class file refers to it by,
         // so that p/lib/, relocated to s/lib/ as the JVM methods of the class tell, is told, and the overrides are matched
         assert(overrides == listOf(true, true))
+    }
+
+    @Test
+    fun `should not tell package past Java supertype relocated alone by nested classes of one top-level class`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ to s/lib/, but p/lib/JListener to s/lib/api/JListener,
+        // the members taking only the classes nested in p/lib/Outer, the classes missing from the classpath
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Outer.A").apply {
+                signature = JvmMethodSignature("on", "(Lp/ext/Event;Lp/lib/Outer\$A;)V")
+            }
+            functions += functionTaking("on", "p/lib/Outer.B").apply { signature = JvmMethodSignature("on", "(Lp/lib/Outer\$B;)V") }
+        }
+        val methods = listOf("on(Lp/ext/Event;Ls/lib/Outer\$A;)V", "on(Ls/lib/Outer\$B;)V")
+        val resolver = overrideResolver(
+            classFiles = mapOf("p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("s/lib/api/JListener"))),
+            unloadableClassFiles = mapOf("s/lib/api/JListener" to classFile("s/lib/api/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // the nested classes are relocated with their top-level class, which counts once, see notDirectCounts,
+        // as the JVM methods might pair one class wrong, so that p/lib/ is not told past the Java interface, as before #380
+        assert(overrides == listOf(false, false))
+    }
+
+    @Test
+    fun `should not tell package past Java supertype relocated alone by class relocated to root package`() {
+        // given
+        // like an app shading its dependencies, relocating p/lib/ to s/lib/, but p/lib/JListener to s/lib/api/JListener,
+        // and p/lib/Event to the root package, the classes its members take missing from the classpath
+        val owner = kmClass("p/app/Owner", supertype = "p/lib/JListener").apply {
+            functions += functionTaking("sh", "p/ext/JEvent", "p/lib/JEv")
+            functions += functionTaking("on", "p/ext/Event", "p/lib/Event")
+        }
+        val methods = listOf("sh(Lp/ext/JEvent;Ls/lib/JEv;)V", "on(Lp/ext/Event;LEvent;)V")
+        val resolver = overrideResolver(
+            classFiles = mapOf("p/app/Owner" to classFile("p/app/Owner", methods, interfaces = listOf("s/lib/api/JListener"))),
+            unloadableClassFiles = mapOf("s/lib/api/JListener" to classFile("s/lib/api/JListener", methods, isInterface = true))
+        )
+
+        // when
+        val overrides = owner.functions.map { resolver.isOverride(OverrideResolver.Owner(owner), it) }
+
+        // then
+        // p/lib/Event, relocated class by class to the root package, tells nothing of p/lib/, see notDirectCounts,
+        // so that only p/lib/JEv pairs it, too little to tell p/lib/ past the Java interface, as before #380,
+        // while the override taking p/lib/Event is matched by the class told one by one
+        assert(overrides == listOf(false, true))
     }
 
     @Test
@@ -3695,7 +4141,7 @@ class OverrideResolverTest {
         // then
         // p/lib/Other told relocated alone would let p/lib/, relocated to s/lib/, locate p/lib/Event, which no JVM method pairs,
         // at s/lib/Event, taking the shrunk overload for an override, so it is not told, as before
-        assert(!overrides[2])
+        assert(overrides == listOf(false, false, false))
     }
 
     /**
@@ -3749,7 +4195,7 @@ class OverrideResolverTest {
         // then
         // p/lib/, relocated to s/lib/ as p/lib/Other and p/lib/JEv tell, would locate p/lib/Event at s/lib/Event,
         // taking on(p/lib/Event, p/ext/Event) for a shrunk override, so it is not told, as before
-        assert(!overrides[1])
+        assert(overrides == List(10) { false })
     }
 
     @Test
@@ -3786,7 +4232,7 @@ class OverrideResolverTest {
         // then
         // p/lib/Other told relocated alone would let p/lib/, relocated to s/lib/, locate p/lib/Event at s/lib/Event,
         // taking on(p/lib/Event, p/ext/Event) for a shrunk override, so it is not told, as before
-        assert(!overrides[1])
+        assert(overrides == List(10) { false })
     }
 
     @Test

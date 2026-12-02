@@ -221,15 +221,19 @@ com.example.AnnotationTestClass
   like `open fun put(arg0: Int): String // put(Integer) on the JVM`,
   also a JVM-only member of a built-in type, like `putIfAbsent(Object, Object)` of `MutableMap`,
   and a Kotlin member standing for the method of a Java class implementing it, listed with its own names,
-  which a call can name, like `open fun put(t: Int): String // put(Integer) on the JVM`.
+  which a call can name, like `open fun put(t: Int): String // put(Integer) on the JVM`,
+  as is the method of a Java class merged with a Kotlin member, which takes the names of the latter,
+  like `override fun apply(c: String?): String // apply(Object) on the JVM`, where `apply(c = null)` compiles.
   The members merged, of a Kotlin parameter named differently by some of them, like `put(t: T)` and `put(q: T)`,
   are listed as the one picked, of its names, followed by `// named arguments prohibited: ambiguous parameter names`,
   as kotlinc 2.4.21 lets no call name the parameter, "named argument is prohibited for parameter with an ambiguous name",
-  also a hidden member, or one of a supertype which is not part of the API, merged with them,
+  also a hidden member, an internal one, though not listed, or one of a supertype which is not part of the API, merged with them,
   or the method of a Java class overriding them,
   and, when the member is joined through several direct supertypes, the ones they override,
   like the `f(a: Int)` which the `override fun f(b: Int)` of `RM : RA` overrides, for `RJ : RM, RB`,
   unlike along a single path, like for `RJ3 : RM`, where `f(b = 1)` compiles,
+  but a member of a generic class, which the compiler substitutes, also along a single path,
+  like the `override fun put(r: T)` of `RQ<T> : GQ<T>` for `X : RQ<Int>`,
   deciding per parameter, so that only the ambiguous ones are named when the others agree,
   like `fun put(k: Int, v: String): String // named arguments prohibited for k: ambiguous parameter names`,
   of `put(k: K, v: V)` and `put(q: K, v: V)`, where `put(1, v = "")` compiles,
@@ -284,6 +288,14 @@ com.example.AnnotationTestClass
   like `setNick(@NonNull String)` of a `@Nullable String getNick()`, for which kotlinc reports `'val' cannot be reassigned`,
   unless the getter overrides one returning a supertype, which the setter sets,
   like `setWide(Object)` of a `String getWide()` overriding `Object getWide()`.
+  An internal setter of a generic Kotlin class `D<T>` is an exception, as kotlinc 2.4.21 calls it from another module anyway in some shapes,
+  whatever type it takes, which leaves the property a `var` with no setter listed:
+  on any class when the class of the getter is not a generic class above `D`, like a Java `Integer getP()` above `D`, or a Java class below `D`,
+  and, below a generic class of the getter, like the `T getP()` of a `G<T>` above `D<T> : G<T>`, whatever `G` is given,
+  only through a generic subclass of `D`, like `L<W> : D<Int>`, unlike `X : D<Int>` or `D<Int>` itself.
+  A generic class is listed for its own type parameters, so a setter of the type a type argument gives,
+  like a `setValue(String)` next to the `T getValue()` of a `Box<T>`, leaves the hint of `Box<T>` a `val`,
+  while kotlinc assigns the property of a `Box<String>` by it.
   A protected setter of a public getter, which only a subclass can call, is told, like `// also property: var pr (protected set)`,
   unless the class is final, which leaves it a `val`, also when a public setter is declared after the protected one.
   The property is named like kotlinc names it, like `url` of `getURL()`, or `isActive` of `isActive()`, but none of `get` followed by a digit,
@@ -417,7 +429,16 @@ com.example.AnnotationTestClass
   so that an extension callable only on `X<Nothing>` is not listed for `X`,
   like `fun Producer<Int>.ext()` for `interface Texts<V : CharSequence> : Producer<V>`, of `interface Producer<out T>`,
   or `fun <T : Enum<T>> Map<T, String>.ext()` for `interface Keys<V> : Map<V, V>`,
-  as no type but `Nothing` is a subtype of both the final `Int`, or `String`, and of `CharSequence`, or of an enum class.
+  as no type but `Nothing` is a subtype of both the final `Int`, or `String`, and of `CharSequence`, or of an enum class,
+  nor when no type which can be declared is one, like for `fun Producer<Sealed>.ext()` on `Texts`, of a sealed class of another module,
+  unless one of its subclasses on the classpath is a `CharSequence`, or an open one can be extended into one.
+  A type parameter of the class in a position of a type parameter of the extension which an invariant position makes `Nothing`
+  is only `Nothing` too, like `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` for `fun <T> Pair<MutableList<T>, T>.ext()`,
+  of `interface Pair<A, out B>`, unless the position is contravariant, which any type is then.
+  A type nesting `Nothing` counts as a type argument only where it mirrors a `Nothing` the supertypes of the class fix,
+  like `Sink<Nothing>` for `V` of `interface Pins<V> : Pair<MutableList<Nothing>, V>` and `fun <T> Pair<MutableList<out T>, Sink<T>>.ext()`,
+  not where only the type argument chosen puts it in, like `List<Nothing>` of `interface Ints<V : List<Int>> : Producer<V>`
+  for `fun <T : CharSequence> Producer<List<T>>.ext()`.
   Nor does a star projection, like `Pair<*, String>` of `interface Pair<K : Number, V : K> : Box<V>`,
   which makes `fun Box<String>.ext()` callable, though no `Pair<K, String>` can exist.
   An extension of the package of the class on a `kotlin.*` or `java.*` supertype, bounded by itself, like `fun <T : Comparable<T>> Map<T, T>.ext()`,
@@ -443,6 +464,8 @@ com.example.AnnotationTestClass
   which depends on the order they are declared in.
   A type parameter which only a type argument given explicitly tells, like `W` of `fun <T : Comparable<T>, W> Sink<T>.ext()`,
   is taken as given, like in `sink.ext<_, Unit>()`, where the compiler checks the types inferred for the other ones against their bounds,
+  unless no type but `Nothing` can be given for it, which does not count either, like `W` of `W : Nothing`,
+  or of `W : Sealed, W : CharSequence`, of a sealed class of another module none of whose subclasses is a `CharSequence`,
   and a reified type parameter cannot be inferred as an intersection of types, nor as `Nothing`.
   One whose bound refers to an inferred type parameter, like `W` of `fun <T : Comparable<T>, W : T> Sink<T>.ext()`, is inferred with them,
   also next to a function type, and so is one which a bound of an inferred one refers to, like `E` of `T : List<E>`:

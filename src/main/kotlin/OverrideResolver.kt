@@ -1374,7 +1374,7 @@ internal class OverrideResolver(
      * also next to the ones its own class file tells, like of another library, relocated elsewhere.
      */
     private fun collectOverridables(owner: Owner): Overridables {
-        val reader = OwnerClassFileReader(owner.name)
+        val reader = OwnerClassFileReader(owner)
         val ownerRelocation = relocation(owner, reader)
         val collected = collectOverridables(owner, ownerRelocation)
         // the ones the relocation of the owner already tells call for nothing more
@@ -1501,7 +1501,9 @@ internal class OverrideResolver(
             val unlocated = supertype.unlocated(relocation)
             val metadataName = kotlinNameOf(supertype.name) ?: return unlocated
             if (metadataName in ownerSupertypeNames) {
-                if (metadataName == supertype.name) return unlocated
+                // not translated back, like lib/X of a Java supertype, the name of lib/sub/X relocated to lib/, next to lib/ to lib/old/,
+                // as the class found there tells its own name
+                if (metadataName == supertype.name) return unlocated.copy(name = metadataName)
                 reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name)
             } else if (reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
                 javaNamedSupertypes += metadataName
@@ -1530,7 +1532,9 @@ internal class OverrideResolver(
 
             val reflectedName = reflectedSupertypeNames[supertype.name]
             // unless the class file of the owner itself tells the name it is found by, or that it is not relocated
-            val told = if (reflectedName == null || supertype.name in javaNamedSupertypes || relocation?.tells(supertype.name) != true) null else {
+            // like lib/sub/Listener of app/Owner, which the class file names so, next to a Java supertype naming another copy, s3/Listener
+            val isOwnerNamed = relocation?.tells(supertype.name) ?: (supertype.name in ownerRelocation.metadataNamedSupertypes)
+            val told = if (reflectedName == null || supertype.name in javaNamedSupertypes || !isOwnerNamed) null else {
                 foundDeclaration(relocation, supertype.name).takeIf { (name, declaration) ->
                     declaration.isFound && (name != supertype.name || located(relocation, supertype.name) == null)
                 }
@@ -1771,6 +1775,30 @@ internal class OverrideResolver(
         // like tr${'$'}lambda${'$'}0 of the body of a lambda, or tr${'$'}loc of a local function, which the compiler does not mark synthetic,
         // is the one of no member, nor of a @JvmStatic function of the companion object, unlike a private one of a plain name
         val isCompilerHelper: Boolean get() = isSynthetic || (isStatic && access and Opcodes.ACC_PRIVATE != 0 && '$' in name)
+    }
+
+    /**
+     * The [methods] declared by the class of the [className], but the static ones of the `@JvmStatic` functions,
+     * and property accessors, of its [companionObject], like `js(Lp/lib/Event;I)V` of `@JvmStatic fun js(e: Event, n: Int = 0)`,
+     * also of their `@JvmOverloads`, each delegating to the method of the companion object of the same name and descriptor,
+     * which is then the JVM method of a member of the companion object, never of the class itself,
+     * as a class cannot declare two methods of the same name and descriptor:
+     * so that they do not keep a class they name from being told relocated alone, see [relocation],
+     * when no other class is, unless the signatures of the companion object do not explain them then,
+     * while they are still JVM methods of the class otherwise, like next to a member of their shape, see [isShrunk].
+     * The class file of the companion object is read only when the class declares a static method which might be such one.
+     */
+    private fun withoutCompanionDelegates(
+        className: String,
+        companionObject: String?,
+        methods: List<DeclaredMethod>?
+    ): List<DeclaredMethod>? {
+        if (companionObject == null || methods == null || methods.none { it.isStatic && !it.isCompilerHelper }) return methods
+        val companionName = "$className.$companionObject"
+        val companionMethods = declaredMethods(companionName, readClassBytesByMetadataName(companionName)?.let { readClass(it)?.methods })
+            ?: return methods
+        val delegated = companionMethods.filter { !it.isStatic && !it.isSynthetic }.mapTo(HashSet()) { it.name + it.descriptor }
+        return methods.filter { !it.isStatic || it.isCompilerHelper || it.name + it.descriptor !in delegated }
     }
 
     /**
@@ -2512,7 +2540,10 @@ internal class OverrideResolver(
     ): OwnerRelocation {
         val own = owner.relocation
         if (builtinClasses()[owner.kmClass.name] === owner.kmClass) return OwnerRelocation(own)
-        fun classFile(declared: List<DeclaredMethod>?) = if (reader.isRead) ownerClassFile(owner.name, reader.bytes, declared) else null
+        // the JVM methods of the owner, compared with its members, keep the static methods of the companion object,
+        // which keep a member next to one of its shape from being taken for a shrunk override, see isShrunk
+        fun classFile(declared: List<DeclaredMethod>?) =
+            if (reader.isRead) ownerClassFile(owner.name, reader.bytes, declared?.plus(reader.companionDelegates())) else null
         val jvmSupertypes = jvmSupertypeNames(owner.name) { reader.content() }
             ?: return OwnerRelocation(own, classFile(reader.declaredMethods()))
         val metadataSupertypes = owner.kmClass.relocatableSupertypes()
@@ -2569,7 +2600,8 @@ internal class OverrideResolver(
                     emptyMap(), excluded + misplaced.keys + declaredTopLevelClasses,
                     excludedOuters = declaredTopLevelClasses, untoldOuters = misplaced.keys
                 ),
-                if (reader.isRead) classFile(reader.declaredMethods()) else null
+                if (reader.isRead) classFile(reader.declaredMethods()) else null,
+                metadataNamedSupertypes = excluded
             )
         }
         val declared = reader.declaredMethods()
@@ -2584,7 +2616,12 @@ internal class OverrideResolver(
                     metadataName.substringAfterLast('/') == jvmName.substringAfterLast('/'))
             }
         }
-        val firstSignatureNames = relocatedSignatureNames(signatures, declared.orEmpty(), own, explainedBy(supertypeDependencies))
+        // the static methods of the @JvmStatic functions of the companion object, which are the JVM methods of no member of the class,
+        // see withoutCompanionDelegates, are still paired with its signatures as before, as pairing them with the signatures
+        // of the companion object instead tells more classes, which turned listings of other layouts wrong
+        val delegates = reader.companionDelegates()
+        val pairedMethods = declared.orEmpty() + delegates
+        val firstSignatureNames = relocatedSignatureNames(signatures, pairedMethods, own, explainedBy(supertypeDependencies))
         // when the JVM methods tell a relocation, but not which one, like of overloads of the same shape,
         // or tell some, but not the one of a supertype not found, like of overloads telling only lib/Event relocated to the root package,
         // the class files of the supertypes reached, like app/Mid implementing the relocated lib/Listener, might tell it,
@@ -2601,7 +2638,7 @@ internal class OverrideResolver(
         }
         // which then explain more of the JVM methods, so that the other ones might be paired, see relocatedSignatureNames
         val signatureNames = if (supertypeClassDependencies.isEmpty()) firstSignatureNames else {
-            relocatedSignatureNames(signatures, declared.orEmpty(), own, explainedBy(supertypeDependencies + supertypeClassDependencies))
+            relocatedSignatureNames(signatures, pairedMethods, own, explainedBy(supertypeDependencies + supertypeClassDependencies))
         }
         // a class which the JVM methods name by the name of a class of a subpackage, as the package of a direct supertype is relocated,
         // like p/lib/Event named p/app/shaded/p/lib/sub/Event, the name of p/lib/sub/Event, next to p/lib/JListener
@@ -2667,7 +2704,7 @@ internal class OverrideResolver(
             val dependencies = (toldSupertypeDependencies.toList() + signatureDependencies.toList() +
                 supertypeClassDependencies.toList()).uniquePairs()
             if (dependencies.isEmpty() && apartDependencies.isEmpty()) {
-                return OwnerRelocation(own?.withDependencies(emptyMap(), excluded), classFile(declared))
+                return OwnerRelocation(own?.withDependencies(emptyMap(), excluded), classFile(declared), metadataNamedSupertypes = excluded)
             }
             // the root package, containing every other one, is relocated class by class, like a class relocated apart from its package
             val rootDependencies = dependencies.toList().filter { (metadataName, jvmName) ->
@@ -2700,8 +2737,14 @@ internal class OverrideResolver(
             // by the names the class file refers to them by, when it names each of its supertypes by the name of a class,
             // as one left out, or named like an array type, might be of the simple name of a class paired, like an interface added,
             // see JvmSupertypes.relocatedFrom
+            // and so is one which the prefix of the owner guesses where the class file names it, left out of the dependencies,
+            // like lib/Listener named shaded/lib/Listener by shaded/app/Owner, next to lib/Base named s1/Base,
+            // as the package told would look it up in s1/ otherwise
             val splitDependencies = if (!namesEachSupertype) emptyMap() else directSupertypeDependencies.filter { (metadataName, jvmName) ->
-                dependencies[metadataName] == jvmName && packageOf(metadataName).let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
+                val metadataPackage = packageOf(metadataName)
+                val isDependency = dependencies[metadataName] == jvmName ||
+                    (metadataName !in dependencies && packages[metadataPackage] != null && own?.located(metadataName) == jvmName)
+                isDependency && metadataPackage.let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
                     packageOf(jvmName).isNotEmpty()
             }
             val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
@@ -2732,21 +2775,45 @@ internal class OverrideResolver(
             return OwnerRelocation(relocation, classFile(declared), hasDependencies = true)
         }
 
-        val relocatedApart = told(apartCandidates)
-        if (apartCandidates.isEmpty()) return relocatedApart
-        // only when every JVM method naming such a class is the one of a signature then: when the relocation tells too little
-        // of its other classes, like of on(Ls/ext/Event;Ls/lib/ev/Event;)V, with nothing telling p/ext/ relocated to s/ext/,
-        // or when a JVM method naming it is the one of no member, but for a compiler helper, the class is not told, as before
-        // a JVM method of a @JvmOverloads function, or constructor, is the one of a member too, see jvmOverloadSignatures
-        val apartNames = apartCandidates.mapTo(HashSet()) { it.second }
+        if (apartCandidates.isEmpty()) return told(apartCandidates)
+        // the classes the static methods of the companion object name are left out still, like next to any other static method,
+        // see staticClassNames, unless no other class is told relocated alone then, as telling more classes relocated alone
+        // turned the listings of merged packages wrong, like of p/lib/ and p/ext/ relocated to s/lib/,
+        // next to p/lib/Event and p/lib/JEv left in two subpackages of p/lib/
+        val delegateClassNames = delegates.flatMapTo(HashSet()) { methodClassNames(it.name + it.descriptor) }
+        val notDelegateNamed = apartCandidates.filter { it.second !in delegateClassNames }
         val signatureSet = signatures.toHashSet()
-        val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloadSignatures() }
-        val isExplaining = declared.orEmpty().asSequence().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
-            .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
-            .all { jvmMethod ->
-                relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
-            }
-        return if (isExplaining) relocatedApart else told(emptyList())
+        val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloads() }
+        val companion by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.companionObject?.let { declaration("${owner.name}.$it").kotlin } }
+        val companionSignatures by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmSignatures().orEmpty().toHashSet() }
+        val companionOverloads by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmOverloads() }
+        fun toldApart(candidates: List<Pair<String, String>>): OwnerRelocation {
+            val relocatedApart = told(candidates)
+            // only when every JVM method naming such a class is the one of a signature then: when the relocation tells too little
+            // of its other classes, like of on(Ls/ext/Event;Ls/lib/ev/Event;)V, with nothing telling p/ext/ relocated to s/ext/,
+            // or when a JVM method naming it is the one of no member, but for a compiler helper, the class is not told, as before
+            // a JVM method of a @JvmOverloads function, or constructor, is the one of a member too, see jvmOverloads
+            val apartNames = candidates.mapTo(HashSet()) { it.second }
+            val isExplaining = declared.orEmpty().asSequence().filter { !it.isCompilerHelper }.map { it.name + it.descriptor }
+                .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
+                .all { jvmMethod ->
+                    relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
+                }
+            if (!isExplaining) return told(emptyList())
+            // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature,
+            // or else the classes such a static method names are not told relocated alone, like next to any other static method,
+            // see staticClassNames, while the other ones still are
+            val unexplainedNames = delegates.asSequence().map { it.name + it.descriptor }
+                .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
+                .filter { jvmMethod ->
+                    relocatedApart.relocation?.unlocatedDescriptor(jvmMethod)
+                        .let { it !in companionSignatures && companionOverloads?.contains(it) != true }
+                }
+                .flatMapTo(HashSet()) { methodClassNames(it) }
+            if (unexplainedNames.isEmpty()) return relocatedApart
+            return toldApart(candidates.filter { it.second !in unexplainedNames })
+        }
+        return toldApart(notDelegateNamed.ifEmpty { apartCandidates })
     }
 
     /**
@@ -2756,18 +2823,23 @@ internal class OverrideResolver(
      * @param hasDependencies whether the class file tells relocated dependencies, by the names of the supertypes,
      *   or of the JVM methods, which are then always compared with the JVM signatures of the metadata,
      *   see [relocatedSignatureNames].
+     * @param metadataNamedSupertypes the direct supertypes the class file names by their metadata names, when it tells no relocation,
+     *   which are then the ones its class links, see [collectOverridables].
      */
     private class OwnerRelocation(
         val relocation: Relocation?,
         val classFile: OwnerClassFile? = null,
-        val hasDependencies: Boolean = false
+        val hasDependencies: Boolean = false,
+        val metadataNamedSupertypes: Set<String> = emptySet()
     )
 
     /**
      * Reads the class file of the class of the [name], whose members are checked, see [readClass], only once,
      * for its relocated dependencies, see [relocation], and for its JVM methods, see [ownerClassFile].
      */
-    private inner class OwnerClassFileReader(private val name: String) {
+    private inner class OwnerClassFileReader(private val owner: Owner) {
+
+        private val name: String = owner.name
 
         var bytes: ByteArray? = null
             private set
@@ -2786,11 +2858,34 @@ internal class OverrideResolver(
             return content
         }
 
+        private var declared: List<DeclaredMethod>? = null
+
+        private var delegates: List<DeclaredMethod> = emptyList()
+
         /**
          * The methods declared by the class, see [declaredMethods], read from the class file once, see [content],
-         * as the relocation might be told more than once, see [collectOverridables].
+         * as the relocation might be told more than once, see [collectOverridables],
+         * but the [companionDelegates].
          */
-        fun declaredMethods(): List<DeclaredMethod>? = declaredMethods(name, content()?.methods)
+        fun declaredMethods(): List<DeclaredMethod>? {
+            declared?.let { return it }
+            val methods = declaredMethods(name, content()?.methods)
+            return withoutCompanionDelegates(name, owner.kmClass.companionObject, methods).also { withoutDelegates ->
+                declared = withoutDelegates
+                if (methods != null && withoutDelegates != null && withoutDelegates.size != methods.size) {
+                    delegates = methods - withoutDelegates.toSet()
+                }
+            }
+        }
+
+        /**
+         * The static methods of the `@JvmStatic` functions of the companion object, see [withoutCompanionDelegates],
+         * told by [declaredMethods].
+         */
+        fun companionDelegates(): List<DeclaredMethod> {
+            declaredMethods()
+            return delegates
+        }
 
     }
 
@@ -3265,25 +3360,66 @@ internal class OverrideResolver(
      * which the metadata does not tell, each dropping one more of the value parameters declaring a default value, from the last one,
      * wherever they are, like `other(Lp/lib/Event;)V` of `other(Lp/lib/Event;I)V` of `fun other(e: Event, n: Int = 0)`,
      * of any such function, as the metadata does not tell the annotation either, which only accepts more JVM methods
-     * as the ones of members; neither a suspend function nor a malformed descriptor tells any.
+     * as the ones of members; a malformed descriptor tells none.
+     * A suspend function keeps its trailing `Continuation` parameter,
+     * like `su(Lp/lib/Event;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;`,
+     * and one whose JVM name is mangled for a value class parameter, like `ov-Qn1smSk` of `fun ov(e: Event, n: UInt = 0u)`,
+     * has overloads named by the hash of the parameters left, which the compiler computes, see [JvmOverloads.contains],
+     * like `ov(Lp/lib/Event;)V`, not mangled, as it takes no value class.
      */
-    private fun KmClass.jvmOverloadSignatures(): Set<String> {
+    private fun KmClass.jvmOverloads(): JvmOverloads {
         val overloads = HashSet<String>()
-        fun add(signature: JvmMethodSignature?, defaults: List<Boolean>) {
+        val mangledOverloads = HashSet<String>()
+        fun add(signature: JvmMethodSignature?, defaults: List<Boolean>, isSuspend: Boolean, name: String?) {
             if (signature == null || true !in defaults) return
-            val arguments = runCatching { AsmType.getArgumentTypes(signature.descriptor) }.getOrNull()?.toMutableList() ?: return
-            // the value parameters are the last arguments, after the outer instance, or the receivers
-            val offset = arguments.size - defaults.size
+            val arguments = argumentTypes(signature.descriptor)?.toMutableList() ?: return
+            // the value parameters are the last arguments, after the outer instance, or the receivers, but for a Continuation
+            val continuation = if (isSuspend) 1 else 0
+            val offset = arguments.size - continuation - defaults.size
             if (offset < 0) return
             val returnType = signature.descriptor.substringAfterLast(')')
+            // the mangled JVM name of a function taking a value class, like ov-Qn1smSk, keeps the name of the function before the hash
+            val isMangled = name != null && signature.name.startsWith("$name-")
             defaults.indices.reversed().filter { defaults[it] }.forEach { index ->
                 arguments.removeAt(offset + index)
-                overloads += signature.name + arguments.joinToString("", "(", ")") { it.descriptor } + returnType
+                val descriptor = arguments.joinToString("", "(", ")") { it.descriptor } + returnType
+                if (isMangled) mangledOverloads += name + descriptor else overloads += signature.name + descriptor
             }
         }
-        functions.filter { !it.isSuspend }.forEach { function -> add(function.signature, function.valueParameters.map { it.declaresDefaultValue }) }
-        constructors.forEach { constructor -> add(constructor.signature, constructor.valueParameters.map { it.declaresDefaultValue }) }
-        return overloads
+        functions.forEach { function ->
+            add(function.signature, function.valueParameters.map { it.declaresDefaultValue }, function.isSuspend, function.name)
+        }
+        constructors.forEach { constructor ->
+            add(constructor.signature, constructor.valueParameters.map { it.declaresDefaultValue }, isSuspend = false, name = null)
+        }
+        return JvmOverloads(overloads, mangledOverloads)
+    }
+
+    /**
+     * The JVM methods of the `@JvmOverloads` functions and constructors of a class, see [jvmOverloads],
+     * by their JVM names and descriptors, and the [mangledOverloads] of the functions whose JVM names are mangled,
+     * by the names of the functions and the descriptors.
+     */
+    private class JvmOverloads(private val overloads: Set<String>, private val mangledOverloads: Set<String>) {
+
+        /**
+         * Whether the [jvmMethod], like `ov(Lp/lib/Event;)V`, is one of the overloads,
+         * one of a mangled function named either by its name, or by its name followed by any hash, like `ov-OsBMiQA`,
+         * as the hash of the value class parameters left is not computed here.
+         */
+        operator fun contains(jvmMethod: String?): Boolean {
+            if (jvmMethod == null) return false
+            if (jvmMethod in overloads) return true
+            if (mangledOverloads.isEmpty()) return false
+            if (jvmMethod in mangledOverloads) return true
+            val descriptorStart = jvmMethod.indexOf('(')
+            if (descriptorStart < 0) return false
+            val descriptor = jvmMethod.substring(descriptorStart)
+            return mangledOverloads.any { overload ->
+                overload.endsWith(descriptor) && jvmMethod.startsWith(overload.removeSuffix(descriptor) + "-")
+            }
+        }
+
     }
 
     /**

@@ -19,6 +19,8 @@
 package com.xemantic.kotlin.introspection.test
 
 import com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask
+import com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask
+import com.xemantic.kotlin.introspection.test.other.JavaIntArrayTask
 import com.xemantic.kotlin.introspection.test.other.JavaInfixInvokedGetterBase
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedGenericTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedGetterBase
@@ -27,7 +29,14 @@ import com.xemantic.kotlin.introspection.test.other.JavaInvokedKotlinSubTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTaskOf
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedVarargTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedRunTask
+import com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask
+import com.xemantic.kotlin.introspection.test.other.JavaStringSupplier
+import com.xemantic.kotlin.introspection.test.other.JavaStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaSyntheticShadowingBase
+import com.xemantic.kotlin.introspection.test.other.JavaTwoMethodTask
 import kotlin.reflect.KCallable
 import kotlin.reflect.KFunction
 import kotlin.reflect.KFunction1
@@ -1171,6 +1180,135 @@ class PlainInterfaceConstructedCompanionHolder(val task: PlainConstructedTask) {
     }
 }
 
+// and ones whose constructor takes a functional interface of other types, see #409:
+// a Java one taking a platform type, String!, to which a (String) -> Unit is converted, or an int[],
+// one returning a platform type, to which a () -> String? is converted,
+// one inheriting the same run() from two interfaces, and a generic fun interface, of the type argument substituted,
+// while GenericNullableConstructedCompanionHolder(task) of task: (String) -> Unit calls the extension, taking no String?,
+// and so does GenericNoParameterMethodConstructedCompanionHolder { }, as no lambda is converted to a generic method
+interface StringTakingLambdaOperatorCompanionSupertype
+
+operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int = 1
+
+interface IntArrayTakingLambdaOperatorCompanionSupertype
+
+operator fun IntArrayTakingLambdaOperatorCompanionSupertype.invoke(task: (IntArray) -> Unit): Int = 1
+
+interface NullableStringLambdaOperatorCompanionSupertype
+
+operator fun NullableStringLambdaOperatorCompanionSupertype.invoke(task: () -> String?): Int = 1
+
+fun interface GenericConstructedTask<T> {
+    fun run(t: T)
+}
+
+class JavaStringTaskConstructedCompanionHolder(val task: JavaStringTask) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class JavaIntArrayTaskConstructedCompanionHolder(val task: JavaIntArrayTask) {
+    companion object : IntArrayTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (IntArray) -> Unit): Int = 0
+    }
+}
+
+class JavaStringSupplierConstructedCompanionHolder(val task: JavaStringSupplier) {
+    companion object : NullableStringLambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> String?): Int = 0
+    }
+}
+
+class JavaJoinedRunTaskConstructedCompanionHolder(val task: JavaJoinedRunTask) {
+    companion object : LambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> Unit): Int = 0
+    }
+}
+
+class GenericConstructedCompanionHolder(val task: GenericConstructedTask<String>) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class GenericNullableConstructedCompanionHolder(val task: GenericConstructedTask<String?>) {
+    companion object : StringTakingLambdaOperatorCompanionSupertype {
+        fun invoke(task: (String) -> Unit): Int = 0
+    }
+}
+
+class GenericNoParameterMethodConstructedCompanionHolder(val task: JavaGenericNoParameterMethodTask) {
+    companion object : LambdaOperatorCompanionSupertype {
+        fun invoke(task: () -> Unit): Int = 0
+    }
+}
+
+// members taking a type parameter bounded by a Java interface which is no functional interface, see #409:
+// of a generic method, also without parameters, of no abstract method, or of two abstract methods, to which no lambda is converted,
+// so that genericMethodSamShadowing.run { } calls neither, and every argument of the extension is taken by the member
+interface GenericMethodSamShadowedSupertype
+
+class GenericMethodSamShadowing : GenericMethodSamShadowedSupertype {
+    fun <U : JavaGenericMethodTask> run(x: U): Int = 0
+    fun <U : JavaGenericNoParameterMethodTask> runWithoutParameters(x: U): Int = 0
+    fun <U : JavaNoAbstractMethodTask> runNone(x: U): Int = 0
+    fun <U : JavaTwoMethodTask> runEither(x: U): Int = 0
+}
+
+fun GenericMethodSamShadowedSupertype.run(x: JavaGenericMethodTask): Int = 1
+
+fun GenericMethodSamShadowedSupertype.runWithoutParameters(x: JavaGenericNoParameterMethodTask): Int = 1
+
+fun GenericMethodSamShadowedSupertype.runNone(x: JavaNoAbstractMethodTask): Int = 1
+
+fun GenericMethodSamShadowedSupertype.runEither(x: JavaTwoMethodTask): Int = 1
+
+// members taking a functional interface, which Kotlin converts every value of the function type of the extension to, see #409,
+// like samMemberShadowing.run(task) of task: () -> Unit, also a lambda, or a reference,
+// unlike the function type of another return type, like samMemberShadowing.supply(task) of task: () -> String,
+// or of the nullability the other one of the joined methods of a functional interface tells, see #409,
+// like samMemberShadowing.getJoined(task) of task: () -> String?, or .acceptJoined(task) of task: (String) -> Unit
+interface SamMemberShadowedSupertype
+
+class SamMemberShadowing : SamMemberShadowedSupertype {
+    fun run(x: Runnable): Int = 0
+    fun accept(x: JavaStringTask): Int = 0
+    fun take(x: GenericConstructedTask<String>): Int = 0
+    fun supply(x: Runnable): Int = 0
+    fun getJoined(x: JavaJoinedNotNullStringGetter): Int = 0
+    fun acceptJoined(x: JavaJoinedNullableStringTask): Int = 0
+}
+
+fun SamMemberShadowedSupertype.run(x: () -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.accept(x: (String?) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.take(x: (String) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.supply(x: () -> String): Int = 1
+
+fun SamMemberShadowedSupertype.getJoined(x: () -> String?): Int = 1
+
+fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int = 1
+
+// members taking suspend function types nested in a type argument, or given a reference to a suspend function, see #409,
+// like suspendTypeArgumentShadowing.all(tasks) of tasks: List<suspend () -> Unit>, or .run(::suspending), or .run(reference)
+// of reference: KSuspendFunction0<Unit>
+interface SuspendTypeArgumentShadowedSupertype
+
+class SuspendTypeArgumentShadowing : SuspendTypeArgumentShadowedSupertype {
+    fun all(x: Collection<suspend () -> Unit>): Int = 0
+    fun <U : suspend () -> Unit> each(x: Collection<U>): Int = 0
+    fun run(x: suspend () -> Unit): Int = 0
+}
+
+fun SuspendTypeArgumentShadowedSupertype.all(x: List<suspend () -> Unit>): Int = 1
+
+fun SuspendTypeArgumentShadowedSupertype.each(x: List<suspend () -> Unit>): Int = 1
+
+fun SuspendTypeArgumentShadowedSupertype.run(x: KSuspendFunction0<Unit>): Int = 1
+
 operator fun OperatorCompanionSupertype.plus(other: Int): Int = 1
 
 operator fun OperatorCompanionSupertype.minus(other: Int): Int = 1
@@ -1235,3 +1373,188 @@ infix operator fun InfixOperatorCompanionSupertype.plus(other: Int): Int = 1
 infix operator fun InfixOperatorCompanionSupertype.get(index: Int): Int = 1
 
 infix operator fun InfixOperatorCompanionSupertype.invoke(other: Int): Int = 1
+
+// a member no operator, implemented by a Java method, which the compiler takes for an operator,
+// so that every call of the operator extension, also lookup[""], calls the member instead
+interface KeyLookup {
+    fun get(key: String): String
+}
+
+abstract class JavaKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun JavaKeyLookupImpl.lookUp(): String = this[""]
+
+// the same, implemented by a default method of a Java interface
+abstract class JavaDefaultKeyLookupImpl : com.xemantic.kotlin.introspection.test.other.JavaDefaultKeyLookup
+
+fun JavaDefaultKeyLookupImpl.lookUp(): String = this[""]
+
+// but the member of KeyLookup, contributed first, is merged with the Java one, no operator, so that lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupImpl : KeyLookup, com.xemantic.kotlin.introspection.test.other.JavaKeyLookup()
+
+fun KeyLookupFirstJavaKeyLookupImpl.lookUp(): Int = this[""]
+
+// declaring the get(key: String) of KeyLookup again, no operator
+interface KeyLookupAgain : KeyLookup {
+    override fun get(key: String): String
+}
+
+// the Java get(String), contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaKeyLookup(), KeyLookupAgain
+
+fun JavaKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// but KeyLookup, which KeyLookupAgain declares the member of again, is contributed before the Java get(String),
+// so that the member is no operator, and lookup[""] calls the extension
+abstract class KeyLookupFirstJavaKeyLookupAgainJoinImpl : KeyLookup, JavaKeyLookupAgainJoin()
+
+fun KeyLookupFirstJavaKeyLookupAgainJoinImpl.lookUp(): Int = this[""]
+
+// the abstract get(String) of a Java interface, contributed first, is merged with the one of KeyLookupAgain, an operator then
+abstract class JavaAbstractKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaAbstractKeyLookup, KeyLookupAgain
+
+fun JavaAbstractKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// a get(key: String) unrelated to the one of KeyLookup, no operator
+interface OtherKeyLookup {
+    fun get(key: String): String
+}
+
+// the Java get(String) implementing the one of OtherKeyLookup, contributed first, is merged with the one of KeyLookupAgain,
+// an operator then
+abstract class JavaOtherKeyLookupAgainJoin : com.xemantic.kotlin.introspection.test.other.JavaOtherKeyLookup(), KeyLookupAgain
+
+fun JavaOtherKeyLookupAgainJoin.lookUp(): String = this[""]
+
+// but KeyLookup, contributed before the Java get(String), heads the members merged, so that the member is no operator,
+// though the Java get(String) is contributed before OtherKeyLookup and KeyLookupAgain
+abstract class KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl : KeyLookup, JavaOtherKeyLookupAgainJoin()
+
+fun KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl.lookUp(): Int = this[""]
+
+// the get(key: String) of KeyLookup, as an operator
+interface OperatorKeyLookup {
+    operator fun get(key: String): String
+}
+
+// declaring the operator get of OperatorKeyLookup again, without the modifier
+interface OperatorKeyLookupAgain : OperatorKeyLookup {
+    override fun get(key: String): String
+}
+
+abstract class JavaOtherKeyLookupOperatorAgainJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaOtherKeyLookup(), OperatorKeyLookupAgain
+
+// the operator get of OperatorKeyLookup, contributed first, heads the members merged with the Java get(String)
+// implementing the one of OtherKeyLookup, no operator, so that the member is an operator, and lookup[""] calls it
+abstract class OperatorKeyLookupFirstJavaOtherKeyLookupImpl : OperatorKeyLookup, JavaOtherKeyLookupOperatorAgainJoin()
+
+fun OperatorKeyLookupFirstJavaOtherKeyLookupImpl.lookUp(): String = this[""]
+
+// declaring the get of KeyLookup, no operator, and of OperatorKeyLookup again, an operator then, as it overrides an operator
+interface KeyLookupOperatorJoin : KeyLookup, OperatorKeyLookup {
+    override fun get(key: String): String
+}
+
+// the get(key: String) of KeyLookup, no operator, contributed first, though KeyLookupOperatorJoin overrides it,
+// heads the members merged, so that the member is no operator, and lookup[""] calls the extension (#425)
+interface KeyLookupFirstOperatorJoinImpl : KeyLookup, KeyLookupOperatorJoin
+
+fun KeyLookupFirstOperatorJoinImpl.lookUp(): Int = this[""]
+
+// but the get of KeyLookupOperatorJoin, contributed first, is an operator
+interface OperatorJoinFirstKeyLookupImpl : KeyLookupOperatorJoin, KeyLookup
+
+fun OperatorJoinFirstKeyLookupImpl.lookUp(): String = this[""]
+
+interface IntLookup {
+    fun get(index: Int): Int
+}
+
+operator fun IntLookup.get(index: Int): Long = 0L
+
+// the get(int) of an unrelated Java class, an operator, contributed first, returning the int the get(index: Int) returns too,
+// heads the members merged, so that the member is an operator, and lookup[0] calls it (#425)
+abstract class JavaIntLookupFirstIntLookupJoin : com.xemantic.kotlin.introspection.test.other.JavaIntLookup(), IntLookup
+
+fun JavaIntLookupFirstIntLookupJoin.lookUp(): Int = this[0]
+
+// but not when contributed after the get(index: Int), no operator
+abstract class IntLookupFirstJavaIntLookupJoin : IntLookup, com.xemantic.kotlin.introspection.test.other.JavaIntLookup()
+
+fun IntLookupFirstJavaIntLookupJoin.lookUp(): Long = this[0]
+
+// nor when the Java get(int) returns Integer, an Int!, as the compiler takes the get(index: Int) returning Int then (#425)
+abstract class JavaBoxedIntLookupFirstIntLookupJoin : com.xemantic.kotlin.introspection.test.other.JavaBoxedIntLookup(), IntLookup
+
+fun JavaBoxedIntLookupFirstIntLookupJoin.lookUp(): Long = this[0]
+
+interface NullableKeyLookup {
+    fun get(key: String): String?
+}
+
+// declaring the operator get of OperatorKeyLookup, and the get of NullableKeyLookup, returning String?, again
+interface OperatorNullableKeyLookupJoin : OperatorKeyLookup, NullableKeyLookup {
+    override fun get(key: String): String
+}
+
+// the get of OperatorNullableKeyLookupJoin, an operator, returning String, is more specific than the get of NullableKeyLookup,
+// contributed first, so that the member is an operator, and lookup[""] calls it (#425)
+interface NullableKeyLookupFirstOperatorJoinImpl : NullableKeyLookup, OperatorNullableKeyLookupJoin
+
+fun NullableKeyLookupFirstOperatorJoinImpl.lookUp(): String = this[""]
+
+interface OperatorGenericLookup<T> {
+    operator fun get(key: String): T
+}
+
+// the operator get of OperatorGenericLookup<String>, given String by a Java class, returns String!,
+// less specific than the String of the get of KeyLookup, no operator, which the compiler takes then,
+// whatever the order, so that lookup[""] calls the extension (#425)
+abstract class JavaStringOperatorGenericLookupKeyLookupJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringOperatorGenericLookup(), KeyLookup
+
+fun JavaStringOperatorGenericLookupKeyLookupJoin.lookUp(): Int = this[""]
+
+interface OperatorNullableLookup {
+    operator fun get(key: String): String?
+}
+
+interface OperatorNullableLookupJoin : OperatorNullableLookup, NullableKeyLookup {
+    override fun get(key: String): String?
+}
+
+// the get of the Java class returning @NotNull String is more specific than the Kotlin members returning String?,
+// an operator, so that lookup[""] calls the member (#425)
+abstract class JavaNotNullOperatorNullableLookupJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullOperatorNullableLookup(), OperatorNullableLookupJoin
+
+// also below NullableKeyLookup, no operator, contributed first
+abstract class NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl : NullableKeyLookup, JavaNotNullOperatorNullableLookupJoin()
+
+fun NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.lookUp(): String? = this[""]
+
+interface StringIterating {
+    fun iterator(): Iterator<String>
+}
+
+interface OperatorStringIterating {
+    operator fun iterator(): Iterator<String>
+}
+
+interface StringIteratingOperatorJoin : StringIterating, OperatorStringIterating {
+    override fun iterator(): Iterator<String>
+}
+
+operator fun StringIterating.iterator(): Iterator<Int> = emptyList<Int>().iterator()
+
+// the iterator() of StringIterating, no operator, contributed first, returning the same Iterator<String>,
+// heads the members merged, so that `for (e in iterating)` calls the extension (#425)
+interface StringIteratingFirstOperatorJoinImpl : StringIterating, StringIteratingOperatorJoin
+
+fun StringIteratingFirstOperatorJoinImpl.lookUp(): Int {
+    for (element in this) return element
+    return 0
+}
+
+operator fun KeyLookup.get(key: String): Int = 0

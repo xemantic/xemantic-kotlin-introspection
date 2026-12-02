@@ -3067,6 +3067,204 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of platform type`() {
+        // JavaStringTaskConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to JavaStringTask,
+        // whose run(String) takes a String!, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : StringTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (String) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of int array`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : IntArrayTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (IntArray) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface returning platform type`() {
+        // JavaStringSupplierConstructedCompanionHolder(task) of task: () -> String? calls the constructor, as get() returns a String!, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke [page 1/1]
+            companion object : NullableStringLambdaOperatorCompanionSupertype {
+                fun invoke(task: () -> String?): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface joining two methods`() {
+        // JavaJoinedRunTask inherits run() from two interfaces, merged into its single abstract method, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke [page 1/1]
+            companion object : LambdaOperatorCompanionSupertype {
+                fun invoke(task: () -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension invoke next to constructor taking generic fun interface`() {
+        // GenericConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to GenericConstructedTask<String>
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke [page 1/1]
+            companion object : StringTakingLambdaOperatorCompanionSupertype {
+                fun invoke(task: (String) -> Unit): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension invoke as operator next to constructor taking generic fun interface of nullable type argument`() {
+        // GenericNullableConstructedCompanionHolder(task) of task: (String) -> Unit calls the extension,
+        // as it is no (String?) -> Unit of GenericConstructedTask<String?>
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericNullableConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as GenericNullableConstructedCompanionHolder(…) */ " +
+                    "operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int"
+            )
+        }
+    }
+
+    @Test
+    fun `should hint operator extension invoke as operator next to constructor taking Java interface of generic method without parameters`() {
+        // GenericNoParameterMethodConstructedCompanionHolder { } calls the extension, as a lambda is not converted to a generic method
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericNoParameterMethodConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as GenericNoParameterMethodConstructedCompanionHolder(…) */ " +
+                    "operator fun LambdaOperatorCompanionSupertype.invoke(task: () -> Unit): Int"
+            )
+        }
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of generic method without extension taking the interface`() {
+        // no lambda is converted to JavaGenericMethodTask, so its every argument goes to the member, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.run [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask> run(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of generic method without parameters without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runWithoutParameters") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runWithoutParameters [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask> runWithoutParameters(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface without extension taking function type of its method`() {
+        // samMemberShadowing.run(task) of task: () -> Unit calls the member, converting it to Runnable, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.run [page 1/1]
+            fun run(x: java.lang.Runnable): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface of platform type without extension taking function type of nullable parameter`() {
+        // a (String?) -> Unit is converted to JavaStringTask, whose run takes a String!
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.accept") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.accept [page 1/1]
+            fun accept(x: com.xemantic.kotlin.introspection.test.other.JavaStringTask): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking generic fun interface without extension taking function type of its method`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.take") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.take [page 1/1]
+            fun take(x: GenericConstructedTask<String>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface with extension taking function type of other return type`() {
+        // samMemberShadowing.supply(task) of task: () -> String calls the extension, as it is not converted to Runnable
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.supply") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.supply [page 1/1]
+            fun supply(x: java.lang.Runnable): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.supply(x: () -> String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of no abstract method without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runNone") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runNone [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask> runNone(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of type parameter bounded by Java interface of two abstract methods without extension taking the interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runEither") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.GenericMethodSamShadowing.runEither [page 1/1]
+            fun <U : com.xemantic.kotlin.introspection.test.other.JavaTwoMethodTask> runEither(x: U): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining platform and not null return types with extension taking nullable return type`() {
+        // samMemberShadowing.getJoined(task) of task: () -> String? calls the extension,
+        // as K2 types the joined get() by the @NotNull one, () -> String, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.getJoined") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.getJoined [page 1/1]
+            fun getJoined(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.getJoined(x: () -> String?): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining platform and nullable parameter types with extension taking not null parameter`() {
+        // samMemberShadowing.acceptJoined(task) of task: (String) -> Unit calls the extension,
+        // as K2 types the joined run(String) by the @Nullable one, (String?) -> Unit, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptJoined") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptJoined [page 1/1]
+            fun acceptJoined(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking collection of suspend function type without extension taking list of it`() {
+        // a List<suspend () -> Unit> is a Collection<suspend () -> Unit>, also as its supertype tells it, see #409
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.all") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.all [page 1/1]
+            fun all(x: Collection<suspend () -> Unit>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking collection of type parameter bounded by suspend function type without extension taking list of it`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.each") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.each [page 1/1]
+            fun <U : suspend () -> Unit> each(x: Collection<U>): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking suspend function type without extension taking reference to suspend function`() {
+        // a KSuspendFunction0<Unit> is a suspend () -> Unit
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run [page 1/1]
+            fun run(x: suspend () -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve companion object members without infix operator extension next to members taking both forms`() {
         // InfixOperatorNextToBothHolder + 1 calls the operator member, InfixOperatorNextToBothHolder plus 1, and .plus(1), the infix one:
         // no call reaches the extension
@@ -8691,6 +8889,116 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java vararg in its form below Java subclass next to nested Java member given array of elements annotated not null`() {
+        // like given to a Java interface of its own, the @NotNull String[] given to a nested one, named with a $ on the JVM,
+        // keeps the acceptAll(T) apart from the @Nullable T... given String: acceptAll("", null) compiles
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableTypedVarargAcceptor
+            open fun acceptAll(vararg arg0: String?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array in types of Java interface member given projected array declared before it`() {
+        // like next to a vararg, the compiler calls the acceptAll(T) given Array<out String?>, contributed first,
+        // which the String @NotNull [] of the Java class implements: acceptAll(null) and acceptAll(arrayOf<String?>(null)) compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OutNullableArrayTypedAllJavaNotNullArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.OutNullableArrayTypedAllJavaNotNullArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNotNullArrayAcceptor
+            open fun acceptAll(arg0: Array<out String?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java vararg in types of Java interface vararg of elements annotated not null declared before it`() {
+        // the @NotNull String... contributed first tells the types of the String... of the Java class implementing it:
+        // acceptAll("") compiles, acceptAll("", null) does not
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullJavaVarargJavaVarargJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullJavaVarargJavaVarargJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringVarargAcceptor
+            open fun acceptAll(vararg arg0: String)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array in its own types next to Java interface array of nullable elements declared before it`() {
+        // the @Nullable String[] contributed first is an Array<(out) String?>!, which takes a value declared Array<String> too,
+        // so that the invariant Array<String?> is not taken for the String[] of the Java class
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableElementArrayJavaArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array in its own types next to Java interface reached through Java interface giving it array before`() {
+        // kotlinc takes the acceptAll(T) given String[] by the Java interface contributed first, an Array<(out) String!>!,
+        // not the Array<String?> a Kotlin class gives the same Java interface
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaGivenArrayNullableArrayTypedAllJavaArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaGivenArrayNullableArrayTypedAllJavaArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java array in its own types next to Java interface reached twice through Java interface passing its type parameter`() {
+        // kotlinc takes the acceptAll(T) given String[] along the first path through JavaTypedAllAcceptorMidInterface,
+        // an Array<(out) String!>!, not the Array<String?> a Kotlin class gives along the second one
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaGivenArrayMidNullableArrayMidNotNullArrayJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaGivenArrayMidNullableArrayMidNotNullArrayJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor
+            open fun acceptAll(arg0: Array<String>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member given array in its own types next to Java interface reached first through Kotlin interface`() {
+        // kotlinc takes the invariant Array<String?>! given along the first path, through the Kotlin interface,
+        // not the String @Nullable [] a Java interface gives along the second, nearer one: an Array<String> value is rejected
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor
+            open fun acceptAll(arg0: Array<String?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve open Kotlin member in its own types next to Java interface array of nullable elements below Java subclass`() {
+        // the @Nullable String[] contributed first is an Array<(out) String?>!, whose (out) the Array<out String?> keeps,
+        // unlike the invariant Array<String?>, which an Array<String> value is not passed to, though kotlinc accepts acceptAll(null) too
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OpenOutNullableStringArrayAcceptor
+            open fun acceptAll(values: Array<out String?>)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve open Kotlin member in types of Java interface member declared before it below Java subclass`() {
+        // like for the class joining them, the List<Integer> contributed first tells the types of the take(values: List<Int>)
+        // implementing it, also below a Java subclass of the join: take(null) compiles
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaIntegerListOpenIntListJoinSubclass.take") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaIntegerListOpenIntListJoinSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OpenIntListTaker
+            open fun take(values: List<Int>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member given projected array in its types next to Java interface array of the same elements declared before it`() {
+        // the @Nullable String[] contributed first, an Array<(out) String?>!, differs from the Array<out String?> given
+        // only by the projection, which tells the (out): acceptAll(arrayOf<String>("")) compiles
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableElementArrayOutNullableArrayTypedAllJavaClassJoin.acceptAll") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableElementArrayOutNullableArrayTypedAllJavaClassJoin.acceptAll [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor
+            open fun acceptAll(arg0: Array<out String?>?)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member given array kept apart from Java arrays and vararg merged with Java array below Java subclass`() {
         // the @NotNull String... declared first groups the arrays with the String[] of the Java class, implementing them,
         // apart from the acceptAll(T) given Array<out String?>, which a concrete subclass has to implement, like for the class
@@ -9622,6 +9930,53 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve member of subclass of Java implementation of its interface declared again next to Kotlin member of less specific return type`() {
+        // the class has the single member of its single supertype, which kotlinc implements, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve nullable Kotlin member named below join of Java implementation with its interface declared again`() {
+        // kotlinc keeps the apply(x: String?) of the Kotlin interface apart from the one member of the join, so that apply(null) compiles,
+        // while the Java method does not take the types of the Function, as it would next to the Kotlin interface named by the join (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplier.apply"
+        ) should {
+            have(lines().any { it.endsWith("fun apply(x: String?): String?") })
+        }
+    }
+
+    @Test
+    fun `should resolve implementation of Java class as member of its interface reached through Kotlin interface next to Kotlin member of less specific return type`() {
+        // like the interface declared again, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationStringFunctionWithNullableMember.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationStringFunctionWithNullableMember.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class giving type argument to Java implementation of its interface declared again next to generic Kotlin member`() {
+        // the join of the superclass merges the three, of the types of the Function, which kotlinc implements, rejecting apply(null) (#397)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedGenericJavaFunctionImplementationDiamondWithNullableGenericMember.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedGenericJavaFunctionImplementationDiamondWithNullableGenericMember.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.TypeApplier
+            open fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve implementation of Java class as member of its interface declared again next to generic Kotlin member of less specific return type`() {
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondWithNullableGenericMember.apply"
@@ -9710,12 +10065,14 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve method of Java class merged with Kotlin member declared first apart from Kotlin member taking nullable type`() {
+        // the Java twin takes the name of the apply(x: String) it is merged with, so that apply(x = "") reaches both,
+        // "overload resolution ambiguity" (#425)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
-            override fun apply(arg0: String?): String // apply(Object) on the JVM
+            override fun apply(x: String?): String // apply(Object) on the JVM
             // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
             fun apply(x: String?): String?
         """.trimIndent()
@@ -9729,7 +10086,21 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.CharSequenceApplierJavaFunctionImplementationNullableMemberJoinSubclass.apply [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
-            override fun apply(arg0: String?): String // apply(Object) on the JVM
+            override fun apply(x: String?): String // apply(Object) on the JVM
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
+            fun apply(x: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve method of Java class next to Kotlin member of its signature by parameter names of Kotlin member it is merged with`() {
+        // the JVM twin keeps the name of the apply(c: String) it is merged with, as apply(c = null) compiles, returning String! (#425)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(c: String?): String // apply(Object) on the JVM
             // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
             fun apply(x: String?): String?
         """.trimIndent()
@@ -12699,11 +13070,12 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should hint synthetic property as var when internal setter is reached through generic Kotlin subclass`() {
-        // kotlinc no longer sees the internal setP(p: T) through KotlinSyntheticPropertyInternalSetterMid<W>,
-        // and assigns x.p = 1 by the public setP(int) of JavaSyntheticPropertyInternalSetterTop
+        // through KotlinSyntheticPropertyInternalSetterMid<W> kotlinc compiles x.p = 1 in another module
+        // as a call of the internal setP(p: T) itself, setP$module on the JVM, not of the public setP(int) of the Java superclass,
+        // so no setter is listed (#405)
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterThroughKotlin.p") should {
             have("// also property: var p" in lines())
-            have("fun setP(arg0: Int)" in lines())
+            have(lines().none { " setP(" in it })
         }
     }
 
@@ -12711,7 +13083,180 @@ class KotlinIntrospectorTest {
     fun `should hint synthetic property as var when internal setter is reached through generic Java subclass`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterThroughJava.p") should {
             have("// also property: var p" in lines())
-            have("fun setP(arg0: Int)" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var on generic subclass of class declaring internal setter`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalSetterMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of non-generic class is reached through generic Kotlin subclass`() {
+        // kotlinc rejects x.p = 1 in another module: cannot access, it is internal, by the setP(p: Int?) of KotlinSyntheticPropertyNonGenericInternalSetter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNonGenericInternalSetterThroughKotlin.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of non-generic class is reached through generic Java subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNonGenericInternalSetterThroughJava.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class takes no type of its type parameters`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: Int?), with no other setter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericInternalIntSetter.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of generic class is given its type argument below generic getter class`() {
+        // kotlinc rejects x.p = 1 in another module: cannot access, it is internal, by the setP(p: Int?) of the class
+        // passing its type parameter to the class of the getter, whatever the type the setter takes
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterDirect.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of generic class below generic getter class is reached through non-generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterThroughMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class below generic getter class is reached through generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyGenericGetterInternalIntSetterThroughGenericMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of generic class is below generic getter class given constant`() {
+        // kotlinc rejects x.p = 1 in another module: cannot access, it is internal, though the class of the getter is given Int
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyConstantGetterInternalSetterDirect.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class below generic getter class given constant is reached through generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyConstantGetterInternalSetterThroughGenericMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is below getter of nullable type argument`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1: setP(p: T) sets no T? property
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java subclass`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), the getter read through the Java class
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is below getter of nullable type argument through Java class passing no type variable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughFixedJava.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of definitely non-null type parameter is below getter of nullable type argument`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1: setP(p: T & Any) sets no T? property
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterNotNullSetterThroughMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val on generic subclass when internal setter of definitely non-null type parameter sets its unbounded type parameter`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = w of an x: KotlinSyntheticPropertyNotNullSetterMid<W>, unlike of a W : Any
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullSetterMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of definitely non-null type parameter is given Int through generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNotNullSetterThroughMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val on generic subclass when internal setter of type parameter is below not-null getter of it`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = w of a w: W & Any, the setP(p: T) taking W
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullGetterInternalSetterMid.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below not-null getter given Int`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNotNullGetterInternalSetterThroughMid.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class taking its type parameter is below non-generic getter class`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T) given Int
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyIntegerGetterInternalSetterDirect.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when only internal setter is reached through generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughKotlin.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of generic class is above getter class`() {
+        // kotlinc compiles x.p = 1 in another module, though the Java class of the getter below it is not generic
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterAboveGetter.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
         }
     }
 
@@ -14271,6 +14816,72 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver next to many bound types`() {
+        // V of List<String>, though the bound of W refers to more types than the witnesses taken of the bounds, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueBoundedPairMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver next to bound of five interfaces`() {
+        // V of List<String>, also past the witnesses taken of the many types the bound of W refers to, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueDeeplyBoundedPairMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of internal nested subclass`() {
+        // like abstract class Y : JavaInternallyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithInternalSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of protected nested subclass`() {
+        // like abstract class Y : JavaProtectedlyNestedSubclass(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithProtectedSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of inner nested subclass`() {
+        // like abstract class Y : JavaInnerNestedSubclass(null), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithInnerSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys with extension callable on declared subclass of inner nested subclass`() {
+        // like abstract class Y : JavaInnerNestedSubclassOfJava(null), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of privately constructed class keys without extension callable only on declared subclass`() {
         // no type can extend a class whose constructors are all private, see #386
         resolver.resolve(
@@ -14278,6 +14889,95 @@ class KotlinIntrospectorTest {
             pageSize = 10000
         ) should {
             have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with companion object without extension callable only on declared subclass`() {
+        // no type can extend a class whose constructors are all private through its companion object, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithFactoryKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with final nested subclass without extension callable only on declared subclass`() {
+        // nor through its final nested subclass, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithFinalSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with privately constructed nested subclass without extension callable only on declared subclass`() {
+        // nor through its nested subclass whose constructors are all private, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithPrivatelyConstructedSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys without extension callable only on declared subclass`() {
+        // no type can extend a Java class whose constructors are all private, but for its final nested subclass, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of open nested subclass`() {
+        // like abstract class Y : WitnessPrivatelyConstructedWithOpenSubclass.Holder.Open(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessPrivatelyConstructedWithOpenSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of privately constructed Java class keys with extension callable on declared subclass of open nested subclass`() {
+        // like abstract class Y : JavaPrivatelyConstructedWithOpenSubclass.Open(), List<Y>, Comparable<Y>, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessJavaPrivatelyConstructedWithOpenSubclassKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of keys of class comparable to itself with extensions callable on declared subclass`() {
+        // V of abstract class Y : WitnessComparableLeaf(), List<Y>, a Comparable<Y> by contravariance, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessComparableLeafKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessComparableKeysOfLists()" in it })
+            have(lines().any { ".witnessComparableKeysOfSets()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of keys of list comparable to itself without extension requiring set of itself`() {
+        // V would be a Collection<WitnessComparableListLeaf>, and a Collection<V> of a Set<V>, which kotlinc rejects, see #411
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessComparableListLeafKeyMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessComparableKeysOfSets()" in it })
         }
     }
 
@@ -14514,6 +15214,297 @@ class KotlinIntrospectorTest {
             have(lines().any { ".unifiedWrappedMutableList()" in it })
             have(lines().any { ".unifiedWrappedComparableMutableList()" in it })
             have(lines().none { ".unifiedWrappedNullableMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of out Nothing with extension inferring definitely not nullable type parameter from it`() {
+        // kotlinc infers T of MutableList<T & Any> from MutableList<out Nothing> too, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of Nothing with extensions on wrapped list of out projection`() {
+        // kotlinc takes MutableList<Nothing> as MutableList<out Nothing>, of T of Nothing, also of T : Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedOutMutableList()" in it })
+            have(lines().any { ".unifiedWrappedOutNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of in Any with extensions on wrapped list of type parameter`() {
+        // kotlinc takes MutableList<in Any?> as MutableList<Any?>, of T, or T?, of Any?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedInAnyWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedMutableList()" in it })
+            have(lines().any { ".unifiedWrappedNullableMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of wrapped list of in Nothing with extension on wrapped list of out projection of nullable type parameter only`() {
+        // kotlinc takes MutableList<in Nothing> as MutableList<out Any?>, of T of Any?, which no T : Any is, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedInNothingWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedOutMutableList()" in it })
+            have(lines().none { ".unifiedWrappedOutNotNullMutableList()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of definitely not nullable type parameter without extension consuming nullable type there`() {
+        // T? of a contravariant position is no subtype of V & Any, while T? of the first one is a subtype of V of String?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().any { ".unifiedNullableFirstConsumed()" in it })
+            have(lines().any { ".unifiedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of not nullable bounded type parameter without extensions consuming nullable types`() {
+        // T? of a contravariant position is no subtype of V : Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullableConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().none { ".unifiedNullableFirstConsumed()" in it })
+            have(lines().any { ".unifiedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java contravariant pair of type argument annotated not nullable without extension consuming nullable type there`() {
+        // the @NotNull V of Java is V & Any, no supertype of T?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondConsumed()" in it })
+            have(lines().any { ".unifiedNullableFirstConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of covariant pair of nullable types without extension on type parameter bounded definitely not nullable`() {
+        // V? is no subtype of U : T & Any, never nullable, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNullableProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNotNullBoundedProduced()" in it })
+            have(lines().any { ".unifiedBoundedProduced()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java pair through Kotlin nullable type of platform type without extension on pair of same type`() {
+        // the V!? of T? for T of V! is V?, which is no V & Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaPlatformNullableAndNotNullPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPlatformSame()" in it })
+            have(lines().any { ".unifiedPlatformNullableFirst()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java pair through Java type argument annotated nullable of platform type without extension on pair of same type`() {
+        // the @Nullable T of Java for T of V! is V?, which is no V & Any, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaThroughNullableNotNullPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedSame()" in it })
+            have(lines().any { ".unifiedNullable()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of wrapped list of Nothing without extension pinning type parameter bounding covariant type parameter to Nothing`() {
+        // MutableList<Nothing> of an invariant position is MutableList<out T> only of T of Nothing, a supertype of V, then only Nothing, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNothingPinningPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPinnedOut()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of wrapped list of out Nothing without extension pinning definitely not nullable type parameter to Nothing`() {
+        // MutableList<out Nothing> of an invariant position is MutableList<T & Any> only of T of Nothing, then V too, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingPinningPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedPinnedNotNull()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of Java wrap of type argument annotated nullable given Java list with extensions on nullable mutable list`() {
+        // the (Mutable)List<String!>? of @Nullable T for T of java.util.List<String> is a MutableList<String>?, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedJavaNullableListWrap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".unifiedWrappedNullableMutableStrings()" in it })
+            have(lines().any { ".unifiedWrappedMutableStringsOrNull()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of contravariant pair of definitely not nullable type parameter without other extensions consuming nullable type there`() {
+        // T? of the second position is no subtype of V & Any, whatever T is, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNotNullSecondConsumer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNullableSecondOfAnyConsumed()" in it })
+            have(lines().none { ".unifiedNullablesConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of number type parameter without extension on serializable JDK list`() {
+        // V : Number is no java.util.AbstractList, a class of the JDK, while a Serializable Number can be declared, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedNumberPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedSerializableLists()" in it })
+            have(lines().any { ".unifiedSerializableNumbers()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of out Nothing and list of type parameter without extension pinning type parameter of class to Nothing`() {
+        // T & Any of MutableList<out Nothing>, and T of MutableList<V>, make V only Nothing, which does not count, see #403
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.unify.UnifiedOutNothingThroughPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".unifiedNotNullFirstPair()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of text producer without extensions on sealed class of no text subclass`() {
+        // no subtype of the sealed class and CharSequence can be declared in another module, but of the leaf of the classpath, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableTexts",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".producedSealed()" in it })
+            have(lines().none { ".producedSealedSubtype()" in it })
+            have(lines().none { ".producedPrivatelyConstructed()" in it })
+            have(lines().any { ".producedSealedText()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of any producer with extensions on sealed and privately constructed classes`() {
+        // V takes the sealed class, or the privately constructed one, itself, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableAnything",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".producedSealed()" in it })
+            have(lines().any { ".producedSealedSubtype()" in it })
+            have(lines().any { ".producedPrivatelyConstructed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of string producer without extensions whose type parameter given explicitly can only be Nothing`() {
+        // W of x.givenNothing<_, W>() can only be Nothing, which does not count, like an inferred one, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.undeclarable.UndeclarableStrings",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".givenNothing()" in it })
+            have(lines().none { ".givenNullableNothing()" in it })
+            have(lines().none { ".givenSealedText()" in it })
+            have(lines().any { ".givenSealedTextLeaf()" in it })
+            have(lines().any { ".givenSealed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of list of Nothing without extensions pinning type parameter of class to Nothing`() {
+        // V is a subtype of T, also through U : T, which MutableList<Nothing> makes Nothing, while T of U : T is any supertype of V, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNothingPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedSame()" in it })
+            have(lines().none { ".pinnedThroughBound()" in it })
+            have(lines().any { ".pinnedLowerBound()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of pair of list of out Nothing and list of type parameter without extension comparing them`() {
+        // MutableList<V> is a subtype of MutableList<out Nothing>, both of which T is inferred from, only for V of Nothing, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinOutNothingListPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedCompared()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of consumer pair of list of nullable Nothing and list of type parameter without extension comparing them`() {
+        // MutableList<Nothing?> is a subtype of MutableList<V>, both of which T is inferred from, only for V of Nothing?, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNullableNothingListConsumerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".pinnedConsumedCompared()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of consumer pair of list of Nothing with extension pinning contravariant type parameter to Nothing`() {
+        // T of Nothing is a subtype of any V, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNothingConsumerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".pinnedConsumed()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of nullable producer pair without extensions on type parameters never nullable through their bounds`() {
+        // U : W of W : Any, or of W : T & Any, is never nullable, so no supertype of V?, see #427
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinNullableProducerPair",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".chainedNotNullable()" in it })
+            have(lines().none { ".chainedDefinitelyNotNullable()" in it })
+            have(lines().any { ".chainedNullable()" in it })
         }
     }
 
@@ -18162,6 +19153,151 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
             fun <T : Comparable<T>> Map<T, T>.deepSame()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on`() {
+        // V can be only DeepComparable for x.deepSecond(), on which kotlinc fails with: Arguments depth is too high,
+        // while x.stringSecond() compiles for a DeepSamePair<String>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepSamePair [page 1/1]
+            interface DeepSamePair<V> : DeepPair<V, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on within invariant type argument`() {
+        // the MutableList<V> can be only a MutableList<DeepComparable> for x.deepListFirst(), on which kotlinc fails
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepListPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepListPair [page 1/1]
+            interface DeepListPair<V> : DeepPair<MutableList<V>, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class without extension callable only on witness kotlinc fails on or its nullable one`() {
+        // V & Any can be only DeepComparable for x.deepSecond(), V either DeepComparable, on which kotlinc fails,
+        // or DeepComparable?, which is no Comparable<DeepComparable?>, while x.nullableStringSecond() compiles for a DeepNotNullPair<String?>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepNotNullPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepNotNullPair [page 1/1]
+            interface DeepNotNullPair<V> : DeepPair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface without extension callable only on witness kotlinc fails on`() {
+        // V! can be only DeepComparable for x.deepSecond(), as for a DeepNotNullPair,
+        // while x.nullableStringSecond() compiles for a DeepJavaSamePair<String>, its String! matching T? too
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaSamePair [page 1/1]
+            interface DeepJavaSamePair<V> : JavaDeepSamePair<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of type parameter its supertype does not refer to without extension callable only on witness kotlinc fails on`() {
+        // V can be only DeepComparable for x.deepSecond(), whatever W is
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepUnusedPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepUnusedPair [page 1/1]
+            interface DeepUnusedPair<V, W> : DeepPair<V, V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of type parameter bounded by another one with extension callable on nullable witness`() {
+        // x.nullableIntSecond() compiles for a DeepBoundedNotNullPair<Int?, Any?>, while V & Any can be only DeepComparable for x.deepSecond()
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepBoundedNotNullPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepBoundedNotNullPair [page 1/1]
+            interface DeepBoundedNotNullPair<V : W, W> : DeepPair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepPair<T?, Int>.nullableIntSecond()
+            fun <T : Comparable<T>> DeepPair<T?, String>.nullableStringSecond()
+            fun <T : Comparable<T>> DeepPair<T, String>.stringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface with extension callable on witness of platform type next to definitely not nullable one`() {
+        // x.stringListThird() compiles for a DeepJavaNotNullTriple<String>, of PlatformTriple<String!, String, List<String!>>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullTriple [page 1/1]
+            interface DeepJavaNotNullTriple<V> : JavaDeepNotNullMidTriple<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> com.xemantic.kotlin.introspection.test.PlatformTriple<String, String, List<T?>>.stringListThird()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface of many type parameters each pinned to platform type`() {
+        // 2^26 combinations of String! and String?, not built, while x.widePinned() compiles for a DeepWidePinsSub of Strings
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepWidePinsSub"
+        ) should {
+            have(lines().any { ".widePinned()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve generic class of three type parameters with extension callable next to witness kotlinc fails on`() {
+        // x.deepMiddle() compiles for a DeepMiddleTriple<String, DeepComparable, Int>, only Y taken as DeepComparable
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepMiddleTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepMiddleTriple [page 1/1]
+            interface DeepMiddleTriple<X, Y, Z> : DeepTriple<X, Y, Z>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>, U : Comparable<U>> DeepTriple<T, DeepComparable, U>.deepMiddle()
+            fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class with extension callable on witness given after one kotlinc fails on`() {
+        // kotlinc fails on x.markedFirst() for a DeepMarkedTriple<MarkedDeepComparable>, but it compiles for a DeepMarkedTriple<MarkedComparable>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepMarkedTriple"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepMarkedTriple [page 1/1]
+            interface DeepMarkedTriple<V> : DeepTriple<V, MarkedDeepComparable, MarkedComparable>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U>
         """.trimIndent()
     }
 
@@ -24161,6 +25297,188 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hide operator extension next to Kotlin member implemented by Java member as operator`() {
+        // the get(String) implementing the get(key: String) of KeyLookup is an operator for the compiler,
+        // which calls it for both javaKeyLookupImpl[""] and javaKeyLookupImpl.get(key = ""), never the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member implemented by default method of Java interface as operator`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaDefaultKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaDefaultKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member contributed before Java member implementing it as no operator`() {
+        // the get(key: String) of KeyLookup, contributed first, is the one the compiler merges the Java get(String) into,
+        // no operator, so that keyLookupFirstJavaKeyLookupImpl[""] calls the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            open fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member declared again below Java member implementing it as no operator when declared first above`() {
+        // KeyLookup, contributed first, declares the get(key: String) which KeyLookupAgain declares again,
+        // so that the member is no operator, though the Java get(String) is contributed before KeyLookupAgain
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupAgainJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaKeyLookupAgainJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupAgain
+            open override fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member merged with Java member implementing unrelated one as no operator when other branch declared first`() {
+        // KeyLookup, contributed first, heads the members merged with the Java get(String), which implements the unrelated
+        // get(key: String) of OtherKeyLookup, so that the member is no operator, and lookup[""] calls the extension
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstJavaOtherKeyLookupAgainJoinImpl.get") should {
+            have(!contains("operator fun get(key: String): String"))
+            have(contains("operator fun KeyLookup.get(key: String): Int"))
+        }
+    }
+
+    @Test
+    fun `should resolve Kotlin member merged with Java member implementing unrelated one as operator when operator declared first`() {
+        // the operator get of OperatorKeyLookup, contributed first, heads the members merged with the Java get(String),
+        // which implements the get(key: String) of OtherKeyLookup, no operator, so that the member is an operator
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorKeyLookupFirstJavaOtherKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.OperatorKeyLookupFirstJavaOtherKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OtherKeyLookup
+            open operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member declared again after abstract method of Java interface`() {
+        // the get(String) of the Java interface, contributed first, is merged with the get(key: String) of KeyLookupAgain,
+        // an operator then, so that javaAbstractKeyLookupAgainJoin[""] calls the member
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaAbstractKeyLookupAgainJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaAbstractKeyLookupAgainJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupAgain
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member overriding operator as no operator when member it overrides is contributed first`() {
+        // the get(key: String) of KeyLookup, no operator, contributed first, heads the members merged,
+        // though the get of KeyLookupOperatorJoin overrides it, so that keyLookupFirstOperatorJoinImpl[""] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KeyLookupFirstOperatorJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KeyLookupFirstOperatorJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupOperatorJoin
+            override fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide operator extension next to Kotlin member merged with unrelated Java operator returning primitive type contributed first`() {
+        // the get(int) of JavaIntLookup, implementing nothing, returns int like the get(index: Int) of IntLookup,
+        // so that the compiler takes the status of the one contributed first, an operator, and lookup[0] calls the member (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntLookupFirstIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaIntLookupFirstIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open operator fun get(index: Int): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member contributed before unrelated Java operator returning primitive type as no operator`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.IntLookupFirstJavaIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.IntLookupFirstJavaIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open fun get(index: Int): Int
+            // from com.xemantic.kotlin.introspection.test
+            operator fun IntLookup.get(index: Int): Long
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member merged with unrelated Java operator returning boxed type contributed first as no operator`() {
+        // the get(int) of JavaBoxedIntLookup returns Integer, an Int!, so that the compiler takes the get(index: Int) returning Int,
+        // no operator, and lookup[0] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaBoxedIntLookupFirstIntLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaBoxedIntLookupFirstIntLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.IntLookup
+            open fun get(index: Int): Int
+            // from com.xemantic.kotlin.introspection.test
+            operator fun IntLookup.get(index: Int): Long
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member merged with operator returning platform type through Java class as no operator`() {
+        // the operator get of OperatorGenericLookup<String>, given by a Java class, returns String!, less specific than the String
+        // of the get of KeyLookup, no operator, so that lookup[""] calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringOperatorGenericLookupKeyLookupJoin.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringOperatorGenericLookupKeyLookupJoin.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookup
+            fun get(key: String): String
+            // from com.xemantic.kotlin.introspection.test
+            operator fun KeyLookup.get(key: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin members returning nullable type merged with Java override returning type annotated not null as operator`() {
+        // the get of the Java class, returning @NotNull String, is more specific than the get of NullableKeyLookup, contributed first,
+        // and the one of OperatorNullableLookupJoin, so that lookup[""] calls the member, an operator (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstJavaNotNullOperatorNullableLookupJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OperatorNullableLookupJoin
+            open override operator fun get(key: String): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member of most specific return type as operator though contributed after member of nullable return`() {
+        // K2 takes the status of the member returning String over the one returning String?, contributed first (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstOperatorJoinImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableKeyLookupFirstOperatorJoinImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.OperatorNullableKeyLookupJoin
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member returning generic type overriding operator as no operator when member it overrides is contributed first`() {
+        // the iterator() of StringIterating, no operator, contributed first, heads the members merged,
+        // so that `for (e in iterating)` calls the extension (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StringIteratingFirstOperatorJoinImpl.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StringIteratingFirstOperatorJoinImpl.iterator [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.StringIteratingOperatorJoin
+            override fun iterator(): Iterator<String>
+            // from com.xemantic.kotlin.introspection.test
+            operator fun StringIterating.iterator(): Iterator<Int>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member overriding operator as operator when contributed first`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.OperatorJoinFirstKeyLookupImpl.get [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.KeyLookupOperatorJoin
+            override operator fun get(key: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking String implementing Kotlin generic one given String by Kotlin interface and String annotated nullable as taking platform type`() {
         // StringPut gives String along a path of its own, joining no other one, which disagrees with the @Nullable String
         // of the path next to it, so that put(String) takes String!, and put(t = null) compiles
@@ -25107,6 +26425,48 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.RenamingOverrideSingleSub.f [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.RenamingOverrideFace
             override fun f(b: Int): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of generic class overriding one of other parameter name along single path as prohibiting named arguments`() {
+        // kotlinc 2.4.21: "named argument is prohibited for parameter with an ambiguous name", for put(r = 1) and put(t = 1),
+        // as it substitutes the members of RenamingGenericPut<Int>, counting the names they override (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingGenericPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingGenericPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.RenamingGenericPut
+            override fun put(r: Int): String // named arguments prohibited: ambiguous parameter names
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class given type argument overriding one of other parameter name along single path by its name`() {
+        // put(r = 1) compiles
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingIntPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingIntPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.RenamingIntPut
+            override fun put(r: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member overriding internal one of other module of other parameter name along single path by its name`() {
+        // put(x = 1) compiles, as kotlinc counts the internal put(i: Int) only like the other members overridden (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamingInternalIntPutSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamingInternalIntPutSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.othermodule.RenamingInternalIntPut
+            override fun put(x: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member merged with internal one of other module of other parameter name as prohibiting named arguments`() {
+        // kotlinc 2.4.21: "named argument is prohibited for parameter with an ambiguous name", for put(t = 1),
+        // counting the name of the internal put(i: T), which is not listed (#425)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalGenericPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalGenericPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.GenericPut
+            fun put(t: Int): String // named arguments prohibited: ambiguous parameter names
         """.trimIndent()
     }
 

@@ -1700,6 +1700,15 @@ abstract class InheritedJavaFunctionImplementationDiamondWithNullableMember :
     com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(),
     java.util.function.Function<String, String>, NullableStringApplier
 
+// unlike the member of the Kotlin interface named again below the join of the Java class with the Function alone,
+// which kotlinc keeps apart, abstract, taking null (#397)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
+    InheritedJavaFunctionImplementationDiamond(), NullableStringApplier
+
+// which a subclass inherits as it is, the single member of its single supertype (#397)
+abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
+    InheritedJavaFunctionImplementationDiamondWithNullableMember()
+
 interface TypeApplier<T> {
     fun apply(x: T): T
 }
@@ -1707,6 +1716,14 @@ interface TypeApplier<T> {
 abstract class InheritedJavaFunctionImplementationDiamondWithNullableGenericMember :
     com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(),
     java.util.function.Function<String, String>, TypeApplier<String?>
+
+// the same join of a type parameter, given by a subclass (#397)
+abstract class GenericJavaFunctionImplementationDiamondWithNullableGenericMember<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<T>(),
+    java.util.function.Function<T, T>, TypeApplier<T?>
+
+abstract class InheritedGenericJavaFunctionImplementationDiamondWithNullableGenericMember :
+    GenericJavaFunctionImplementationDiamondWithNullableGenericMember<String>()
 
 // the apply of the Java class returns the flexible (Mutable)List<String!>!, as specific as the MutableList<String>
 // of the Function declared again, which K2 takes
@@ -1732,6 +1749,10 @@ abstract class InheritedJavaFunctionImplementationApplierNullableMemberJoin :
 
 interface StringFunction : java.util.function.Function<String, String>
 
+// the same join of the Function reached through a Kotlin interface passing it on (#397)
+abstract class InheritedJavaFunctionImplementationStringFunctionWithNullableMember :
+    com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(), StringFunction, NullableStringApplier
+
 // A Kotlin interface of two members, the apply of Function<String, String>, and the apply(x: String?)
 interface NullableStringApplierFunctionJoin : NullableStringApplier, StringFunction
 
@@ -1752,6 +1773,15 @@ abstract class CharSequenceApplierJavaFunctionImplementationNullableMemberJoin :
 
 abstract class CharSequenceApplierJavaFunctionImplementationNullableMemberJoinSubclass :
     CharSequenceApplierJavaFunctionImplementationNullableMemberJoin()
+
+interface RenamedCharSequenceApplier {
+    fun apply(c: String): CharSequence
+}
+
+// the same, the apply of the Java class taking the name of the apply(c: String) it is merged with, so that apply(c = null) compiles,
+// and apply(x = null) calls the apply(x: String?) apart from it (#425)
+abstract class RenamedCharSequenceApplierJavaFunctionImplementationNullableMemberJoin :
+    RenamedCharSequenceApplier, com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>(), NullableStringApplier
 
 // A Kotlin interface of two members, the apply of Function<String?, String?>, and the apply(x: String): CharSequence
 interface NullableFunctionCharSequenceApplierJoin : java.util.function.Function<String?, String?>, CharSequenceApplier
@@ -1988,7 +2018,7 @@ interface KotlinSyntheticPropertyPrimitiveSetterW {
 abstract class SyntheticPropertyBoxedSetterTwin : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyBoxedSetterTwin()
 
 // The internal setP(p: T) of a generic Kotlin class, taken by kotlinc for the class given its type argument,
-// but not through a generic subclass, Kotlin or Java, passing its type parameter (#372)
+// which it cannot call then, but calls anyway from another module through a generic subclass, Kotlin or Java (#372, #405)
 open class KotlinSyntheticPropertyInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterGetter<T>() {
     internal fun setP(p: T) {}
 }
@@ -2000,6 +2030,134 @@ open class KotlinSyntheticPropertyInternalSetterMid<W> : KotlinSyntheticProperty
 class SyntheticPropertyInternalSetterThroughKotlin : KotlinSyntheticPropertyInternalSetterMid<Int>()
 
 class SyntheticPropertyInternalSetterThroughJava : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterMid<Int>()
+
+// The internal setP(p: Int?) of a Kotlin class which is not generic, which kotlinc takes, and cannot call,
+// also through a generic subclass, Kotlin or Java, so that the public setP(int) of its Java superclass is not taken (#405)
+open class KotlinSyntheticPropertyNonGenericInternalSetter :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalSetterIntegerGetter() {
+    internal fun setP(p: Int?) {}
+}
+
+open class KotlinSyntheticPropertyNonGenericInternalSetterMid<W> : KotlinSyntheticPropertyNonGenericInternalSetter()
+
+class SyntheticPropertyNonGenericInternalSetterThroughKotlin : KotlinSyntheticPropertyNonGenericInternalSetterMid<Int>()
+
+class SyntheticPropertyNonGenericInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNonGenericInternalSetterMid<Int>()
+
+// The internal setP(p: Int?) of a generic Kotlin class, taking no type of its type parameter, which kotlinc calls from another module (#405)
+open class KotlinSyntheticPropertyGenericInternalIntSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyGenericInternalIntSetter : KotlinSyntheticPropertyGenericInternalIntSetter<String>()
+
+// The internal setP(p: Int?) of a generic Kotlin class passing its type parameter to the generic Java class of the getter,
+// which kotlinc takes, and cannot call, from another module, unless through a generic subclass (#405)
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyGenericGetterInternalIntSetterDirect : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetterMid : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+class SyntheticPropertyGenericGetterInternalIntSetterThroughMid : KotlinSyntheticPropertyGenericGetterInternalIntSetterMid()
+
+open class KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<W> : KotlinSyntheticPropertyGenericGetterInternalIntSetter<Int>()
+
+class SyntheticPropertyGenericGetterInternalIntSetterThroughGenericMid : KotlinSyntheticPropertyGenericGetterInternalIntSetterGenericMid<Int>()
+
+// The internal setP(p: Int?) of a generic Kotlin class below the generic Java class of the getter, given Int by a class between,
+// which kotlinc takes, and cannot call, from another module, unless through a generic subclass, like when given the type parameter (#405)
+open class KotlinSyntheticPropertyGenericGetterConstantMid<X> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<Int>()
+
+open class KotlinSyntheticPropertyConstantGetterInternalSetter<T> : KotlinSyntheticPropertyGenericGetterConstantMid<T>() {
+    internal fun setP(p: Int?) {}
+}
+
+class SyntheticPropertyConstantGetterInternalSetterDirect : KotlinSyntheticPropertyConstantGetterInternalSetter<String>()
+
+open class KotlinSyntheticPropertyConstantGetterInternalSetterGenericMid<W> : KotlinSyntheticPropertyConstantGetterInternalSetter<W>()
+
+class SyntheticPropertyConstantGetterInternalSetterThroughGenericMid : KotlinSyntheticPropertyConstantGetterInternalSetterGenericMid<String>()
+
+// The internal setP(p: T) of a generic Kotlin class passing T? to the generic Java class of the getter,
+// which sets no property of the nullable type, also through a generic subclass, as kotlinc reports 'val' cannot be reassigned (#405)
+open class KotlinSyntheticPropertyNullableGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T?>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyNullableGetterInternalSetterMid<W> : KotlinSyntheticPropertyNullableGetterInternalSetter<W>()
+
+class SyntheticPropertyNullableGetterInternalSetterThroughMid : KotlinSyntheticPropertyNullableGetterInternalSetterMid<Int>()
+
+// through a generic Java subclass, which kotlinc reads the getter of as a platform type, set by the setP(p: T)
+class SyntheticPropertyNullableGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterMid<Int>()
+
+// through a Java class below a generic class giving Int, which passes on no type variable, so that the getter stays nullable
+open class KotlinSyntheticPropertyNullableGetterInternalSetterFixedMid<W> : KotlinSyntheticPropertyNullableGetterInternalSetter<Int>()
+
+class SyntheticPropertyNullableGetterInternalSetterThroughFixedJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterFixedLow()
+
+// The internal setP(p: T & Any) of a generic Kotlin class, which sets no property of T?, also through a generic subclass,
+// nor one of the unbounded type parameter of a generic subclass, but one of Int, as kotlinc reports 'val' cannot be reassigned (#405)
+open class KotlinSyntheticPropertyNullableGetterNotNullSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T?>() {
+    internal fun setP(p: T & Any) {}
+}
+
+open class KotlinSyntheticPropertyNullableGetterNotNullSetterMid<W> : KotlinSyntheticPropertyNullableGetterNotNullSetter<W>()
+
+class SyntheticPropertyNullableGetterNotNullSetterThroughMid : KotlinSyntheticPropertyNullableGetterNotNullSetterMid<Int>()
+
+open class KotlinSyntheticPropertyNotNullSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: T & Any) {}
+}
+
+open class KotlinSyntheticPropertyNotNullSetterMid<W> : KotlinSyntheticPropertyNotNullSetter<W>()
+
+class SyntheticPropertyNotNullSetterThroughMid : KotlinSyntheticPropertyNotNullSetterMid<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class below a getter of T annotated not null, which sets no property
+// of the unbounded type parameter of a generic subclass, read as W & Any, but one of Int (#405)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterMid<W> : KotlinSyntheticPropertyNotNullGetterInternalSetter<W>()
+
+class SyntheticPropertyNotNullGetterInternalSetterThroughMid : KotlinSyntheticPropertyNotNullGetterInternalSetterMid<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class below the Java class of a getter of Integer, which is not generic,
+// which kotlinc calls from another module, also given its type argument directly (#405)
+open class KotlinSyntheticPropertyIntegerGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyIntegerGetterInternalSetterDirect : KotlinSyntheticPropertyIntegerGetterInternalSetter<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class, the only setter, which kotlinc calls from another module
+// through a generic subclass, also on the subclass itself (#405)
+open class KotlinSyntheticPropertyInternalOnlySetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyInternalOnlySetterMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W>()
+
+class SyntheticPropertyInternalOnlySetterThroughKotlin : KotlinSyntheticPropertyInternalOnlySetterMid<Int>()
+
+// The internal setP(p: T) of a generic Kotlin class above the Java class of the getter, which gives it Integer,
+// called by kotlinc from another module, though the subclass is not generic (#405)
+open class KotlinSyntheticPropertyInternalSetterAbove<T> {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyInternalSetterAboveGetter : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGetterBelowInternalSetter()
 
 // The private and internal setters of a Kotlin class, taken before the public ones of its Java superclass
 open class SyntheticPropertyKotlinPrivateSetters : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyPrimitiveSetters() {
@@ -2562,6 +2720,71 @@ abstract class AnnotatedNotNullArrayTypedAllNullableJavaVarargJoin :
 abstract class InheritedJavaAnnotatedNotNullArrayTypedAllNullableVarargJoinSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaAnnotatedNotNullArrayTypedAllNullableVarargJoinSubclass()
 
+// The same, the array annotated by a Java interface giving it to a nested one (#388)
+abstract class AnnotatedNotNullArrayNestedTypedAllNullableJavaVarargJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullElementArrayNestedTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaNullableTypedVarargAcceptor<String>()
+
+abstract class InheritedJavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaAnnotatedNotNullArrayNestedTypedAllNullableVarargJoinSubclass()
+
+// A Java interface member given a projected array, or a Java vararg, before a Java class member of the same form,
+// of other types, implementing it (#388)
+abstract class OutNullableArrayTypedAllJavaNotNullArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface<Array<out String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullArrayAcceptor()
+
+abstract class NotNullJavaVarargJavaVarargJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullStringVarargAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringVarargAcceptor()
+
+// A Java interface array of elements annotated nullable before a Java class array of platform elements, and a Java interface
+// given an array of platform elements by a Java interface, before the one a Kotlin class gives an array of nullable ones (#388)
+abstract class NullableElementArrayJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+abstract class JavaGivenArrayNullableArrayTypedAllJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorInterface<Array<String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+// The same, the Java interface reached twice through a Java interface passing its type parameter on,
+// or first through a Kotlin interface giving it an array of nullable elements, then through a Java interface (#388)
+abstract class JavaGivenArrayMidNullableArrayMidNotNullArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayMidTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String?>>,
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullArrayTypedAllAcceptor()
+
+interface NullableArrayMidTypedAllAcceptor : com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String?>>
+
+abstract class NullableArrayMidJavaNullableArrayNullableArrayTypedAllJoin :
+    NullableArrayMidTypedAllAcceptor, com.xemantic.kotlin.introspection.test.other.JavaNullableArrayTypedAllAcceptorInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor<Array<String?>>()
+
+// A Java interface array of elements annotated nullable before an open Kotlin member taking a projected array,
+// below a Java subclass of the join (#388)
+abstract class NullableElementArrayOpenOutNullableArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface, OpenOutNullableStringArrayAcceptor()
+
+abstract class InheritedJavaNullableElementArrayOpenOutNullableArrayJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayOpenOutNullableArrayJoinSubclass()
+
+// A Java interface member taking a list before an open Kotlin member of its JVM signature, below a Java subclass of the join (#388)
+abstract class OpenIntListTaker {
+    open fun take(values: List<Int>) {}
+}
+
+abstract class JavaIntegerListOpenIntListJoin : com.xemantic.kotlin.introspection.test.other.JavaIntegerListTaker, OpenIntListTaker()
+
+abstract class InheritedJavaIntegerListOpenIntListJoinSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerListOpenIntListJoinSubclass()
+
+// The same, the Java class given the projected array of the elements the Java interface annotates nullable (#388)
+abstract class NullableElementArrayOutNullableArrayTypedAllJavaClassJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptor<Array<out String?>>()
+
 // The members of unrelated interfaces merged, naming a parameter differently, which kotlinc lets no call name,
 // "named argument is prohibited for parameter with an ambiguous name", but the ones they agree on (#364)
 interface GenericRenamedPutJoin : GenericPut<Int>, GenericRenamedPut<Int>
@@ -2804,6 +3027,28 @@ interface RenamingOverrideOtherJoin : RenamingOverrideFace, RenamingOtherFace
 
 // unlike along a single path
 interface RenamingOverrideSingleSub : RenamingOverrideFace
+
+// but a member of a generic class, which the compiler substitutes, counts the names it overrides also along a single path (#425)
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+interface RenamingGenericPut<T> : GenericPut<T> {
+    override fun put(r: T): String
+}
+
+interface RenamingGenericPutSub : RenamingGenericPut<Int>
+
+// like the member of a class given the type argument, which the compiler does not substitute
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+interface RenamingIntPut : GenericPut<Int> {
+    override fun put(r: Int): String
+}
+
+interface RenamingIntPutSub : RenamingIntPut
+
+// An internal member of another module merged with a public one of its signature, which still names its parameter (#425)
+abstract class InternalGenericPutJoin : com.xemantic.kotlin.introspection.othermodule.InternalGenericPut<Int>(), GenericPut<Int>
+
+// but not the internal member overridden by the public one along a single path, so that put(x = 1) compiles (#425)
+abstract class RenamingInternalIntPutSub : com.xemantic.kotlin.introspection.othermodule.RenamingInternalIntPut()
 
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()
