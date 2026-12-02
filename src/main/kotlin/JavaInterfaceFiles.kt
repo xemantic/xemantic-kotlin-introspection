@@ -35,6 +35,7 @@ import kotlin.metadata.KmVariance
  * read without loading it, so that also one which cannot be loaded is told, see [readJavaInterfaceFile].
  */
 internal class JavaInterfaceFile(
+    val isInterface: Boolean,
     val typeParameters: List<String>,
     val supertypes: List<SignatureType>,
     val methods: List<JavaInterfaceMethod>
@@ -74,7 +75,7 @@ internal sealed interface SignatureType {
 }
 
 /**
- * The Java interface of the class file [bytes], or `null` if it is no interface, or it cannot be read.
+ * The Java interface of the class file [bytes], or the Java class, telling it is no interface, or `null` if it cannot be read.
  */
 internal fun readJavaInterfaceFile(bytes: ByteArray): JavaInterfaceFile? = try {
     var isInterface = false
@@ -113,9 +114,10 @@ internal fun readJavaInterfaceFile(bytes: ByteArray): JavaInterfaceFile? = try {
             return null
         }
     }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-    if (!isInterface) null else {
+    run {
         val parsed = classSignature?.let { parsedSignature(it) }
         JavaInterfaceFile(
+            isInterface,
             parsed?.typeParameters.orEmpty(),
             parsed?.supertypes ?: supertypeNames.map { SignatureType.Class(it, emptyList()) },
             methods

@@ -3750,6 +3750,65 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should not tell hidden members implemented by defaults of Java interfaces which cannot be loaded taking platform types`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val list = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaListDefaultSub")
+        val nullable = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaNullableDefaultSub")
+        val raw = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaRawDefaultSub")
+
+        // then
+        // kotlinc 2.4.21 compiles a concrete subclass of each, the Java parameter a platform type, of any mutability and nullability,
+        // while the h(Object) of a raw supertype is not told by the class file, so that no note is given (#390)
+        list sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaListDefaultSub [page 1/1]
+            abstract class UnloadableJavaListDefaultSub : UnloadableJavaListDefaultFace
+        """.trimIndent()
+        nullable sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaNullableDefaultSub [page 1/1]
+            abstract class UnloadableJavaNullableDefaultSub : UnloadableJavaNullableDefaultFace
+        """.trimIndent()
+        raw sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaRawDefaultSub [page 1/1]
+            abstract class UnloadableJavaRawDefaultSub : UnloadableJavaRawDefaultFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell generic hidden member given platform type by Java interface overridden in class which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableNullableOverJavaGiven")
+
+        // then
+        // h(t: String?) overrides h(t: T) given `String!`, as kotlinc 2.4.21 tells, the metadata telling no platform type (#390)
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableNullableOverJavaGiven [page 1/1]
+            abstract class UnloadableNullableOverJavaGiven : LoadableJavaStringGivenFace, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden member of class whose Java superclass is missing`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentJavaSuperBase.class")
+
+        // when
+        val sub = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableOverAbsentJavaSuper")
+
+        // then
+        // the missing superclass might implement h(), as it does, which kotlinc cannot tell on this classpath either (#390)
+        sub sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableOverAbsentJavaSuper [page 1/1]
+            abstract class UnloadableOverAbsentJavaSuper : AbsentJavaSuperBase, LoadableHiddenAbstractFace
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not tell internal abstract member of other module next to public member of its signature in class which cannot be loaded`() {
         // given
         val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")

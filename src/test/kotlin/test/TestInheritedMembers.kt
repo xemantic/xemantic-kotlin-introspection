@@ -3064,6 +3064,15 @@ abstract class HiddenGenericAbstractStringClass : HiddenGenericAbstract<String> 
 abstract class HiddenJavaDefaultBelowClass :
     HiddenGenericAbstractStringClass(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
 
+// but a default of a Java interface taking a boxed type, `h(Integer)`, never implements a hidden member taking a primitive one,
+// `h(I)`, "does not implement abstract member: fun h(t: Int): String", as kotlinc 2.4.21 tells (#390)
+interface HiddenIntFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: Int): String
+}
+
+abstract class HiddenIntJavaBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultOverHiddenInt
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)

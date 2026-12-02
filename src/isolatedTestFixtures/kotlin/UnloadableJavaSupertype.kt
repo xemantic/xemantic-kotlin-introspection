@@ -280,6 +280,35 @@ interface LoadableHiddenBodyFace : LoadableHiddenAbstractFace {
 
 abstract class UnloadableJavaFaceOverBodyJoin : UnloadableJavaFaceOverBody, LoadableHiddenAbstractFace, AbsentGreetingMarker
 
+// a default of a Java interface which cannot be loaded, taking a platform type, `h(java.util.List<String>)`,
+// implementing a hidden member taking a mutable one, or a nullable one, `h(String)` of an h(t: String?),
+// or of a raw supertype, `h(Object)` of an h(t: T), which the class file does not tell, as kotlinc 2.4.21 compiles a concrete subclass
+interface LoadableHiddenMutableListFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: MutableList<String>): String
+}
+
+abstract class UnloadableJavaListDefaultSub : UnloadableJavaListDefaultFace
+
+interface LoadableHiddenNullableFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String?): String
+}
+
+abstract class UnloadableJavaNullableDefaultSub : UnloadableJavaNullableDefaultFace
+
+abstract class UnloadableJavaRawDefaultSub : UnloadableJavaRawDefaultFace
+
+// and a Java superclass missing from the classpath, which kotlinc cannot tell either (#390)
+abstract class UnloadableOverAbsentJavaSuper : AbsentJavaSuperBase(), LoadableHiddenAbstractFace
+
+// and an override of a generic hidden member given a platform type by a Java interface, `String!`, as `String?`,
+// which the type arguments the Java interface gives do not tell (#390)
+abstract class UnloadableNullableOverJavaGiven : LoadableJavaStringGivenFace, AbsentGreetingMarker {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: String?): String = ""
+}
+
 // A public member of the signature of an internal abstract one of another module, which it does not override,
 // of a class which cannot be loaded: kotlinc 2.4.21 tells nothing of the internal member on that classpath,
 // only "cannot access 'AbsentGreetingMarker'" (#390)
