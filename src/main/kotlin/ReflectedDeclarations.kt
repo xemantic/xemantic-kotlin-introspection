@@ -632,6 +632,16 @@ internal fun givesNullableTypeArgument(type: Class<*>, supertype: Class<*>, inde
 }
 
 /**
+ * Whether the Java class [type] gives the type argument at the [index] of its superclass as a platform type, as written,
+ * like the `Integer` of `extends D<Integer>`, or the `W` of `extends D<W>`, unlike one annotated, also where nested,
+ * like `D<@NotNull Integer>`, or `D<@Nullable W>`, or one of a class marked by `@NullMarked`, also by its package (#433).
+ */
+internal fun givesPlainSuperclassTypeArgument(type: Class<*>, index: Int): Boolean = reflectedValue(default = false) {
+    !type.isKotlinClass && !type.isJdkClass && nullMarking(type) != true &&
+        javaNullabilities.get(type).supertypeArguments[-1].orEmpty().keys.none { it.startsWith("$index;") }
+}
+
+/**
  * Erases the type arguments of this raw supertype of a Java class, when it is a Kotlin class, declared by the [supertypeClass],
  * to the bounds of its type parameters, as kotlinc erases them, see [rawErasure], like `Any?` of `T`,
  * or `CharSequence` of `T : CharSequence`, like `Box<List<Any?>>` of the raw `ListBox`, where `interface ListBox<T> : Box<List<T>>`,
