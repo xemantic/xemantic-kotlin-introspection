@@ -10529,8 +10529,12 @@ internal class DefaultKotlinIntrospector(
                 }.filter { substitution -> substitution.values.any { witness -> overflow.any { it === witness } } }
             }.orEmpty()
             // the receiver-derived ones, see receiverDerivedSubstitutions, the other type parameters of the class given each of the candidates
-            // satisfying their bounds referring to no type parameter, when these are not more than MAX_WITNESSES
+            // satisfying their bounds referring to no type parameter, when these are not more than MAX_WITNESSES,
+            // but none when the ones past MAX_WITNESS_TYPES refer to a class annotating a type argument of its Java supertype,
+            // or one which cannot be loaded, like the Absent of W : Absent, as the candidates do, see #419:
+            // Nothing given for such a W would stand for a type no one can declare, see isDeclarableFor
             val derivedCombinations = derivedSubstitutions.asSequence()
+                .takeWhile { overflowCandidates.isEmpty() || !isAnnotatedByJava(overflowCandidates) }
                 .filterNot { isAnnotatedByJava(it.values.toList()) }
                 .flatMap { derived ->
                     val others = typeParameters.filter { it.id !in derived }

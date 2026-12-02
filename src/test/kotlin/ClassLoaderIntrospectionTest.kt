@@ -1583,6 +1583,42 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should list extension by witnesses built from receiver when bound past the other witnesses refers to class on the classpath`() {
+        // given
+        val root = isolatedTestFixturesCopy("withAbsent")
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentManyBoundedMap",
+            pageSize = 10000
+        )
+
+        // then - V of List<String>, U of Set<String>, W5 of Absent, see #419
+        signature should {
+            have(lines().any { ".absentListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should withhold witnesses built from receiver when bound past the other witnesses refers to class missing from the classpath`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass()
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentManyBoundedMap",
+            pageSize = 10000
+        )
+
+        // then - the Absent of the bound of W5, past the witnesses the other bounds refer to, is no witness, see #419,
+        // kotlinc compiling the call only with Nothing given for W5
+        signature should {
+            have(lines().none { ".absentListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
     fun `should list extension on recursively bounded type parameter by witness when nested type argument of bound refers to class on the classpath`() {
         // given
         val root = isolatedTestFixturesCopy("withAbsent")
