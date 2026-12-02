@@ -38,6 +38,7 @@ import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.TypeVariable
 import java.lang.reflect.WildcardType
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.metadata.ClassKind
 import kotlin.metadata.KmClass
@@ -1497,14 +1498,21 @@ internal class OverrideResolver(
         // like lib/sub/Listener named s2/Listener next to a Java supertype naming another copy of it, s3/Listener
         val javaNamedSupertypes = HashSet<String>()
         val ownerSupertypeNames = ownerClass.supertypes.mapNotNullTo(HashSet()) { (it.classifier as? KmClassifier.Class)?.name }
+        // the JVM names of the classes a Java supertype names, of the metadata name of a direct supertype of the owner,
+        // by the supertypes reached through it, like the original lib/X, or s3/X, a copy of it relocated alone,
+        // which the JVM links, as kotlinc does, also next to the direct supertype found by another name,
+        // like lib/X relocated to lib/old/X, a copy then reached apart, see javaNamedCopy
+        val javaNamedCopies = IdentityHashMap<ClassType, String>()
+        // the names the classes of the supertypes visited are found by
+        val foundNames = HashSet<String>()
         fun metadataNamedSupertype(supertype: ClassType): ClassType {
             val unlocated = supertype.unlocated(relocation)
             val metadataName = kotlinNameOf(supertype.name) ?: return unlocated
             if (metadataName in ownerSupertypeNames) {
                 // not translated back, like lib/X of a Java supertype, the name of lib/sub/X relocated to lib/, next to lib/ to lib/old/,
                 // as the class found there tells its own name
-                if (metadataName == supertype.name) return unlocated.copy(name = metadataName)
-                reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name)
+                if (metadataName != supertype.name) reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name)
+                return unlocated.copy(name = metadataName).also { javaNamedCopies[it] = supertype.name }
             } else if (reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
                 javaNamedSupertypes += metadataName
             }
@@ -1513,7 +1521,10 @@ internal class OverrideResolver(
 
         while (pending.isNotEmpty()) {
             val supertype = pending.removeFirst()
-            if (!visited.add(supertype.name)) continue
+            val isFirstVisit = visited.add(supertype.name)
+            // the lib/X or s3/X a Java supertype names, after the direct lib/X of the owner, visited first, found by another name
+            val javaNamedCopy = if (isFirstVisit) null else javaNamedCopies[supertype]?.takeIf { it !in foundNames }
+            if (!isFirstVisit && javaNamedCopy == null) continue
 
             // the function types have no declarations to read
             parseFunctionTypeName(supertype.name)?.let { functionTypeName ->
@@ -1539,27 +1550,34 @@ internal class OverrideResolver(
                     declaration.isFound && (name != supertype.name || located(relocation, supertype.name) == null)
                 }
             }
-            val reflected = told ?: reflectedName?.let { it to declaration(it) }?.takeIf { it.second.isFound }
+            val reflected = if (javaNamedCopy != null) javaNamedCopy to declaration(javaNamedCopy)
+                else told ?: reflectedName?.let { it to declaration(it) }?.takeIf { it.second.isFound }
             val (foundName, declaration) = reflected ?: foundDeclaration(relocation, supertype.name).let { found ->
                 val supertypeRelocation = supertypeRelocations[supertype.name]?.takeIf { !found.second.isFound } ?: return@let found
                 foundDeclaration(supertypeRelocation, supertype.name).takeIf { it.second.isFound } ?: found
             }
-            if (declaration.isFound && foundName != supertype.name) locatedSupertypes[supertype.name] = foundName
+            foundNames += foundName
+            if (declaration.isFound && foundName != supertype.name && javaNamedCopy == null) locatedSupertypes[supertype.name] = foundName
             if (!declaration.isFound) {
                 isMissing = true
                 if (supertype.name.isRelocatable) isRelocatableMissing = true
             }
 
             declaration.kotlin?.let { kmClass ->
-                if (foundName.isRelocatable) {
+                // the dependencies of a copy, like of s3/X, tell nothing of the relocation of the owner
+                if (foundName.isRelocatable && javaNamedCopy == null) {
                     supertypeClasses += foundName to kmClass
                     reflectedRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->
                         supertypeDependencies += internalNameOf(metadataName) to jvmName
                         reflectedSupertypeNames.putIfAbsent(metadataName, inPackage(packageOf(jvmName), metadataName.substringAfterLast('/')))
                     }
                 }
-                kotlinSupertypes[kmClass.name] = kmClass.supertypes.mapNotNull { (it.classifier as? KmClassifier.Class)?.name }
-                if (foundName != kmClass.name) {
+                // of both copies of a Java-named one, see javaNamedCopy
+                kotlinSupertypes[kmClass.name] = kmClass.supertypes.mapNotNull { (it.classifier as? KmClassifier.Class)?.name }.let { names ->
+                    if (javaNamedCopy != null) (kotlinSupertypes[kmClass.name].orEmpty() + names).distinct() else names
+                }
+                // nor is a copy where the class of its metadata name is found, nor does it tell how its supertypes are relocated
+                if (foundName != kmClass.name && javaNamedCopy == null) {
                     locatedSupertypes.putIfAbsent(kmClass.name, foundName)
                     Relocation.of(kmClass.name, foundName)?.let { supertypeRelocation ->
                         kotlinSupertypes.getValue(kmClass.name).forEach { supertypeRelocations.putIfAbsent(it, supertypeRelocation) }
@@ -2526,7 +2544,15 @@ internal class OverrideResolver(
      * see [CollectedOverridables.supertypeDependencies].
      * The direct supertypes the class file refers to by their metadata names are excluded from the relocation,
      * so that they are not looked up by a guessed relocated name first, like the one of the prefix of the [owner].
-     * A class might be told relocated alone into a subpackage of its relocated package, see `apartCandidates`.
+     * A class might be told relocated alone into a subpackage of its relocated package, see `apartCandidates`,
+     * only when the relocation then explains every JVM method naming it, see `isExplaining` of `toldApart`:
+     * a JVM method of no member naming it, like one a bytecode tool adds, or the overload of a function whose descriptor is malformed,
+     * leaves the relocation unconfirmed, and the classes are then told as if no `apartCandidates` were relocated alone, as before #380,
+     * while the direct supertypes relocated apart from their packages still are.
+     * This is a fallback, not a rule telling how the class is relocated: the classpath tells no relocation which explains
+     * every JVM method, and the class is still listed, by the relocation told without the classes relocated alone,
+     * though the listing then might miss an override, or take one for a shrunk override, unexplained,
+     * as a listing which cannot be explained still beats no listing.
      *
      * @param reader reads the class file of the [owner] once, for both scans, and for its JVM methods.
      */
@@ -2573,8 +2599,8 @@ internal class OverrideResolver(
         // named shaded/lib/sub/Listener by the class file of shaded/app/Owner, next to lib/Base named s1/Base,
         // as the relocation of lib/ to s1/ would look it up in s1/sub/ otherwise, the more specific package,
         // unless another direct supertype of its package is told relocated elsewhere, like lib/Base in s1/ next to lib/Listener,
-        // which would tell its package relocated to two: then the guess of the prefix leaves it out, as before,
-        // so that lib/Listener is looked up by the relocation of lib/ to s1/
+        // which would tell its package relocated to two: then the guess of the prefix leaves it out of the dependencies here,
+        // and the package told, lib/ to s1/, has it told one by one, as named shaded/lib/Listener, see splitDependencies
         fun isToldAlone(metadataName: String, jvmName: String) = directSupertypeDependencies.none { (otherName, otherJvmName) ->
             packageOf(otherName) == packageOf(metadataName) && packageOf(otherJvmName) != packageOf(jvmName)
         }
@@ -2721,7 +2747,7 @@ internal class OverrideResolver(
             // at least two top-level classes of packages, as the JVM method of one might be paired wrong, like p/lib/JEv with s/lib/sub/JEv,
             // and only when the JVM methods pair every class of it the signatures name, see pairedPackages,
             // as the package told would locate a class not paired there, like p/lib/Event named s/lib/ev/Event, at s/lib/Event
-            val packages = packagePairs.toldPackages().let { told ->
+            val toldPackages = packagePairs.toldPackages().let { told ->
                 if (!namesEachSupertype) return@let told
                 val notDirect = dependencies.filter { (metadataName, jvmName) -> directSupertypeDependencies[metadataName] != jvmName }
                 val notDirectCounts = notDirect.filter { (_, jvmName) -> packageOf(jvmName).isNotEmpty() }
@@ -2729,6 +2755,31 @@ internal class OverrideResolver(
                 told + notDirect.map { (metadataName, jvmName) -> packageOf(metadataName) to packageOf(jvmName) }.toldPackages()
                     .filterKeys { it !in told && (notDirectCounts[it] ?: 0) >= 2 && it in pairedPackages }
             }
+            // a JVM package two packages are told relocated to, like p/lib/ and p/ext/ to s/lib/, translates neither back,
+            // so that a class of it a Java supertype names, like s/lib/Event, is not told when missing:
+            // a package told only by direct supertypes then, like p/lib/ by p/lib/JListener named s/lib/JListener,
+            // whose other classes the signatures name are all told one by one, like p/lib/Event left in p/lib/zz/,
+            // has its direct supertypes told one by one, see splitDependencies below, and the other package translated back;
+            // unless a class the signatures name is told by the package alone, like p/lib/Event not told relocated alone,
+            // which it would no longer locate
+            val signatureClassNamesOf by lazy(LazyThreadSafetyMode.NONE) {
+                signatures.flatMap { methodClassNames(it) }.groupBy { packageOf(it) }
+            }
+            val toldTopLevelClasses by lazy(LazyThreadSafetyMode.NONE) {
+                (directSupertypeDependencies.keys + apartDependencies.map { it.first } + rootDependencies.map { it.first })
+                    .mapTo(HashSet()) { Relocation.topLevelClassOf(it) }
+            }
+            val directOnlyPackages = if (!namesEachSupertype) emptySet() else {
+                val notDirectPackages = dependencies.filter { (metadataName, jvmName) -> directSupertypeDependencies[metadataName] != jvmName }
+                    .mapTo(HashSet()) { (metadataName, _) -> packageOf(metadataName) }
+                toldPackages.entries.groupBy({ it.value }, { it.key }).values.filter { it.size > 1 }.flatMap { metadataPackages ->
+                    val (direct, notDirect) = metadataPackages.partition { it !in notDirectPackages }
+                    if (notDirect.size == 1) direct else emptyList()
+                }.filterTo(HashSet()) { metadataPackage ->
+                    signatureClassNamesOf[metadataPackage].orEmpty().all { Relocation.topLevelClassOf(it) in toldTopLevelClasses }
+                }
+            }
+            val packages = toldPackages - directOnlyPackages
             // the other classes of a package relocated to the root package are found there too, but not translated back,
             // as a class of the root package might not be relocated
             val rootPackages = packagePairs.filter { (metadataPackage, jvmPackage) -> metadataPackage.isNotEmpty() && jvmPackage.isEmpty() }
@@ -2739,13 +2790,26 @@ internal class OverrideResolver(
             // see JvmSupertypes.relocatedFrom
             // and so is one which the prefix of the owner guesses where the class file names it, left out of the dependencies,
             // like lib/Listener named shaded/lib/Listener by shaded/app/Owner, next to lib/Base named s1/Base,
-            // as the package told would look it up in s1/ otherwise
+            // as the package told would look it up in s1/ otherwise, also through an enclosing package, like lib/sub/Listener
+            // through lib/ to s1/, in s1/sub/, next to lib/sub/ relocated to two packages
+            fun toldPackageOf(metadataPackage: String): String? {
+                var enclosing = metadataPackage
+                while (enclosing.isNotEmpty()) {
+                    packages[enclosing]?.let { relocated ->
+                        return if (enclosing == metadataPackage) relocated
+                        else if (relocated.isEmpty()) null
+                        else inPackage(relocated, metadataPackage.substring(enclosing.length + 1))
+                    }
+                    enclosing = packageOf(enclosing)
+                }
+                return null
+            }
             val splitDependencies = if (!namesEachSupertype) emptyMap() else directSupertypeDependencies.filter { (metadataName, jvmName) ->
                 val metadataPackage = packageOf(metadataName)
-                val isDependency = dependencies[metadataName] == jvmName ||
-                    (metadataName !in dependencies && packages[metadataPackage] != null && own?.located(metadataName) == jvmName)
-                isDependency && metadataPackage.let { it.isNotEmpty() && packages[it] != packageOf(jvmName) } &&
-                    packageOf(jvmName).isNotEmpty()
+                val toldPackage = if (dependencies[metadataName] == jvmName) packages[metadataPackage]
+                    else if (metadataName in dependencies || own?.located(metadataName) != jvmName) return@filter false
+                    else toldPackageOf(metadataPackage) ?: return@filter false
+                metadataPackage.isNotEmpty() && toldPackage != packageOf(jvmName) && packageOf(jvmName).isNotEmpty()
             }
             val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
                 Relocation.topLevelClassOf(metadataName) to Relocation.topLevelClassOf(jvmName)
@@ -2799,6 +2863,7 @@ internal class OverrideResolver(
                 .all { jvmMethod ->
                     relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
                 }
+            // a fallback, not a rule, see relocation: no apartCandidates are then told relocated alone, not even the ones no such JVM method names
             if (!isExplaining) return told(emptyList())
             // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature,
             // or else the classes such a static method names are not told relocated alone, like next to any other static method,
@@ -3358,18 +3423,22 @@ internal class OverrideResolver(
     /**
      * The JVM methods the `@JvmOverloads` functions and constructors of this class would declare next to their JVM signatures,
      * which the metadata does not tell, each dropping one more of the value parameters declaring a default value, from the last one,
-     * wherever they are, like `other(Lp/lib/Event;)V` of `other(Lp/lib/Event;I)V` of `fun other(e: Event, n: Int = 0)`,
-     * of any such function, as the metadata does not tell the annotation either, which only accepts more JVM methods
-     * as the ones of members; a malformed descriptor tells none.
+     * wherever they are, like `other(Lp/lib/Event;)V` of `other(Lp/lib/Event;I)V` of `fun other(e: Event, n: Int = 0)`;
+     * a malformed descriptor tells none.
+     * The metadata does not tell the `@JvmOverloads` annotation, so every function, or constructor, declaring a default value
+     * is assumed to be annotated: this only accepts the JVM methods of these names and descriptors where the class file declares them,
+     * see `isExplaining` of [relocation], as the ones of members, which a compiler declares only for an annotated function,
+     * while a JVM method of such a shape which a bytecode tool adds, of no member, is taken for an overload, a shape left out.
      * A suspend function keeps its trailing `Continuation` parameter,
      * like `su(Lp/lib/Event;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;`,
      * and one whose JVM name is mangled for a value class parameter, like `ov-Qn1smSk` of `fun ov(e: Event, n: UInt = 0u)`,
      * has overloads named by the hash of the parameters left, which the compiler computes, see [JvmOverloads.contains],
-     * like `ov(Lp/lib/Event;)V`, not mangled, as it takes no value class.
+     * like `ov(Lp/lib/Event;)V`, not mangled, as it takes no value class,
+     * followed by the module name of an internal function, like `ov${'$'}app(Lp/lib/Event;)V` of `ov-Qn1smSk${'$'}app` of the module `app`.
      */
     private fun KmClass.jvmOverloads(): JvmOverloads {
         val overloads = HashSet<String>()
-        val mangledOverloads = HashSet<String>()
+        val mangledOverloads = HashSet<MangledOverload>()
         fun add(signature: JvmMethodSignature?, defaults: List<Boolean>, isSuspend: Boolean, name: String?) {
             if (signature == null || true !in defaults) return
             val arguments = argumentTypes(signature.descriptor)?.toMutableList() ?: return
@@ -3378,12 +3447,16 @@ internal class OverrideResolver(
             val offset = arguments.size - continuation - defaults.size
             if (offset < 0) return
             val returnType = signature.descriptor.substringAfterLast(')')
-            // the mangled JVM name of a function taking a value class, like ov-Qn1smSk, keeps the name of the function before the hash
+            // the mangled JVM name of a function taking a value class, like ov-Qn1smSk, keeps the name of the function before the hash,
+            // and the module name of an internal one after it, like ov-Qn1smSk${'$'}app, as the hash has no ${'$'}
             val isMangled = name != null && signature.name.startsWith("$name-")
+            val moduleSuffix = if (!isMangled) "" else signature.name.removePrefix("$name-").let { hashed ->
+                hashed.indexOf('$').let { if (it < 0) "" else hashed.substring(it) }
+            }
             defaults.indices.reversed().filter { defaults[it] }.forEach { index ->
                 arguments.removeAt(offset + index)
                 val descriptor = arguments.joinToString("", "(", ")") { it.descriptor } + returnType
-                if (isMangled) mangledOverloads += name + descriptor else overloads += signature.name + descriptor
+                if (isMangled) mangledOverloads += MangledOverload(name, moduleSuffix, descriptor) else overloads += signature.name + descriptor
             }
         }
         functions.forEach { function ->
@@ -3396,27 +3469,37 @@ internal class OverrideResolver(
     }
 
     /**
-     * The JVM methods of the `@JvmOverloads` functions and constructors of a class, see [jvmOverloads],
-     * by their JVM names and descriptors, and the [mangledOverloads] of the functions whose JVM names are mangled,
-     * by the names of the functions and the descriptors.
+     * An overload of a function whose JVM name is mangled, see [jvmOverloads], by the [name] of the function,
+     * the [moduleSuffix] of an internal one, like `${'$'}app`, or else empty, and its [descriptor].
      */
-    private class JvmOverloads(private val overloads: Set<String>, private val mangledOverloads: Set<String>) {
+    private data class MangledOverload(val name: String, val moduleSuffix: String, val descriptor: String)
+
+    /**
+     * The JVM methods of the `@JvmOverloads` functions and constructors of a class, see [jvmOverloads],
+     * by their JVM names and descriptors, and the [mangledOverloads] of the functions whose JVM names are mangled.
+     */
+    private class JvmOverloads(private val overloads: Set<String>, private val mangledOverloads: Set<MangledOverload>) {
 
         /**
          * Whether the [jvmMethod], like `ov(Lp/lib/Event;)V`, is one of the overloads,
          * one of a mangled function named either by its name, or by its name followed by any hash, like `ov-OsBMiQA`,
-         * as the hash of the value class parameters left is not computed here.
+         * as the hash of the value class parameters left is not computed here, and then by the module name of an internal one,
+         * like `ov-Qn1smSk${'$'}app`.
          */
         operator fun contains(jvmMethod: String?): Boolean {
             if (jvmMethod == null) return false
             if (jvmMethod in overloads) return true
             if (mangledOverloads.isEmpty()) return false
-            if (jvmMethod in mangledOverloads) return true
             val descriptorStart = jvmMethod.indexOf('(')
             if (descriptorStart < 0) return false
+            val jvmName = jvmMethod.substring(0, descriptorStart)
             val descriptor = jvmMethod.substring(descriptorStart)
             return mangledOverloads.any { overload ->
-                overload.endsWith(descriptor) && jvmMethod.startsWith(overload.removeSuffix(descriptor) + "-")
+                overload.descriptor == descriptor && jvmName.endsWith(overload.moduleSuffix) &&
+                    jvmName.removeSuffix(overload.moduleSuffix).let { unsuffixed ->
+                        unsuffixed == overload.name ||
+                            (unsuffixed.startsWith(overload.name + "-") && '$' !in unsuffixed.removePrefix(overload.name + "-"))
+                    }
             }
         }
 
