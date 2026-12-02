@@ -339,9 +339,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like every Java method overriding a Kotlin member taking a mutable collection was, see `reflectedClassName` —
   a member missing from a listing may be a conversion failing, not a rule of the listing.
 
-- A batch listing many sweep classes in one introspector is not fully deterministic:
-  the `// must implement hidden: val p: …` note of a generic hidden property declared abstract again came and went between two runs of the same classes and the same build (#390) —
-  list a row right on one build and wrong on another alone, a few times, before counting it as a regression.
+- A listing depends on what the same `KotlinIntrospector` resolved before it:
+  the `// must implement hidden: val p: …` note of a generic hidden property declared abstract again is listed after some classes and not after others,
+  like `s6.C` of a #390 sweep alone, after `s4.C s5.C`, and after `s5.C s4.C` — repeated runs in the same order give the same listings —
+  so compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
 
 - kotlinc compiling many probe files in one run reports the errors of the backend, like `inherited platform declarations clash`,
   only when no file of the run has an error of the frontend —

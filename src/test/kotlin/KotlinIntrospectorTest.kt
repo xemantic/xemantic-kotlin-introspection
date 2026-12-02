@@ -26782,6 +26782,25 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not tell generic hidden member implemented by default of Java interface of another JVM signature`() {
+        // the Java h(String) overrides h(t: T) given String, `h(Object)`, as kotlinc 2.4.21 tells, though javac bridges none (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin [page 1/1]
+            abstract class HiddenGenericJavaDefaultJoin : HiddenGenericAbstract<String>, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell generic hidden member declared abstract by class next to default of Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaDefaultBelowClass") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenJavaDefaultBelowClass [page 1/1]
+            abstract class HiddenJavaDefaultBelowClass : HiddenGenericAbstractStringClass, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not tell hidden overloads implemented by default of Java interface joined with them`() {
         // kotlinc 2.4.21 compiles a concrete subclass, the Java h(String) implementing both overloads at the join (#390)
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadsJavaDefaultJoin") sameAsKotlin """

@@ -955,19 +955,6 @@ internal class OverrideResolver(
         return (listOfNotNull(classFile.superName) + classFile.interfaces).map { objectType(it).name }
     }
 
-    /**
-     * The instance methods of the Java interface named like `com/example/Face`, which cannot be loaded, see [unloadableJavaSupertypeNames],
-     * by their names and JVM descriptors, and whether abstract, as read from its class file, but not the synthetic ones, like bridges,
-     * or `null` if it is not such an interface, told by declaring no constructor, unlike a class, or its class file cannot be read.
-     */
-    fun unloadableJavaInterfaceMethods(name: String): List<Triple<String, String, Boolean>>? {
-        val classFile = declaration(name).javaClassFile ?: return null
-        if (classFile.methods.any { it.name == "<init>" }) return null
-        return classFile.methods
-            .filter { !it.isStatic && !it.isSynthetic && it.access and Opcodes.ACC_PRIVATE == 0 }
-            .map { Triple(it.name, it.descriptor, it.access and Opcodes.ACC_ABSTRACT != 0) }
-    }
-
     fun isOverride(owner: Owner, property: KmProperty): Boolean {
         val overridables = overridables(owner)
         val signature = overridables.signature(property)

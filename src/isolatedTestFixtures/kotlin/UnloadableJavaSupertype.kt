@@ -263,6 +263,23 @@ interface LoadableHiddenGenericSide<Y> : LoadableHiddenAbstractOverloads<Y>
 
 abstract class UnloadableJavaFaceJoin : UnloadableJavaStringDefaultFace, LoadableHiddenGenericSide<String>
 
+// a default of a Java interface which cannot be loaded, `h(String)`, overriding a generic hidden member given String, `h(Object)`,
+// which javac does not bridge, as the JVM method of a hidden member is synthetic (#390)
+abstract class UnloadableJavaDefaultJoin : LoadableHiddenGenericAbstractFace<String>, UnloadableJavaGenericDefaultFace, AbsentGreetingMarker
+
+// and a body of a Kotlin interface which a Java interface which cannot be loaded extends, implementing a hidden member (#390)
+interface LoadableHiddenAbstractFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(): String
+}
+
+interface LoadableHiddenBodyFace : LoadableHiddenAbstractFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(): String = ""
+}
+
+abstract class UnloadableJavaFaceOverBodyJoin : UnloadableJavaFaceOverBody, LoadableHiddenAbstractFace, AbsentGreetingMarker
+
 // A public member of the signature of an internal abstract one of another module, which it does not override,
 // of a class which cannot be loaded: kotlinc 2.4.21 tells nothing of the internal member on that classpath,
 // only "cannot access 'AbsentGreetingMarker'" (#390)

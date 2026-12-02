@@ -3718,6 +3718,38 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should not tell generic hidden member implemented by default of Java interface which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val join = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaDefaultJoin")
+
+        // then
+        // the Java h(String), told by its class file, overrides h(t: T) given String, as kotlinc 2.4.21 tells (#390)
+        join sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaDefaultJoin [page 1/1]
+            abstract class UnloadableJavaDefaultJoin : LoadableHiddenGenericAbstractFace<String>, UnloadableJavaGenericDefaultFace, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden member implemented by Kotlin interface above Java interface which cannot be loaded`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val join = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableJavaFaceOverBodyJoin")
+
+        // then
+        // the body of h() of the Kotlin interface the Java one extends, walked by its class file, as kotlinc 2.4.21 tells (#390)
+        join sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableJavaFaceOverBodyJoin [page 1/1]
+            abstract class UnloadableJavaFaceOverBodyJoin : UnloadableJavaFaceOverBody, LoadableHiddenAbstractFace, AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not tell internal abstract member of other module next to public member of its signature in class which cannot be loaded`() {
         // given
         val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")

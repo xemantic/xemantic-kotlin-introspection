@@ -5013,8 +5013,8 @@ internal class DefaultKotlinIntrospector(
         }
         val bodies = ArrayList<Body>()
         // the methods of the Java interfaces walked, by the names of the interfaces, whether default, their JVM signatures,
-        // and their signatures as rendered, with the type arguments substituted, see isImplementedByMergedDefault
-        // or of none, when told by its class file
+        // and their signatures as rendered, with the type arguments substituted, as told by their class files,
+        // or of none, like of a raw supertype, see isImplementedByMergedDefault, isImplementedByJavaDefault
         class JavaDeclaration(val name: String, val isBody: Boolean, val signature: JvmMethodSignature, val renderedSignature: String?)
         val javaDeclarations = ArrayList<JavaDeclaration>()
         // the names of the Kotlin interfaces walked, and of the classes and interfaces of type parameters
@@ -5034,22 +5034,6 @@ internal class DefaultKotlinIntrospector(
         }
         fun scan(superKmClass: KmClass, superDeclarations: ClassDeclarations, member: (Member) -> Member, typeParameters: TypeParameterScope) {
             supertypeNames[superKmClass.name] = superKmClass.supertypes.classNames()
-            if (superDeclarations is JavaClass && superDeclarations.clazz.isInterface) reflectedValue(default = Unit) {
-                // by the functions kotlin-reflect tells, rendered, or else by their JVM signatures only, like an override of a hidden member
-                val functions = superKmClass.functions.mapNotNull { function -> superDeclarations.javaMethodOf(function)?.let { it to function } }
-                superDeclarations.clazz.declaredMethods.forEach { method ->
-                    if (Modifier.isStatic(method.modifiers) || Modifier.isPrivate(method.modifiers) || method.isBridge || method.isSynthetic) {
-                        return@forEach
-                    }
-                    val rendered = functions.firstOrNull { (it, _) -> it == method }?.let { (_, function) ->
-                        member(Member.Function(function)).let { it.twinSignature(inheritingNames) ?: it.signature(inheritingNames) }
-                    }
-                    javaDeclarations += JavaDeclaration(
-                        superKmClass.name, !Modifier.isAbstract(method.modifiers),
-                        JvmMethodSignature(method.name, AsmType.getMethodDescriptor(method)), rendered
-                    )
-                }
-            }
             if (superDeclarations is JavaClass || superDeclarations is BuiltinClass) return
             if (superKmClass.kind == ClassKind.INTERFACE) interfaceNames += superKmClass.name
             if (superKmClass.typeParameters.isNotEmpty()) genericNames += superKmClass.name
@@ -5118,19 +5102,41 @@ internal class DefaultKotlinIntrospector(
             val name = (supertype.classifier as? KmClassifier.Class)?.name ?: continue
             // but the standard library, and the JDK, which declare none, not to look the built-in types up through the class loader
             if (!visited.add(name) || name.startsWith("kotlin/") || name.startsWith("java/") || name.startsWith("javax/")) continue
-            val superDeclarations = inheritedDeclarations(inheritedName(declarations, name)) ?: run {
-                // a Java interface which cannot be loaded, like one extending a Kotlin interface which cannot be loaded either,
-                // told by its class file, its methods matched by their JVM signatures, its supertypes not walked further,
-                // see isImplementedByMergedDefault
-                val methodName = inheritedName(declarations, name)
-                overrideResolver.unloadableJavaInterfaceMethods(methodName)?.let { methods ->
-                    supertypeNames[name] = overrideResolver.unloadableJavaSupertypeNames(methodName)
-                    methods.forEach { (method, descriptor, isAbstract) ->
-                        javaDeclarations += JavaDeclaration(name, !isAbstract, JvmMethodSignature(method, descriptor), renderedSignature = null)
+            val metadataName = inheritedName(declarations, name)
+            val superDeclarations = inheritedDeclarations(metadataName)
+            // a Java interface, loaded or not, told by its class file, see isImplementedByMergedDefault,
+            // and of one which cannot be loaded, like one extending a Kotlin interface which cannot be loaded either,
+            // its supertypes walked by its class file too, given the type arguments it is reached by
+            if (superDeclarations == null || superDeclarations is JavaClass) {
+                val file = readClassBytes(binaryNameOf(metadataName))?.let(::readJavaInterfaceFile)
+                if (file != null) {
+                    val typeArguments = file.typeParameters.withIndex().associate { (index, typeParameter) ->
+                        typeParameter to supertype.arguments.getOrNull(index)?.type
+                    }
+                    val supertypes = file.supertypes.mapNotNull { it.toKmType(::javaBuiltinName, typeArguments) }
+                    if (superDeclarations == null) supertypeNames[name] = supertypes.classNames()
+                    file.methods.forEach { method ->
+                        // a type variable of its own, or one of a raw supertype, telling no signature as rendered
+                        val parameterTypes = method.parameterTypes
+                            ?.takeIf { method.typeParameters.isEmpty() }
+                            ?.map { it.toKmType(::javaBuiltinName, typeArguments) }
+                        val rendered = parameterTypes?.takeIf { types -> types.all { it != null } }?.let { types ->
+                            val function = KmFunction(method.name)
+                            types.forEachIndexed { index, type -> function.valueParameters += KmValueParameter("p$index").also { it.type = type!! } }
+                            function.returnType = classType("kotlin/Any")
+                            Member.Function(function).let { it.twinSignature(inheritingNames) ?: it.signature(inheritingNames) }
+                        }
+                        javaDeclarations += JavaDeclaration(
+                            name, !method.isAbstract, JvmMethodSignature(method.name, method.descriptor), rendered
+                        )
+                    }
+                    if (superDeclarations == null) {
+                        pending += supertypes
+                        continue
                     }
                 }
-                null
-            } ?: continue
+            }
+            superDeclarations ?: continue
             superDeclarations.clazz?.let(loaded::add)
             val superKmClass = superDeclarations.kmClass ?: continue
             val substitution = supertypeSubstitution(superKmClass, supertype, declarations)
@@ -5261,7 +5267,16 @@ internal class DefaultKotlinIntrospector(
                 name !in interfaceNames && supertypes.count { type -> type in names || names.any { isSupertype(it, of = type) } } > 1
             }
         }
-        fun isImplemented(member: Found): Boolean = isImplementedByMergedDefault(member) || isImplementedByUnloaded(member) ?: reflectedValue(default = true) {
+        // a hidden member implemented by a default of a Java interface below the class declaring it, of its signature as rendered,
+        // like the h(List) of `JP extends M<java.util.List<String>>` overriding the h(t: T) of `M<T>`, which javac does not bridge,
+        // as the JVM method of a hidden member is synthetic, unless a class, or an interface not above it, declares the member abstract,
+        // as kotlinc 2.4.21 tells
+        fun isImplementedByJavaDefault(member: Found): Boolean = member.isHidden && javaDeclarations.any { java ->
+            java.isBody && java.renderedSignature == member.renderedSignature && isSupertype(member.declaringName, of = java.name) &&
+                found.all { other -> other.renderedSignature != member.renderedSignature || isSupertype(other.declaringName, of = java.name) }
+        }
+        fun isImplemented(member: Found): Boolean = isImplementedByJavaDefault(member) || isImplementedByMergedDefault(member) ||
+            isImplementedByUnloaded(member) ?: reflectedValue(default = true) {
             generateSequence(superclass) { it.superclass }.forEach { type ->
                 type.declaredMethods.firstOrNull { member.signature.isOf(it) }?.let { return@reflectedValue !Modifier.isAbstract(it.modifiers) }
                 declaresByRendered(member, type)?.let { return@reflectedValue it }
@@ -5318,6 +5333,14 @@ internal class DefaultKotlinIntrospector(
             .distinctBy { it.isHidden to it.renderedSignature }
             .map { member -> "// ${if (member.isHidden) "must implement hidden" else "cannot be subclassed outside its module"}: ${member.line}" }
     }
+
+    /**
+     * The Kotlin name of the built-in type the JVM class named like `java.util.List` is mapped to, a read-only collection type,
+     * like `kotlin/collections/List`, as seen of a Java member next to Kotlin ones, see [readJavaInterfaceFile],
+     * or `null` if it is not mapped.
+     */
+    private fun javaBuiltinName(javaName: String): String? =
+        overrideResolver.builtinNameOfJavaClass(javaName)?.let { READ_ONLY_COLLECTION_TYPES[it] ?: it }
 
     /**
      * The name of the class the [candidate] is inherited from, rendered in its `// inherited from …` header,

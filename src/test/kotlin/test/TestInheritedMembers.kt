@@ -3045,6 +3045,25 @@ interface HiddenGenericReabstracted<X> : HiddenGenericDefault<X> {
 abstract class HiddenReabstractedJavaDefaultJoin :
     HiddenGenericReabstracted<String>, HiddenStringFace, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverride
 
+// A default of a Java interface, `h(String)`, implementing a generic hidden member given String, `h(Object)`, which javac does not bridge,
+// as the JVM method of a hidden member is synthetic, joined with the member, a concrete subclass compiling,
+// unlike below a class declaring it abstract, "does not implement abstract base class member", as kotlinc 2.4.21 tells (#390)
+interface HiddenGenericAbstract<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+}
+
+abstract class HiddenGenericJavaDefaultJoin :
+    HiddenGenericAbstract<String>, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+
+abstract class HiddenGenericAbstractStringClass : HiddenGenericAbstract<String> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract override fun h(t: String): String
+}
+
+abstract class HiddenJavaDefaultBelowClass :
+    HiddenGenericAbstractStringClass(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)
