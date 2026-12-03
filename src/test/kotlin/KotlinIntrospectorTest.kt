@@ -3079,6 +3079,32 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint operator extension iterator whose iterator has member next which is no operator next to operator extension next as called by for loop`() {
+        // for (x in ExtensionNextIteratorCompanionHolder) calls the operator extension next, not the member, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.ExtensionNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.ExtensionNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : ExtensionNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in ExtensionNextIteratorCompanionHolder) */ operator fun ExtensionNextIteratorCompanionSupertype.iterator(): ExtensionNextIterator
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension iterator whose iterator has member hasNext which is no operator taking context parameter as called by for loop`() {
+        // for (x in ContextHasNextIteratorCompanionHolder) passes over the member taking a context parameter, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.ContextHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.ContextHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : ContextHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in ContextHasNextIteratorCompanionHolder) */ operator fun ContextHasNextIteratorCompanionSupertype.iterator(): ContextHasNextIterator
+        """.trimIndent()
+    }
+
+    @Test
     fun `should hint operator extension iterator whose iterator has no operators hasNext and next as called by its name`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NoOperatorIteratorLoneHolder.iterator") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NoOperatorIteratorLoneHolder.iterator [page 1/1]

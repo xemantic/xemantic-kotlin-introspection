@@ -1444,6 +1444,43 @@ class NoOperatorIteratorLoneHolder {
 
 operator fun NoOperatorIteratorCompanionSupertype.iterator(): NoOperatorIterator = NoOperatorIterator()
 
+// operator extensions iterator returning types of a member next which is no operator next to an operator extension next,
+// which kotlinc calls instead, or of a member hasNext which is no operator taking a context parameter, which it passes over,
+// so that for (x in ExtensionNextIteratorCompanionHolder) and for (x in ContextHasNextIteratorCompanionHolder) compile, see #443
+interface ExtensionNextIteratorCompanionSupertype
+
+class ExtensionNextIterator {
+    operator fun hasNext(): Boolean = false
+    fun next(): Int = 0
+}
+
+operator fun ExtensionNextIterator.next(): String = ""
+
+class ExtensionNextIteratorCompanionHolder {
+    companion object : ExtensionNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun ExtensionNextIteratorCompanionSupertype.iterator(): ExtensionNextIterator = ExtensionNextIterator()
+
+interface ContextHasNextIteratorCompanionSupertype
+
+class ContextHasNextIterator {
+    operator fun hasNext(): Boolean = false
+    operator fun next(): Int = 0
+    context(flag: Boolean)
+    fun hasNext(): Boolean = flag
+}
+
+class ContextHasNextIteratorCompanionHolder {
+    companion object : ContextHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun ContextHasNextIteratorCompanionSupertype.iterator(): ContextHasNextIterator = ContextHasNextIterator()
+
 // extensions on the supertype of a companion object next to its members of other parameter names, see #443,
 // which a call giving the arguments by position reaches, like RenamedParameterCompanionHolder.f(1),
 // while RenamedParameterCompanionHolder.f(x = 1) calls the extension, as RenamedParameterCompanionHolder + 1 calls the operator one,

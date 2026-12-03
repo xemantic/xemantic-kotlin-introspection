@@ -2296,8 +2296,9 @@ internal class DefaultKotlinIntrospector(
                     "$PROTECTED_COMPANION_COMMENT\n"
                 } else ""
                 // an enum class calls its generated values(), valueOf(…), and entries for Color.values(), see enumMembersNamed,
-                // also when they do not take the arguments, like for Color.valueOf(null), so that the extensions of their names
-                // are told to be called on the companion object, like Color.Companion.values(), see #443
+                // also for Color.valueOf("A") of fun Bar.valueOf(name: String), so that the extensions of their names
+                // are told to be called on the companion object, like Color.Companion.values(), see #443,
+                // which reaches them also where the generated ones do not take the call, like Color.valueOf(1) of valueOf(x: Int)
                 val enumCompanion = kmClass.companionObject.takeIf { kmClass.kind == ClassKind.ENUM_CLASS }
                 if (!isOnlyOnClassName) "" else protectedComment + when (extension) {
                     is IndexedExtension -> {
@@ -15974,8 +15975,12 @@ internal class DefaultKotlinIntrospector(
      * Whether a for loop iterates the type which the operator `iterator` [function] returns, see [statementCallForm],
      * unlike a nullable one, or one of a public member `hasNext()`, or `next()`, which is no operator,
      * which kotlinc calls, failing to compile, like `fun hasNext(): Boolean`, see #443,
+     * but not one taking context parameters, or type parameters, like `fun <T> next(): T`, which kotlinc passes over,
+     * nor one next to an operator extension of its name, which kotlinc calls instead, like `operator fun It.next()`,
+     * told of any on the class, on a supertype, or on a type parameter, of the extension index, see #443,
      * as verified with kotlinc 2.4.21, while one of a class not found, or a Java class, or of operator extensions only, is told to be.
      */
+    @OptIn(ExperimentalContextParameters::class)
     private fun isIteratedByFor(function: KmFunction): Boolean {
         val type = function.returnType
         if (type.isNullable) return false
@@ -15983,9 +15988,17 @@ internal class DefaultKotlinIntrospector(
         val declarations = inheritedDeclarations(name)?.takeIf { it !is JavaClass } ?: return true
         val kmClass = declarations.kmClass ?: return true
         val apiClass = apiClasses.apiClass(declarations.located(kmClass.name)) ?: return true
-        return listOf("hasNext", "next").none { operatorName ->
+        val nonOperatorNames = listOf("hasNext", "next").filter { operatorName ->
             publicMembersNamed(kmClass, declarations, operatorName, apiClass).any { member ->
-                member is Member.Function && member.function.valueParameters.isEmpty() && !member.function.isOperator
+                member is Member.Function && !member.function.isOperator && member.function.valueParameters.isEmpty() &&
+                    member.function.typeParameters.isEmpty() && member.function.contextParameters.isEmpty()
+            }
+        }
+        if (nonOperatorNames.isEmpty()) return true
+        val receiverKeys = supertypesOf(kmClass, declarations::located).names + kmClass.name.replace('/', '.') + ANY_CLASS_NAME.replace('/', '.')
+        return extensionIndex.any { (key, extensions) ->
+            (key in receiverKeys || key.contains('[')) && extensions.any { extension ->
+                extension.function.name in nonOperatorNames && extension.function.isOperator && extension.function.valueParameters.isEmpty()
             }
         }
     }
