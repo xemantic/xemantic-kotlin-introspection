@@ -308,6 +308,14 @@ abstract class GenericBoxedJavaPutJoin : com.xemantic.kotlin.introspection.test.
 
 abstract class NotNullBoxedJavaPutJoin : com.xemantic.kotlin.introspection.test.other.JavaNotNullBoxedPut(), PrimitivePut
 
+// but a member of context parameters is of another signature, so neither is told by its JVM signature (#390)
+interface ContextPrimitivePut {
+    context(c: String)
+    fun put(key: Int): String
+}
+
+abstract class NotNullBoxedJavaPutContextJoin : com.xemantic.kotlin.introspection.test.other.JavaNotNullBoxedPut(), ContextPrimitivePut
+
 abstract class PrimitiveBoxedJavaPutJoin : com.xemantic.kotlin.introspection.test.other.JavaPrimitivePut(), com.xemantic.kotlin.introspection.test.other.JavaBoxedPutInterface
 
 interface GenericPut<T> {
@@ -1701,6 +1709,24 @@ abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
 abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
     InheritedJavaFunctionImplementationDiamondWithNullableMember()
 
+// and so does a subclass of it, both members (#429)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass :
+    InheritedJavaFunctionImplementationDiamondNullableStringApplier()
+
+// the join of the Function named first has the same one member, taking no null (#429)
+abstract class InheritedFunctionJavaImplementationDiamond :
+    java.util.function.Function<String, String>,
+    com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below merges with a Kotlin member taking no null either (#429)
+abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
+    InheritedFunctionJavaImplementationDiamond(), CharSequenceApplier
+
+// while the one member of the join of the Function given nullable type arguments takes null,
+// kept apart from the Kotlin member taking no null (#429)
+abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
+    InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
+
 interface TypeApplier<T> {
     fun apply(x: T): T
 }
@@ -1740,6 +1766,14 @@ abstract class InheritedJavaFunctionImplementationApplierNullableMemberJoin :
     NullableStringApplier
 
 interface StringFunction : java.util.function.Function<String, String>
+
+// the join of the Function reached through a Kotlin interface named first, of the same one member (#429)
+abstract class StringFunctionJavaImplementationJoin :
+    StringFunction, com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below keeps apart from the apply(x: String?), abstract (#429)
+abstract class StringFunctionJavaImplementationJoinNullableStringApplier :
+    StringFunctionJavaImplementationJoin(), NullableStringApplier
 
 // the same join of the Function reached through a Kotlin interface passing it on (#397)
 abstract class InheritedJavaFunctionImplementationStringFunctionWithNullableMember :
@@ -2095,6 +2129,14 @@ open class KotlinSyntheticPropertyNullableGetterInternalSetterFixedMid<W> : Kotl
 class SyntheticPropertyNullableGetterInternalSetterThroughFixedJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterFixedLow()
 
+// through a generic Java subclass giving Integer, which kotlinc reads as a platform type too, set by the setP(p: T) (#433)
+class SyntheticPropertyNullableGetterInternalSetterThroughGivingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGiving<String>()
+
+// through a Java class giving Integer to the generic Kotlin subclass passing its type parameter on (#433)
+class SyntheticPropertyNullableGetterInternalSetterThroughGivingJavaLow :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGivingLow()
+
 // The internal setP(p: T & Any) of a generic Kotlin class, which sets no property of T?, also through a generic subclass,
 // nor one of the unbounded type parameter of a generic subclass, but one of Int, as kotlinc reports 'val' cannot be reassigned (#405)
 open class KotlinSyntheticPropertyNullableGetterNotNullSetter<T> :
@@ -2125,6 +2167,48 @@ open class KotlinSyntheticPropertyNotNullGetterInternalSetterMid<W> : KotlinSynt
 
 class SyntheticPropertyNotNullGetterInternalSetterThroughMid : KotlinSyntheticPropertyNotNullGetterInternalSetterMid<Int>()
 
+// through a generic Java subclass passing its type variable on, which kotlinc reads as a platform type,
+// set by the setP(p: T) on a generic Kotlin subclass of it, also for its unbounded type parameter (#433)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterBelowJava<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGetterInternalSetterMid<W>()
+
+// nor through a Java class giving Integer below a Kotlin class giving W?, the setP(p: T) taking Int?,
+// as kotlinc reports 'val' cannot be reassigned (#433)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterNullableMid<W> : KotlinSyntheticPropertyNotNullGetterInternalSetter<W?>()
+
+class SyntheticPropertyNotNullGetterInternalSetterThroughJavaBelowNullable :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGetterInternalSetterBelowNullable()
+
+// but not through one marked by @NullMarked, which gives no platform type, as kotlinc reports 'val' cannot be reassigned (#433)
+open class KotlinSyntheticPropertyNotNullGetterInternalSetterBelowMarkedJava<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNotNullGetterInternalSetterMarkedMid<W>()
+
+// The internal setP(p: T) of an abstract generic Kotlin class implementing the getter of a generic Java interface,
+// overridden to return Int? below a generic Java subclass, which kotlinc calls from another module, the type read as a platform type (#433)
+abstract class KotlinSyntheticPropertyInterfaceGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericInterfaceGetter<T> {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyInterfaceGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInterfaceGetterInternalSetterMid<Int>() {
+    override fun getP(): Int? = null
+}
+
+// The internal setP(p: T) of a generic Kotlin class, below a Kotlin class overriding the getter of the generic Java class
+// to return W?, reached through a generic Java subclass, which kotlinc calls from another module (#433)
+open class KotlinSyntheticPropertyOverriddenGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+open class KotlinSyntheticPropertyOverriddenGetterInternalSetterMid<W> : KotlinSyntheticPropertyOverriddenGetterInternalSetter<W>() {
+    override fun getP(): W? = null
+}
+
+class SyntheticPropertyOverriddenGetterInternalSetterThroughJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyOverriddenGetterInternalSetterMid<Int>()
+
 // The internal setP(p: T) of a generic Kotlin class below the Java class of a getter of Integer, which is not generic,
 // which kotlinc calls from another module, also given its type argument directly (#405)
 open class KotlinSyntheticPropertyIntegerGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyIntegerGetter() {
@@ -2142,6 +2226,39 @@ open class KotlinSyntheticPropertyInternalOnlySetter<T> : com.xemantic.kotlin.in
 open class KotlinSyntheticPropertyInternalOnlySetterMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W>()
 
 class SyntheticPropertyInternalOnlySetterThroughKotlin : KotlinSyntheticPropertyInternalOnlySetterMid<Int>()
+
+// through a generic Java subclass giving Integer annotated not null, read as Int, no platform type,
+// so that the setP(p: T) sets no getter overridden to return Int?, as kotlinc reports 'val' cannot be reassigned (#433)
+class SyntheticPropertyInternalOnlySetterNotNullGivingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullGiving<Int>() {
+    override fun getP(): Int? = null
+}
+
+// through a generic Java subclass giving Integer to a Kotlin class giving List<W>, which kotlinc takes as declared,
+// so that the setP(p: T) sets no getter overridden to return List<Int>?, as kotlinc reports 'val' cannot be reassigned (#433)
+open class KotlinSyntheticPropertyInternalOnlySetterListMid<W> : KotlinSyntheticPropertyInternalOnlySetter<List<W>>()
+
+// through a generic Java subclass passing its type variable annotated nullable, which kotlinc sets by the setP(p: T) (#433)
+class SyntheticPropertyInternalOnlySetterThroughNullablePassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNullablePassing<Int>()
+
+// through a Java class marked by @NullMarked below a Kotlin class giving W?, which kotlinc sets by the setP(p: T) (#433)
+open class KotlinSyntheticPropertyInternalOnlySetterNullableMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W?>()
+
+class SyntheticPropertyInternalOnlySetterThroughMarkedJavaBelowNullable :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterMarkedBelowNullable<Int>()
+
+// through a Java class giving Integer to one passing its type variable annotated not null, read as Int, no platform type,
+// so that the setP(p: T) sets no getter overridden to return Int?, as kotlinc reports 'val' cannot be reassigned (#433)
+class SyntheticPropertyInternalOnlySetterNotNullPassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullPassingLow() {
+    override fun getP(): Int? = null
+}
+
+class SyntheticPropertyInternalOnlySetterListGivingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterListGiving<Int>() {
+    override fun getP(): List<Int>? = null
+}
 
 // The internal setP(p: T) of a generic Kotlin class above the Java class of the getter, which gives it Integer,
 // called by kotlinc from another module, though the subclass is not generic (#405)
@@ -2822,6 +2939,89 @@ abstract class InternalExposedMembersExposing : InternalExposedMembers
 
 abstract class InternalExposedMembersExposingSub : InternalExposedMembersExposing()
 
+// The members of a public interface, which an internal one gives bodies, of a Java interface extending the latter,
+// declaring one abstract again, and giving another one a default of its own, so that a concrete subclass
+// has to implement the former, "does not implement abstract member: fun g(): Int", as kotlinc 2.4.21 tells (#390)
+interface ReabstractedFace {
+    fun f(): Int
+    fun g(): Int
+    fun h(): Int
+}
+
+internal interface InternalDefaultOverridingFace : ReabstractedFace {
+    override fun f(): Int = 2
+    override fun g(): Int = 2
+    override fun h(): Int = 2
+}
+
+abstract class JavaReabstractedInternalDefaultsSub :
+    com.xemantic.kotlin.introspection.test.other.JavaImplementingReabstractingInternalDefaultsFace()
+
+// The properties of an internal interface joined by a Java class with the accessors of its Java superclass,
+// which kotlinc 2.4.21 reads as the properties, not as the accessors, `x.getPd()` an unresolved reference,
+// implemented when either has a body, "pd" of a body over an abstract getPd(), final when the Java getter is (#390)
+internal interface InternalJoinedProperties {
+    val pd: Int get() = 1
+    var vd: Int
+        get() = 1
+        set(v) {}
+    val pa: Int
+    val pf: Int get() = 1
+}
+
+abstract class JavaJoiningGettersInternalPropertiesSub :
+    com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersInternalProperties()
+
+// but not a private property, which joins nothing, kotlinc calling the getter, `x.getPd()`, also as the synthetic property `pd`
+interface PrivateJoinedProperty {
+    private val pd: Int get() = 1
+}
+
+abstract class JavaJoiningGettersPrivatePropertySub :
+    com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersPrivateProperty()
+
+// nor a property joined so by a Kotlin class, whose getter kotlinc still calls, `x.getPd()`, next to the property
+interface PublicJoinedProperty {
+    val pd: Int get() = 1
+}
+
+abstract class KotlinJoiningGetters : com.xemantic.kotlin.introspection.test.other.JavaJoinedGetters(), PublicJoinedProperty
+
+// also of an internal interface, whose property the class exposes, open, as kotlinc 2.4.21 tells
+internal interface InternalKotlinJoinedProperty {
+    val pd: Int get() = 1
+}
+
+@Suppress("EXPOSED_SUPER_INTERFACE")
+abstract class KotlinJoiningGettersInternalProperty :
+    com.xemantic.kotlin.introspection.test.other.JavaJoinedGetters(), InternalKotlinJoinedProperty
+
+// nor with a package-private getter of another package, which leaves the property inaccessible,
+// "cannot access 'val pd': it is package-private" (#390)
+internal interface InternalPackagePrivateJoinedProperty {
+    val pd: Int get() = 1
+}
+
+abstract class JavaJoiningPackagePrivateGettersInternalPropertySub :
+    com.xemantic.kotlin.introspection.test.other.JavaJoiningPackagePrivateGettersInternalProperty()
+
+// The member of a package-private Java class, which an internal Kotlin class extends, public on the JVM, but not nameable,
+// inherited from the public Java class extending the latter (#390)
+@Suppress("EXPOSED_SUPER_CLASS")
+internal abstract class InternalOverPackagePrivate : JavaPackagePrivateBelowInternal()
+
+abstract class JavaExtendingInternalOverPackagePrivateSub :
+    com.xemantic.kotlin.introspection.test.other.JavaExtendingInternalOverPackagePrivate()
+
+// and so a property of a protected setter, whose note goes on the line of its declaration, not of its setter (#390)
+internal abstract class InternalExposedProtectedSetter {
+    var p: Int = 0
+        protected set
+}
+
+@Suppress("EXPOSED_SUPER_CLASS")
+abstract class InternalExposedProtectedSetterExposing : InternalExposedProtectedSetter()
+
 // The getV(): Int? of an internal class overriding the getV() of a Java class returning a platform type,
 // which kotlinc reads x.getV() of the class exposing it by (#372)
 internal open class InternalNullableGetterOverride : com.xemantic.kotlin.introspection.test.other.JavaBoxedAccessors() {
@@ -2868,6 +3068,129 @@ abstract class HiddenAbstractMemberImplemented : HiddenAbstractMemberBase() {
     override fun ia(): String = ""
 }
 
+// Overloads of an interface collapsing to one signature once given a type argument, h(t: T) given List<String> and h(t: List<String>),
+// of the JVM signatures `h(Object)` and `h(List)`, which kotlinc 2.4.21 merges into one member, implemented by the default,
+// only when joined with another supertype of the signature, a concrete subclass compiling then (#390)
+interface HiddenCollapsedOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: List<String>): String = ""
+}
+
+abstract class HiddenCollapsedOverloadsMid : HiddenCollapsedOverloads<List<String>>
+
+interface HiddenCollapsedOverloadsSide : HiddenCollapsedOverloads<List<String>>
+
+abstract class HiddenCollapsedOverloadsJoin : HiddenCollapsedOverloadsMid(), HiddenCollapsedOverloadsSide
+
+// but not along a single path, "does not implement abstract member: fun h(t: List<String>): String"
+abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid()
+
+// A body of a class overriding one of the overloads, h(t: X) given String, implementing both where a class joins them
+// with another supertype of the signature, a concrete subclass compiling, unlike along a single path,
+// "does not implement abstract member: fun h(t: String): String", as kotlinc 2.4.21 tells (#390)
+interface HiddenAbstractOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenOverloadBodyMid<X> : HiddenAbstractOverloads<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String = ""
+}
+
+interface HiddenStringFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenOverloadBodyJoin : HiddenOverloadBodyMid<String>(), HiddenStringFace
+
+abstract class HiddenOverloadBodySub : HiddenOverloadBodyMid<String>()
+
+// and so a default of a Java interface, `h(String)`, joined with the abstract overloads (#390)
+abstract class HiddenAbstractOverloadsMid : HiddenAbstractOverloads<String>
+
+abstract class HiddenOverloadsJavaDefaultJoin : HiddenAbstractOverloadsMid(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultFace
+
+// and a body of a class overriding an abstract one of a class above it, h(t: X), declaring a default of an interface abstract again,
+// "does not implement abstract base class member: fun h(t: X): String" when joined without the body (#390)
+interface HiddenDefaultOverloads<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String = ""
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: String): String
+}
+
+abstract class HiddenReabstractedOverloadMid<X> : HiddenDefaultOverloads<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract override fun h(t: X): String
+}
+
+abstract class HiddenReimplementedOverloadMid<X> : HiddenReabstractedOverloadMid<X>() {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String = ""
+}
+
+abstract class HiddenReimplementedOverloadJoin : HiddenReimplementedOverloadMid<String>(), HiddenStringFace
+
+abstract class HiddenReabstractedOverloadJoin : HiddenReabstractedOverloadMid<String>(), HiddenStringFace
+
+// and a default of a Java interface overriding a generic hidden member, `h(String)`,
+// joined with the member declared abstract again, h(t: X) given String, and an h(t: String) (#390)
+interface HiddenGenericDefault<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String = ""
+}
+
+interface HiddenGenericReabstracted<X> : HiddenGenericDefault<X> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: X): String
+}
+
+abstract class HiddenReabstractedJavaDefaultJoin :
+    HiddenGenericReabstracted<String>, HiddenStringFace, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverride
+
+// A default of a Java interface, `h(String)`, implementing a generic hidden member given String, `h(Object)`, which javac does not bridge,
+// as the JVM method of a hidden member is synthetic, joined with the member, a concrete subclass compiling,
+// unlike below a class declaring it abstract, "does not implement abstract base class member", as kotlinc 2.4.21 tells (#390)
+interface HiddenGenericAbstract<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: T): String
+}
+
+abstract class HiddenGenericJavaDefaultJoin :
+    HiddenGenericAbstract<String>, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+
+abstract class HiddenGenericAbstractStringClass : HiddenGenericAbstract<String> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract override fun h(t: String): String
+}
+
+abstract class HiddenJavaDefaultBelowClass :
+    HiddenGenericAbstractStringClass(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+
+// but a default of a Java interface taking a boxed type, `h(Integer)`, never implements a hidden member taking a primitive one,
+// `h(I)`, "does not implement abstract member: fun h(t: Int): String", as kotlinc 2.4.21 tells (#390)
+interface HiddenIntFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: Int): String
+}
+
+abstract class HiddenIntJavaBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultOverHiddenInt
+
+// nor a default of a Java interface which a Java class below it declares abstract again,
+// "does not implement abstract base class member", as kotlinc 2.4.21 tells (#390)
+interface HiddenMutableListFace {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    fun h(t: MutableList<String>): String
+}
+
+abstract class HiddenJavaClassReabstractedSub : com.xemantic.kotlin.introspection.test.other.JavaListReabstractingClass()
+
 interface HiddenAbstractArrayAcceptor {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun acceptAll(a: Array<String>)
@@ -2889,11 +3212,17 @@ interface HiddenReabstractedDefaultFace : VisibleDefaultFace {
 
 abstract class HiddenReabstractedDefaultSub : HiddenReabstractedDefaultFace
 
-// told of their own parts, without the deprecation, or the visibility, a var as a var (#364)
+// told of their own parts, without the deprecation, as internal abstract, a var as a var (#364, #390)
 abstract class InternalAbstractNotesBase {
     @Deprecated("Use the suspend fun instead")
     internal abstract fun dep(): String
     internal abstract var count: Int
+}
+
+// A public member of the signature of an internal abstract one of another module, which does not override it,
+// `ia()` next to `ia$<module>()` on the JVM, so that a call through the superclass fails, `AbstractMethodError` (#390)
+abstract class PlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase() {
+    fun ia(): String = ""
 }
 
 // A member overriding one of another parameter name, joined with the member it overrides, or one of its own name,
@@ -2942,3 +3271,73 @@ abstract class RenamingInternalIntPutSub : com.xemantic.kotlin.introspection.oth
 
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()
+
+// The arrays and collections of platform elements a Java method takes, rendered as the widest type kotlinc accepts (#431)
+abstract class JavaPlatformElementParametersSub : com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters()
+
+// A Java array of elements annotated not null of a Java interface, declared before a Java array of platform elements,
+// whose types kotlinc takes (#431)
+abstract class NotNullElementArrayInterfaceJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+// A Java interface reached along two paths, given Array<String> by Kotlin along the first one, and String[] by Java along the other (#431)
+interface StringArrayTypedAllAcceptorMid : com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String>>
+
+abstract class StringArrayTypedAllAcceptorMidJavaStringArrayJoin :
+    StringArrayTypedAllAcceptorMid, com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface
+
+// An internal interface of another module given its type argument by Kotlin along the first path, through a Java interface,
+// and by Java along the other one (#431)
+interface InternalTypedArrayMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<Array<String>>
+
+abstract class InternalTypedArrayMidJavaStringArrayJoin :
+    InternalTypedArrayMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedStringArrayAcceptor
+
+interface InternalTypedListMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<List<Int>>
+
+abstract class InternalTypedListMidJavaIntegerListJoin :
+    InternalTypedListMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedIntegerListAcceptor
+
+// A type parameter used as definitely not nullable within a collection, given a platform type by Java, no platform type there (#431)
+abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPut()
+
+abstract class JavaIntegerDefinitelyNotNullPutImplementation :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface
+
+interface NullableStringListTaker {
+    fun take(a: List<String?>): String?
+}
+
+// a Java interface given a nullable type argument, joined with its Java implementation, taking it within a List,
+// which stays a platform type
+abstract class JavaListTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTaker<String?>,
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTakerImplementation<String?>()
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NullableStringListTakerJavaListTakerImplementationJoin :
+    NullableStringListTaker, JavaListTakerImplementationJoin()
+
+interface NotNullKeyNullableValueTaker {
+    fun take(key: String, value: String?): String?
+}
+
+// a Java interface given another nullability per type parameter, joined with its Java implementation,
+// taking the String given for its K as a platform type
+abstract class JavaKeyValueTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation<String, String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin :
+    NotNullKeyNullableValueTaker, JavaKeyValueTakerImplementationJoin()
+
+abstract class JavaStringKeyValueTakerJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// and so is the one of the join of a Java class giving the types itself (#429)
+abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
+    NotNullKeyNullableValueTaker, JavaStringKeyValueTakerJoin()
+

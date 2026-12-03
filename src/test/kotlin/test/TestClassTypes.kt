@@ -124,6 +124,21 @@ enum class EnumWithCompanionValueOf {
     }
 }
 
+// a companion object inheriting members of the signatures of the generated ones, see #417,
+// called only as EnumWithInheritingCompanion.Companion.valueOf("A"), .values(), or .entries,
+// as EnumWithInheritingCompanion.valueOf("A") calls the generated one
+interface EnumCompanionBase {
+    fun valueOf(value: String): Int = value.length
+    fun values(): Int = 0
+    val entries: Int get() = 0
+}
+
+enum class EnumWithInheritingCompanion {
+    A;
+
+    companion object : EnumCompanionBase
+}
+
 // Annotation class
 annotation class AnnotationTestClass(
     val message: String = ""

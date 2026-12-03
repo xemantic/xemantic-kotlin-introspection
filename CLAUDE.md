@@ -179,6 +179,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like of `fun more(e: p.lib.sub.Event)` next to `override fun more(e: p.lib.Event)` of a Java `more(p.lib.Event)` —
   the matching has to change together with it.
 
+- A relocation sweep merging packages, like `p/lib/` and `p/ext/` into `s/lib/`, must move apart the classes of the same simple name,
+  like `p/lib/Event` to `p/lib/zz/Event`: the relocating tool writes both to one `s/lib/Event.class` otherwise, silently,
+  and the listings of such a layout look like regressions of any rule telling merged packages (#415).
+  A rule telling a package class by class where it would locate a class at the JVM name another class is paired with
+  (`p/ext/Event` at `m/Event` of `p/lib/Event`, layout L18) regressed in every review round, as it acts on the pairing itself:
+  of swapped packages, of overloads of one shape, of a shrunk member next to a JVM method of no member — it was dropped.
+
 - An optimizer, like ProGuard (`method/marking/static`), makes the JVM method of a member static, keeping its descriptor and the metadata,
   so a static method of a class is not necessarily a JVM-only one, like of a `@JvmStatic` function (#355).
 
@@ -339,6 +346,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like every Java method overriding a Kotlin member taking a mutable collection was, see `reflectedClassName` —
   a member missing from a listing may be a conversion failing, not a rule of the listing.
 
+- A listing depends on what the same `KotlinIntrospector` resolved before it:
+  the `// must implement hidden: val p: …` note of a generic hidden property declared abstract again is listed after some classes and not after others,
+  like `s6.C` of a #390 sweep alone, after `s4.C s5.C`, and after `s5.C s4.C` — repeated runs in the same order give the same listings —
+  so compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
+
 - kotlinc compiling many probe files in one run reports the errors of the backend, like `inherited platform declarations clash`,
   only when no file of the run has an error of the frontend —
   compile the files which passed again, without the failing ones, until none of them fails.
@@ -346,6 +358,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - A call missing an argument names the parameter of the member kotlinc picks, like the `p0` of a Java method,
   while a named call still takes the name of a Kotlin member merged with it, like `m13(a = arrayOf(""))` —
   so the message does not tell which names a call may use, probe the named call itself.
+
+- Overriding a member in a subclass of a class of two members of the same JVM signature, like `apply(x: String): String` next to `apply(x: String?): String?` below a join of a Java `apply(T)`,
+  fails with `accidental override` whichever member it targets, when its return type makes the JVM signature of the other one —
+  such a probe tells nothing of the members, unlike `overrides nothing` or `does not implement`.
 
 - An empty concrete subclass of a class joining a hidden member may fail with `inherited platform declarations clash`, not `does not implement`,
   though the joining class itself compiles — such a probe tells nothing of the abstract members, probe them by calls.
@@ -361,6 +377,21 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - The sweep model counting the members rendered without a modifier as abstract can be right by accident:
   a visible member rendered abstract in place of the hidden one kotlinc demands — confirm a changed abstract count
   by overriding each candidate signature in a concrete subclass of its own.
+
+- A `var` of a Kotlin interface which a Java class joins with a getter of its Java superclass alone, or with accessors of two modalities,
+  makes every Kotlin subclass fail with `inherited platform declarations clash`, so such a shape is no fixture —
+  and so does a Kotlin class joining a Java getter with an abstract interface property itself, so only interface defaults make Kotlin-join fixtures.
+
+- kotlinc 2.4.21 compiles a concrete subclass, of another module, of a class with an internal abstract member when it declares a function of that signature without `override`,
+  like `fun ia(): String = ""` — `override fun ia()` is rejected (`has no access … so it cannot override it`), and leaving it out too (`inherits invisible abstract member`),
+  though the JVM method `ia$pmod()`, of the mangled name, stays abstract: a call through the base type fails with
+  `AbstractMethodError: … does not define or inherit an implementation of … ia$pmod()`.
+
+- Overloads of an interface collapsing once given a type argument, like `h(t: T)` given `List<String>` next to a default `h(t: List<String>)`,
+  stay two members along a single path, a concrete subclass failing with `does not implement abstract member`,
+  but kotlinc 2.4.21 merges them, the default implementing both, at a class joining another supertype of that signature,
+  even an unrelated abstract one — and not when the overloads are of a class, see `isImplementedByMergedDefault`.
+  Probe such overloads with and without a sibling supertype.
 
 - The class-file path of `bridgeSignatures` cannot be told from its reflection fallback by a test, like one of a class file too new for ASM:
   the bridges are read only for a reflected `Method`, so the declared methods of the class reflect, telling the same bridges,
@@ -388,8 +419,30 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   run such a driver from an empty directory, and check that an extension name pattern of the driver matches the sweep's names,
   as a sweep listed by no row reads as every callable extension missed (#419).
 
+- Java reflection erases the `W?` and `W & Any` a Kotlin class gives its superclass, like `L0<W> : D<W?>()`, to the bare `TypeVariable` of `genericSuperclass`,
+  so a walk telling whether a type argument reaches a Kotlin class as a platform type has to read the supertypes of the `KmClass` — see `isGivenPlainPlatformType` (#433).
+
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
+
+- kotlinc resolves an overload by the lower bound of a flexible type:
+  `go(arrayOf(""))` picks the `Array<(out) String>!` of a Java `String @NotNull []` over a Kotlin `Array<String>?`,
+  though the widest rendering of the former, `Array<out String?>`, listed since #431, is no subtype of the latter.
+  So a sweep judge resolving the listed types as Kotlin types predicts ambiguities kotlinc does not report; count such rows apart.
+
+- A value of a declared read-only type does not tell what a Java collection parameter takes:
+  kotlinc rejects a mutable collection of a subtype of the element, or of an array of other elements (`Java type mismatch … Use explicit cast`),
+  like a `MutableList<Int>` for a `List<Object>`, or a `MutableList<Array<String>>` for a `List<@Nullable String[]>`.
+  Probe mutable values too, see `renderedParameterType`.
+
+- kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array:
+  `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`, while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]`.
+  Tell a Java array by the Java types, see `markJavaPlatformTypes`.
+
+- kotlinc takes a Kotlin class file found by another name than its metadata name as a class of its own, with its members:
+  a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
+  fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
+  so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421).
 
 ## Anti-patterns to avoid
 

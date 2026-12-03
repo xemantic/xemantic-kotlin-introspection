@@ -52,6 +52,12 @@ open class InternalDefaultsBase {
 // Left out of the class loader of a test, so that the classes referring to it cannot be reflected
 class OtherModuleMarker
 
+// An internal abstract member, which no subclass of another module can implement, as kotlinc rejects an override there,
+// while it compiles a public member of its signature, which does not override it (#390)
+abstract class InternalAbstractBase {
+    internal abstract fun ia(): String
+}
+
 // An internal member of a type parameter, which the compiler merges with a public member of its signature
 // in a subclass of another module, counting its parameter name for the ones a call may name
 abstract class InternalGenericPut<T> {
@@ -79,4 +85,9 @@ open class UnreflectableOpenSameModuleSubclass : InternalBase() {
     public override val state: Int get() = 1
     public override fun mark(marker: OtherModuleMarker) {}
     fun take(marker: OtherModuleMarker) {}
+}
+
+// An internal interface given its type argument by Java interfaces, reached along two paths by a subclass in another module (#431)
+internal interface InternalTypedAcceptor<T> {
+    fun go(a: T)
 }
