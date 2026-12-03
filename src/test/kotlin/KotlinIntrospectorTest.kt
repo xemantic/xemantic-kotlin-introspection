@@ -7446,6 +7446,18 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java member taking boxed type annotated not null next to Kotlin one of context parameters as no twins`() {
+        // the context parameter makes another signature, so neither is told by its JVM signature (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullBoxedJavaPutContextJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullBoxedJavaPutContextJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNotNullBoxedPut
+            open fun put(arg0: Int): String
+            // inherited from com.xemantic.kotlin.introspection.test.ContextPrimitivePut
+            context(c: String) fun put(key: Int): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking primitive type next to Java one taking boxed type`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.PrimitiveBoxedJavaPutJoin.put") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.PrimitiveBoxedJavaPutJoin.put [page 1/1]
@@ -26967,13 +26979,25 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should tell deprecated internal abstract members which concrete subclass has to implement of their own parts`() {
-        // the note tells neither the deprecation, nor the visibility, and a var as a var (#364)
+    fun `should tell deprecated internal abstract members which no subclass outside its module can implement of their own parts`() {
+        // the note tells no deprecation, the member as internal abstract, and a var as a var (#364, #390)
         resolver.resolve("com.xemantic.kotlin.introspection.test.InternalAbstractNotesBase") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InternalAbstractNotesBase [page 1/1]
             abstract class InternalAbstractNotesBase {
-                // must implement internal: fun dep(): String
-                // must implement internal: var count: Int
+                // cannot be subclassed outside its module: internal abstract fun dep(): String
+                // cannot be subclassed outside its module: internal abstract var count: Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell internal abstract member of other module next to public member of its signature not overriding it`() {
+        // ia() is no override of the ia$<module>() of the other module, the call through the superclass failing (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.PlainOverOtherModuleInternal") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.PlainOverOtherModuleInternal [page 1/1]
+            abstract class PlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase {
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
+                fun ia(): String
             }
         """.trimIndent()
     }
@@ -27016,6 +27040,138 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve property of protected setter of internal supertype exposed by class with note on line of declaration`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalExposedProtectedSetterExposing.p") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalExposedProtectedSetterExposing.p [page 1/1]
+            var p: Int // declared by internal com.xemantic.kotlin.introspection.test.InternalExposedProtectedSetter
+                protected set
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve property of body of internal interface joined by Java class with abstract getter of its superclass as open`() {
+        // kotlinc 2.4.21 reads the property, implemented, not the getter, x.getPd() an unresolved reference (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pd") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pd [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersInternalProperties
+            open val pd: Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not resolve abstract getter of Java superclass joined with property of internal interface by its name`() {
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.getPd") == null)
+    }
+
+    @Test
+    fun `should not resolve abstract setter of Java superclass joined with var of internal interface by its name`() {
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.setVd") == null)
+    }
+
+    @Test
+    fun `should resolve var of body of internal interface joined by Java class with abstract accessors of its superclass as open`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.vd") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.vd [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersInternalProperties
+            open var vd: Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve abstract property of internal interface joined by Java class with abstract getter of its superclass as abstract`() {
+        // kotlinc 2.4.21: "does not implement abstract base class member: val pa: Int"
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pa") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pa [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersInternalProperties
+            abstract val pa: Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve property of internal interface joined by Java class with final getter of its superclass as final`() {
+        // kotlinc 2.4.21: "'pf' in 'JavaJoiningGettersInternalProperties' is final and cannot be overridden"
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pf") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoiningGettersInternalPropertiesSub.pf [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoiningGettersInternalProperties
+            val pf: Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve getter of Java superclass next to private property of interface of Java class by its name`() {
+        // a private property joins nothing, kotlinc calls x.getPd() (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningGettersPrivatePropertySub.getPd") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaJoiningGettersPrivatePropertySub.getPd [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoinedGetters
+            // also property: val pd
+            abstract fun getPd(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve getter of Java superclass next to property of interface joined by Kotlin class by its name`() {
+        // kotlinc calls x.getPd() of a Kotlin class joining them, unlike of a Java one (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinJoiningGetters.getPd") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KotlinJoiningGetters.getPd [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaJoinedGetters
+            abstract fun getPd(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve property of internal interface joined by Kotlin class with getter of Java superclass as its own`() {
+        // kotlinc reads both x.pd and x.getPd() (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinJoiningGettersInternalProperty.pd") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.KotlinJoiningGettersInternalProperty.pd [page 1/1]
+            open val pd: Int // declared by internal com.xemantic.kotlin.introspection.test.InternalKotlinJoinedProperty
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not resolve property of internal interface joined by Java class with package-private getter of another package`() {
+        // kotlinc 2.4.21: "cannot access 'val pd': it is package-private" (#390)
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoiningPackagePrivateGettersInternalPropertySub.pd") == null)
+    }
+
+    @Test
+    fun `should resolve member of package-private Java class extended by internal class as inherited from public Java subclass`() {
+        // the internal class is public on the JVM, but the user code cannot name it (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaExtendingInternalOverPackagePrivateSub.f") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaExtendingInternalOverPackagePrivateSub.f [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaExtendingInternalOverPackagePrivate
+            open fun f(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve abstract member declared again by Java interface over body of internal interface`() {
+        // kotlinc 2.4.21: "does not implement abstract member: fun g(): Int", the int g() of the Java interface wins (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.g") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.g [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ReabstractedFace
+            fun g(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of default of Java interface over body of internal interface as open`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.f") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.f [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ReabstractedFace
+            open fun f(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of body of internal interface not declared again by Java interface as open`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.h") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaReabstractedInternalDefaultsSub.h [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ReabstractedFace
+            open fun h(): Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve members of supertype deprecated as hidden exposed by class as its own`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenExposedMembersExposing.f") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.HiddenExposedMembersExposing.f [page 1/1]
@@ -27039,7 +27195,7 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.HiddenAbstractMemberBase [page 1/1]
             abstract class HiddenAbstractMemberBase {
                 // must implement hidden: fun hid(x: Int): Int
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
                 abstract fun visible(): Int
             }
         """.trimIndent()
@@ -27051,8 +27207,120 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.HiddenAbstractMemberSub [page 1/1]
             abstract class HiddenAbstractMemberSub : HiddenAbstractMemberBase {
                 // must implement hidden: fun hid(x: Int): Int
-                // must implement internal: fun ia(): String
+                // cannot be subclassed outside its module: internal abstract fun ia(): String
             }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overload collapsing with default of interface joined with another supertype`() {
+        // kotlinc 2.4.21 merges h(t: T) given List<String> with the default h(t: List<String>) at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsJoin [page 1/1]
+            abstract class HiddenCollapsedOverloadsJoin : HiddenCollapsedOverloadsMid, HiddenCollapsedOverloadsSide
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload collapsing with default of interface along single path`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenCollapsedOverloadsSub [page 1/1]
+            abstract class HiddenCollapsedOverloadsSub : HiddenCollapsedOverloadsMid {
+                // must implement hidden: fun h(t: List<String>): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by body of class overriding one of them joined with another supertype`() {
+        // kotlinc 2.4.21 merges h(t: T) given String with h(t: String) at the join, the body of h(t: X) implementing both (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadBodyJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadBodyJoin [page 1/1]
+            abstract class HiddenOverloadBodyJoin : HiddenOverloadBodyMid<String>, HiddenStringFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload not implemented by body of class overriding other one along single path`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadBodySub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadBodySub [page 1/1]
+            abstract class HiddenOverloadBodySub : HiddenOverloadBodyMid<String> {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by body of class overriding abstract one of class joined with another supertype`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the body of h(t: X) implementing h(t: X) declared abstract above it (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReimplementedOverloadJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReimplementedOverloadJoin [page 1/1]
+            abstract class HiddenReimplementedOverloadJoin : HiddenReimplementedOverloadMid<String>, HiddenStringFace
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden overload declared abstract by class joined with another supertype`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReabstractedOverloadJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReabstractedOverloadJoin [page 1/1]
+            abstract class HiddenReabstractedOverloadJoin : HiddenReabstractedOverloadMid<String>, HiddenStringFace {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by default of Java interface overriding generic one at join`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the Java h(String) implementing both overloads at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenReabstractedJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenReabstractedJavaDefaultJoin [page 1/1]
+            abstract class HiddenReabstractedJavaDefaultJoin : HiddenGenericReabstracted<String>, HiddenStringFace, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverride
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell generic hidden member implemented by default of Java interface of another JVM signature`() {
+        // the Java h(String) overrides h(t: T) given String, `h(Object)`, as kotlinc 2.4.21 tells, though javac bridges none (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin [page 1/1]
+            abstract class HiddenGenericJavaDefaultJoin : HiddenGenericAbstract<String>, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell hidden member of default of Java interface declared abstract again by Java class`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") should {
+            have("// must implement hidden: fun h(t: MutableList<String>): String" in toString())
+        }
+    }
+
+    @Test
+    fun `should tell hidden member taking primitive type next to default of Java interface taking boxed one`() {
+        // kotlinc 2.4.21: "does not implement abstract member: fun h(t: Int): String", `h(Integer)` not implementing `h(I)` (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenIntJavaBoxedDefaultSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenIntJavaBoxedDefaultSub [page 1/1]
+            abstract class HiddenIntJavaBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultOverHiddenInt {
+                // must implement hidden: fun h(t: Int): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell generic hidden member declared abstract by class next to default of Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaDefaultBelowClass") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenJavaDefaultBelowClass [page 1/1]
+            abstract class HiddenJavaDefaultBelowClass : HiddenGenericAbstractStringClass, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract {
+                // must implement hidden: fun h(t: String): String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell hidden overloads implemented by default of Java interface joined with them`() {
+        // kotlinc 2.4.21 compiles a concrete subclass, the Java h(String) implementing both overloads at the join (#390)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenOverloadsJavaDefaultJoin") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenOverloadsJavaDefaultJoin [page 1/1]
+            abstract class HiddenOverloadsJavaDefaultJoin : HiddenAbstractOverloadsMid, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultFace
         """.trimIndent()
     }
 

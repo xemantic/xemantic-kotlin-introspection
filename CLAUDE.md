@@ -346,6 +346,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like every Java method overriding a Kotlin member taking a mutable collection was, see `reflectedClassName` —
   a member missing from a listing may be a conversion failing, not a rule of the listing.
 
+- A listing depends on what the same `KotlinIntrospector` resolved before it:
+  the `// must implement hidden: val p: …` note of a generic hidden property declared abstract again is listed after some classes and not after others,
+  like `s6.C` of a #390 sweep alone, after `s4.C s5.C`, and after `s5.C s4.C` — repeated runs in the same order give the same listings —
+  so compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
+
 - kotlinc compiling many probe files in one run reports the errors of the backend, like `inherited platform declarations clash`,
   only when no file of the run has an error of the frontend —
   compile the files which passed again, without the failing ones, until none of them fails.
@@ -372,6 +377,21 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - The sweep model counting the members rendered without a modifier as abstract can be right by accident:
   a visible member rendered abstract in place of the hidden one kotlinc demands — confirm a changed abstract count
   by overriding each candidate signature in a concrete subclass of its own.
+
+- A `var` of a Kotlin interface which a Java class joins with a getter of its Java superclass alone, or with accessors of two modalities,
+  makes every Kotlin subclass fail with `inherited platform declarations clash`, so such a shape is no fixture —
+  and so does a Kotlin class joining a Java getter with an abstract interface property itself, so only interface defaults make Kotlin-join fixtures.
+
+- kotlinc 2.4.21 compiles a concrete subclass, of another module, of a class with an internal abstract member when it declares a function of that signature without `override`,
+  like `fun ia(): String = ""` — `override fun ia()` is rejected (`has no access … so it cannot override it`), and leaving it out too (`inherits invisible abstract member`),
+  though the JVM method `ia$pmod()`, of the mangled name, stays abstract: a call through the base type fails with
+  `AbstractMethodError: … does not define or inherit an implementation of … ia$pmod()`.
+
+- Overloads of an interface collapsing once given a type argument, like `h(t: T)` given `List<String>` next to a default `h(t: List<String>)`,
+  stay two members along a single path, a concrete subclass failing with `does not implement abstract member`,
+  but kotlinc 2.4.21 merges them, the default implementing both, at a class joining another supertype of that signature,
+  even an unrelated abstract one — and not when the overloads are of a class, see `isImplementedByMergedDefault`.
+  Probe such overloads with and without a sibling supertype.
 
 - The class-file path of `bridgeSignatures` cannot be told from its reflection fallback by a test, like one of a class file too new for ASM:
   the bridges are read only for a reflected `Method`, so the declared methods of the class reflect, telling the same bridges,

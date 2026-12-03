@@ -122,6 +122,8 @@ dependencies {
     "otherDefaultModuleTestFixturesImplementation"(defaultModuleTestFixtures.output)
     // the isolated maps of keys of the Java classes compiled for Java 8, which tests put next to them
     "isolatedTestFixturesCompileOnly"(java8TestFixtures.output)
+    // a Kotlin module of its own, whose internal members a class of the isolated ones cannot override
+    "isolatedTestFixturesCompileOnly"(otherModuleTestFixtures.output)
 
     implementation(libs.kotlin.metadata.jvm)
     implementation(libs.kotlin.reflect)
