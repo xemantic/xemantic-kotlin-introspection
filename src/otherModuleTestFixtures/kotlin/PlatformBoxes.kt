@@ -46,6 +46,15 @@ interface PlatformPair<A, B>
 
 interface PlatformNullableAndNotNullPair<T> : PlatformPair<T?, T & Any>
 
+// taking its type parameter as definitely not nullable within a collection, an array, and a nested collection,
+// which a Java class and a Java interface give a platform type (#431)
+
+interface DefinitelyNotNullPut<T> {
+    fun put(t: List<T & Any>)
+    fun putAll(t: Array<T & Any>)
+    fun putNested(t: List<List<T & Any>>)
+}
+
 // a triple using its type parameter as definitely not nullable next to the type parameter itself,
 // which a Java interface of the test module gives as the platform type, like PlatformTriple<V!, V & Any, List<V!>>, see #423
 

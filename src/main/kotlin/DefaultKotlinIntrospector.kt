@@ -3816,7 +3816,13 @@ internal class DefaultKotlinIntrospector(
                     parameter.varargElementType == null && pickedParameters[index].varargElementType == null &&
                     (parameter.type.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME &&
                     (pickedType.classifier as? KmClassifier.Class)?.name == ARRAY_CLASS_NAME
-                types[parameter.type] = if (isOwnElement) pickedType.copy(arguments = parameter.type.arguments) else pickedType
+                // rendered as the platform elements kotlinc takes, see widenedParameterType
+                types[parameter.type] = if (!isOwnElement) pickedType else {
+                    pickedType.copy(arguments = parameter.type.arguments.map { argument ->
+                        val type = argument.type ?: return@map argument
+                        KmTypeProjection(argument.variance, type.copy().also { it.annotations += KmAnnotation(JAVA_PLATFORM_MARKER, emptyMap()) })
+                    })
+                }
             }
             val typed = function.function.withValueParameterTypes { types[it] ?: it }
             typed.valueParameters.forEachIndexed { index, parameter ->
@@ -3986,10 +3992,64 @@ internal class DefaultKotlinIntrospector(
         fun renderedMember(isInheritedByOpenClass: Boolean): Member {
             // the method of a Java class implementing the member, contributed first, is an operator for the compiler,
             // like a get(String), which a call like x[""] takes then, also when the Kotlin member is not declared as one
-            val member = operatorMember(effectiveMember)
+            val member = unwidenedAlongSeveralPaths(typedAsGroupFirst(operatorMember(effectiveMember)))
             val modality = (implementationModality ?: interfaceModality)?.takeUnless { it == member.modality } ?: return member
             val isRendered = modality == Modality.ABSTRACT || kmClass.kind != ClassKind.INTERFACE || isInheritedByOpenClass
             return if (isRendered) member.withModality(modality) else member
+        }
+
+        /**
+         * The [member] rendered without the widest types of the platform types of Java, see [widenedParameterType],
+         * when its class, or the one of a member merged with it, is reached along several paths, see [isReachedAlongSeveralPaths].
+         */
+        private fun unwidenedAlongSeveralPaths(member: Member): Member {
+            val function = member as? Member.Function ?: return member
+            // of a class reached along several paths, which may give it other type arguments, the rendering of before (#431),
+            // as kotlinc takes the ones of the first path, depth-first, which the walk of the supertypes does not tell,
+            // like the JI_G of `X : KMG_A, JCIG_A()`, given Array<String> by `KMG_A : JMid<Array<String>>`, of JMid<T> extends JI_G<T>,
+            // and String[] by `JCIG_A implements JI_G<String[]>`, walked first
+            val isWidened = function.function.valueParameters.any { parameter ->
+                (parameter.varargElementType ?: parameter.type).let { it.renderedParameterType() !== it }
+            }
+            if (!isWidened || !isReachedAlongSeveralPaths.value) return member
+            // also of the elements of a vararg
+            return Member.Function(function.function.withValueParameterTypes { it.withoutPlatformMarks() }, function.declaration)
+        }
+
+        /**
+         * The [member] taking, as rendered, the types of the first member of its group, see [groupFirst],
+         * where they are the same, but for the platform types of Java nested in them, rendered as the widest types kotlinc accepts,
+         * and for the projections the variances of the type parameters make redundant, see [withoutRedundantProjections],
+         * see [widenedParameterType], as the compiler merges the members around the first one (#431),
+         * like the `Array<String>?` given by a Kotlin class for the `T` of a Java interface, contributed before the `String[]`
+         * of a Java class, an `Array<(out) String!>!`, or the `String @NotNull []` of a Java interface, an `Array<(out) String>!`,
+         * contributed before the `String[]` of a Java class.
+         */
+        private fun typedAsGroupFirst(member: Member): Member {
+            val function = member as? Member.Function ?: return member
+            val first = (groupFirst?.takeUnless { it === this }?.effectiveMember as? Member.Function)?.function ?: return member
+            val parameters = function.function.valueParameters
+            val firstParameters = first.valueParameters
+            if (parameters.size != firstParameters.size) return member
+            val typed = parameters.indices.filter { index ->
+                val type = parameters[index].varargElementType ?: parameters[index].type
+                val firstType = firstParameters[index].varargElementType ?: firstParameters[index].type
+                (parameters[index].varargElementType == null) == (firstParameters[index].varargElementType == null) &&
+                    formatType(type.renderedParameterType()) != formatType(firstType.renderedParameterType()) &&
+                    type.withoutRedundantProjections().memberKeyType(emptyMap()) ==
+                    firstType.withoutRedundantProjections().memberKeyType(emptyMap())
+            }
+            if (typed.isEmpty()) return member
+            val renamed = function.function.withValueParameterTypes { it }
+            typed.forEach { index ->
+                val parameter = renamed.valueParameters[index]
+                if (parameter.varargElementType != null) {
+                    parameter.varargElementType = firstParameters[index].varargElementType
+                } else {
+                    parameter.type = firstParameters[index].type
+                }
+            }
+            return Member.Function(renamed, function.declaration)
         }
 
         /**
@@ -4137,6 +4197,13 @@ internal class DefaultKotlinIntrospector(
          * whose Kotlin members name the method of a Java class listed for it.
          */
         var groupFirst: InheritedCandidate? = null
+
+        /**
+         * Whether the class of the [member], or of the first member of its group, see [groupFirst], or one of their supertypes,
+         * or a class walked declaring a member of its name, is reached along several paths of the supertypes,
+         * see [unwidenedAlongSeveralPaths].
+         */
+        var isReachedAlongSeveralPaths: Lazy<Boolean> = lazyOf(false)
 
         // whether the member is a vararg of a type parameter as declared, like the vararg values: T of VarargAcceptor<T>
         val isTypeParameterVararg: Boolean
@@ -4822,7 +4889,9 @@ internal class DefaultKotlinIntrospector(
     private fun jvmTwinSignatures(inherited: List<InheritedCandidate>, typeParameterNames: Map<Int, String>): Map<InheritedCandidate, String> {
         if (inherited.size < 2) return emptyMap()
         val twins = IdentityHashMap<InheritedCandidate, String>()
-        inherited.filter { it.member is Member.Function }.groupBy { it.effectiveMember.twinSignature(typeParameterNames) }.values.forEach { group ->
+        inherited.filter { it.member is Member.Function }.groupBy {
+            it.renderedMember(isInheritedByOpenClass = false).twinSignature(typeParameterNames, isWidened = true)
+        }.values.forEach { group ->
             if (group.size < 2) return@forEach
             group.forEach { candidate ->
                 // or of the method of a Java class implementing the member, which it stands for, see javaTwin
@@ -4846,18 +4915,22 @@ internal class DefaultKotlinIntrospector(
 
     /**
      * The signature of this member as rendered, regardless of the names of its parameters, see [jvmTwinSignatures],
+     * of the widest types kotlinc accepts for the platform types of Java when [isWidened], see [widenedParameterType],
      * also of the elements of a vararg, like the `String?` of `vararg a: String?`, an `Array<out String?>`,
      * the type parameters of its class named by the [typeParameterNames], and its own ones by their positions,
      * or `null` of a property.
      */
     @OptIn(ExperimentalContextParameters::class)
-    private fun Member.twinSignature(typeParameterNames: Map<Int, String>): String? {
+    private fun Member.twinSignature(typeParameterNames: Map<Int, String>, isWidened: Boolean = false): String? {
         val function = (this as? Member.Function)?.function ?: return null
         val names = typeParameterNames + function.typeParameters.withIndex().associate { (index, it) -> it.id to "#$index" }
         return function.contextParameters.joinToString(",", "context(", ")") { it.type.memberKeyType(names) } +
             function.receiverParameterType?.memberKeyType(names).orEmpty() + "." + function.name +
             function.valueParameters.joinToString(",", "(", ")") { parameter ->
-                parameter.varargElementType?.let { "kotlin/Array<out ${it.memberKeyType(names)}>" } ?: parameter.type.memberKeyType(names)
+                // when isWidened, of the widest types kotlinc accepts for the platform types of Java, as rendered, see widenedParameterType
+                fun KmType.rendered() = if (isWidened) renderedParameterType() else this
+                parameter.varargElementType?.let { "kotlin/Array<out ${it.rendered().memberKeyType(names)}>" }
+                    ?: parameter.type.rendered().memberKeyType(names)
             }
     }
 
@@ -5845,9 +5918,6 @@ internal class DefaultKotlinIntrospector(
                     }
                     picked !== candidate && reached[picked.name] == isPickedPlatform
                 }
-        // the classes of the targets reached from the inheriting class, depth-first in the order of declaration
-        // of the direct supertypes, by the first path to each, by the positions among the direct supertypes,
-        // once passing a platform giver, and once not, not walked through
         // whether the class of the [target] name is reached along more than one path of the direct supertypes,
         // or the walk is too long to tell
         fun isReachedAlongSeveralPaths(target: String): Boolean {
@@ -5866,6 +5936,38 @@ internal class DefaultKotlinIntrospector(
             }
             return walk(kmClass.name)
         }
+        // whether the candidates may be given other type arguments along other paths, see InheritedCandidate.isReachedAlongSeveralPaths,
+        // also through the supertypes of their classes, whose members they may override, told of all the ones returned,
+        // also of the ones inherited through a class which is not part of the API, see withInheritedThroughApi
+        // by the names of the classes, told once the supertypes are walked
+        val severalPaths = HashMap<String, Boolean>()
+        fun isReachedAlongSeveralPathsAbove(name: String): Boolean {
+            val visited = HashSet<String>()
+            val pending = ArrayDeque(listOf(name))
+            while (pending.isNotEmpty()) {
+                val next = pending.removeFirst()
+                // but Any, a supertype of them all
+                if (next == ANY_CLASS_NAME || !visited.add(next)) continue
+                if (severalPaths.getOrPut(next) { isReachedAlongSeveralPaths(next) }) return true
+                pending += directSupertypes[next].orEmpty()
+            }
+            return false
+        }
+        fun List<InheritedCandidate>.markedAlongSeveralPaths(): List<InheritedCandidate> = onEach { candidate ->
+            candidate.isReachedAlongSeveralPaths = lazy(LazyThreadSafetyMode.NONE) {
+                isReachedAlongSeveralPathsAbove(candidate.name) ||
+                    candidate.groupFirst?.let { isReachedAlongSeveralPathsAbove(it.name) } == true ||
+                    // or of a class declaring a member of the name, which it may be merged with, also when no candidate,
+                    // like the JI_G of a Kotlin class below a Java subclass of `X : JIMG_A, KG_AN, JCG_AE()`, overridden on the JVM
+                    walkedDeclarations.any { (name, walkedClass) ->
+                        name != candidate.name && walkedClass.kmClass?.functions?.any { it.name == memberName } == true &&
+                            severalPaths.getOrPut(name) { isReachedAlongSeveralPaths(name) }
+                    }
+            }
+        }
+        // the classes of the targets reached from the inheriting class, depth-first in the order of declaration
+        // of the direct supertypes, by the first path to each, by the positions among the direct supertypes,
+        // once passing a platform giver, and once not, not walked through
         fun reaches(targets: Set<String>): List<Reach> {
             val reaches = ArrayList<Reach>()
             val visited = HashSet<Pair<String, Boolean>>()
@@ -7216,7 +7318,7 @@ internal class DefaultKotlinIntrospector(
         }
         if (candidates.none { it.isHidden }) {
             return withInheritedThroughApi(listed(notOverridden, isContributionOrdered = true).withoutCalledInstead())
-                .namedByKotlinMembers().withContributedOperators()
+                .namedByKotlinMembers().withContributedOperators().markedAlongSeveralPaths()
         }
         val candidatesByClass = candidates.groupBy { it.name }
         val contributions = HashMap<Pair<String, InheritedCandidate>, List<InheritedCandidate>>()
@@ -7290,7 +7392,7 @@ internal class DefaultKotlinIntrospector(
                 }
                 .withoutCalledInstead(),
             isPickedOverHidden = { candidate -> contribution(kmClass.name, candidate).singleOrNull() === candidate }
-        ).namedByKotlinMembers().withContributedOperators()
+        ).namedByKotlinMembers().withContributedOperators().markedAlongSeveralPaths()
     }
 
     /**
@@ -7623,6 +7725,32 @@ internal class DefaultKotlinIntrospector(
             if (metadataName != null && metadataName != jvmName) type.classifier = KmClassifier.Class(metadataName)
         }
     }
+
+    /**
+     * This type of a value parameter as rendered, of the widest types kotlinc accepts for the platform types of Java,
+     * see [widenedParameterType], widening the elements of a collection of a final class of no type arguments, an array,
+     * or a type parameter, only (#431).
+     */
+    private fun KmType.renderedParameterType(): KmType = widenedParameterType { element ->
+        when (val classifier = element.classifier) {
+            is KmClassifier.TypeParameter -> true
+            // but of type arguments, whose subtypes, like the Class<out Int> of Class<out Number>, kotlinc rejects in a mutable collection,
+            // unlike an array, of its own (out)
+            is KmClassifier.Class -> (element.arguments.isEmpty() || classifier.name == "kotlin/Array") && finalClasses.getOrPut(classifier.name) {
+                val declarations = classDeclarations(classifier.name)
+                declarations?.kmClass?.let { it.modality == Modality.FINAL && it.kind != ClassKind.INTERFACE }
+                    // or a Java class, of no metadata, final, like java.util.UUID, or a record, or an enum class, also of constant bodies
+                    ?: declarations?.clazz?.let { clazz ->
+                        reflectedValue(default = false) { (Modifier.isFinal(clazz.modifiers) || clazz.isEnum) && !clazz.isInterface }
+                    }
+                    ?: false
+            }
+            else -> false
+        }
+    }
+
+    // whether each class, by its name, is final, see renderedParameterType
+    private val finalClasses = ConcurrentHashMap<String, Boolean>()
 
     /**
      * The declarations of the supertype named like `java/util/ArrayList`, whose members a class inherits, see [inheritedMembers]:
@@ -15647,8 +15775,9 @@ internal class DefaultKotlinIntrospector(
         +prefix
         +escapeIdentifier(parameter.name)
         +": "
-        // a vararg parameter is typed as an array, like Array<out T>, while its element type is rendered
-        +formatType(parameter.varargElementType ?: parameter.type, contextPackage, typeParameters)
+        // a vararg parameter is typed as an array, like Array<out T>, while its element type is rendered,
+        // as the widest type kotlinc accepts for the platform types of Java nested in it, see widenedParameterType
+        +formatType((parameter.varargElementType ?: parameter.type).renderedParameterType(), contextPackage, typeParameters)
         if (parameter.declaresDefaultValue || hasDefaultValue) {
             +" = "
             +(defaultValue() ?: DEFAULT_VALUE_MARKER)
@@ -17857,7 +17986,7 @@ private fun objectWildcardsOf(signature: String): Map<String, Set<List<Int>>> {
 private val IGNORING_SIGNATURE_VISITOR = object : SignatureVisitor(Opcodes.ASM9) {}
 
 // the marker of a Java array of the signature of a Java class, see javaSignatureType, never rendered
-private const val JAVA_ARRAY_MARKER = "com/xemantic/kotlin/introspection/JavaArray"
+internal const val JAVA_ARRAY_MARKER = "com/xemantic/kotlin/introspection/JavaArray"
 
 private const val ARRAY_CLASS_NAME = "kotlin/Array"
 

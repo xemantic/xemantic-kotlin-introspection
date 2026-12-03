@@ -2942,3 +2942,36 @@ abstract class RenamingInternalIntPutSub : com.xemantic.kotlin.introspection.oth
 
 abstract class JavaNestedImplementingPackagePrivateInternalFaceSub :
     com.xemantic.kotlin.introspection.test.other.JavaNestedImplementingPackagePrivateInternalFace.Impl()
+
+// The arrays and collections of platform elements a Java method takes, rendered as the widest type kotlinc accepts (#431)
+abstract class JavaPlatformElementParametersSub : com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters()
+
+// A Java array of elements annotated not null of a Java interface, declared before a Java array of platform elements,
+// whose types kotlinc takes (#431)
+abstract class NotNullElementArrayInterfaceJavaArrayJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullElementArrayAcceptInterface,
+    com.xemantic.kotlin.introspection.test.other.JavaStringArrayAcceptor()
+
+// A Java interface reached along two paths, given Array<String> by Kotlin along the first one, and String[] by Java along the other (#431)
+interface StringArrayTypedAllAcceptorMid : com.xemantic.kotlin.introspection.test.other.JavaTypedAllAcceptorMidInterface<Array<String>>
+
+abstract class StringArrayTypedAllAcceptorMidJavaStringArrayJoin :
+    StringArrayTypedAllAcceptorMid, com.xemantic.kotlin.introspection.test.other.JavaStringArrayTypedAllAcceptorInterface
+
+// An internal interface of another module given its type argument by Kotlin along the first path, through a Java interface,
+// and by Java along the other one (#431)
+interface InternalTypedArrayMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<Array<String>>
+
+abstract class InternalTypedArrayMidJavaStringArrayJoin :
+    InternalTypedArrayMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedStringArrayAcceptor
+
+interface InternalTypedListMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<List<Int>>
+
+abstract class InternalTypedListMidJavaIntegerListJoin :
+    InternalTypedListMid, com.xemantic.kotlin.introspection.test.other.JavaInternalTypedIntegerListAcceptor
+
+// A type parameter used as definitely not nullable within a collection, given a platform type by Java, no platform type there (#431)
+abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPut()
+
+abstract class JavaIntegerDefinitelyNotNullPutImplementation :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface

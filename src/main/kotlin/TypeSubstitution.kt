@@ -18,6 +18,7 @@
 
 package com.xemantic.kotlin.introspection
 
+import kotlin.metadata.KmAnnotation
 import kotlin.metadata.KmClassifier
 import kotlin.metadata.KmFunction
 import kotlin.metadata.KmProperty
@@ -86,6 +87,10 @@ internal fun KmType.substituted(substitution: Map<Int, KmType>): KmType {
             // or V & Any of V! & Any, no longer flexible, but for what its markers tell, like the mutability of (Mutable)List<V!>,
             // whose type arguments stay platform types
             if (isDefinitelyNonNull) type.flexibleTypeUpperBound = null
+            // and of either nullability no longer, like the Integer a Java class gives for the T of List<T & Any>, see JAVA_PLATFORM_MARKER
+            if (isDefinitelyNonNull) type.annotations.removeAll { it.className == JAVA_PLATFORM_MARKER }
+            // a platform type nested in a value parameter of Java stays one, like the String! of T[] given String, see JAVA_PLATFORM_MARKER
+            if (isJavaPlatform && !isDefinitelyNonNull && !type.isJavaPlatform) type.annotations += KmAnnotation(JAVA_PLATFORM_MARKER, emptyMap())
         }
     }
     val arguments = arguments.map { projection ->

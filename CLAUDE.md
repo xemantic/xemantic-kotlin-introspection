@@ -393,6 +393,20 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 
+- kotlinc resolves an overload by the lower bound of a flexible type:
+  `go(arrayOf(""))` picks the `Array<(out) String>!` of a Java `String @NotNull []` over a Kotlin `Array<String>?`,
+  though the widest rendering of the former, `Array<out String?>`, listed since #431, is no subtype of the latter.
+  So a sweep judge resolving the listed types as Kotlin types predicts ambiguities kotlinc does not report; count such rows apart.
+
+- A value of a declared read-only type does not tell what a Java collection parameter takes:
+  kotlinc rejects a mutable collection of a subtype of the element, or of an array of other elements (`Java type mismatch … Use explicit cast`),
+  like a `MutableList<Int>` for a `List<Object>`, or a `MutableList<Array<String>>` for a `List<@Nullable String[]>`.
+  Probe mutable values too, see `renderedParameterType`.
+
+- kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array:
+  `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`, while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]`.
+  Tell a Java array by the Java types, see `markJavaPlatformTypes`.
+
 - kotlinc takes a Kotlin class file found by another name than its metadata name as a class of its own, with its members:
   a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
   fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
