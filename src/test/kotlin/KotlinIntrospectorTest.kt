@@ -852,6 +852,49 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint function of companion object of enum class taking context parameter of signature of generated one as called on companion object`() {
+        // with("") { EnumWithContextCompanionValueOf.valueOf("A") } calls the generated one too, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithContextCompanionValueOf.valueOf") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithContextCompanionValueOf.valueOf [page 1/1]
+            /* called as EnumWithContextCompanionValueOf.valueOf(…) */ fun valueOf(value: String): EnumWithContextCompanionValueOf
+            companion object {
+                /* called as EnumWithContextCompanionValueOf.Companion.valueOf(…) */ context(prefix: String) fun valueOf(value: String): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension valueOf on supertype of companion object of enum class as called on companion object`() {
+        // EnumWithExtendedCompanion.valueOf("A") calls the generated one, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.valueOf") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.valueOf [page 1/1]
+            /* called as EnumWithExtendedCompanion.valueOf(…) */ fun valueOf(value: String): EnumWithExtendedCompanion
+            // from com.xemantic.kotlin.introspection.test
+            /* called as EnumWithExtendedCompanion.Companion.valueOf(…) */ fun EnumCompanionSupertype.valueOf(value: String): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension values on supertype of companion object of enum class as called on companion object`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.values") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.values [page 1/1]
+            /* called as EnumWithExtendedCompanion.values() */ fun values(): Array<EnumWithExtendedCompanion>
+            // from com.xemantic.kotlin.introspection.test
+            /* called as EnumWithExtendedCompanion.Companion.values() */ fun EnumCompanionSupertype.values(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension property entries on supertype of companion object of enum class as called on companion object`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.entries") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithExtendedCompanion.entries [page 1/1]
+            /* called as EnumWithExtendedCompanion.entries */ val entries: EnumEntries<EnumWithExtendedCompanion>
+            // from com.xemantic.kotlin.introspection.test
+            /* called as EnumWithExtendedCompanion.Companion.entries */ val EnumCompanionSupertype.entries: Int
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not resolve unknown member of enum class`() {
         assert(resolver.resolve("com.xemantic.kotlin.introspection.test.EnumTestClass.FOURTH") == null)
     }
@@ -1399,7 +1442,7 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve extension of supertype of companion object next to member of other parameter names`() {
-        // UnshadowingCompanionHolder.named(y = 1) calls the extension
+        // UnshadowingCompanionHolder.named(y = 1) calls the extension, while UnshadowingCompanionHolder.named(1) the member, see #443
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.UnshadowingCompanionHolder.named"
         ) sameAsKotlin """
@@ -1408,7 +1451,7 @@ class KotlinIntrospectorTest {
                 fun named(x: Int): Int
             }
             // from com.xemantic.kotlin.introspection.test
-            /* called as UnshadowingCompanionHolder.named(…) */ fun UnshadowedSupertype.named(y: Int): Int
+            /* called as UnshadowingCompanionHolder.named(y = …) */ fun UnshadowedSupertype.named(y: Int): Int
         """.trimIndent()
     }
 
@@ -3014,6 +3057,76 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint operator extension component27 on supertype of companion object as called by destructuring of 27 variables`() {
+        // ManyComponentsCompanionHolder.component27() calls the member, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.ManyComponentsCompanionHolder.component27") should {
+            have(
+                toString().lines().last() == "/* called as val (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, c27) = " +
+                    "ManyComponentsCompanionHolder */ operator fun ManyComponentsCompanionSupertype.component27(): String"
+            )
+        }
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has no operators hasNext and next`() {
+        // for (x in NoOperatorIteratorCompanionHolder) does not compile, and NoOperatorIteratorCompanionHolder.iterator() calls the member, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NoOperatorIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NoOperatorIteratorCompanionHolder.iterator [page 1/1]
+            companion object : NoOperatorIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension iterator whose iterator has no operators hasNext and next as called by its name`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NoOperatorIteratorLoneHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NoOperatorIteratorLoneHolder.iterator [page 1/1]
+            // from com.xemantic.kotlin.introspection.test
+            /* called as NoOperatorIteratorLoneHolder.iterator() */ operator fun NoOperatorIteratorCompanionSupertype.iterator(): NoOperatorIterator
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension on supertype of companion object as called by named arguments next to member of other parameter names`() {
+        // RenamedParameterCompanionHolder.f(1) calls the member, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.f") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.f [page 1/1]
+            companion object : RenamedParameterCompanionSupertype {
+                fun f(other: Int): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as RenamedParameterCompanionHolder.f(x = …) */ fun RenamedParameterCompanionSupertype.f(x: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension on supertype of companion object as called as operator next to member of other parameter names`() {
+        // RenamedParameterCompanionHolder.plus(1) calls the member, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.plus") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.plus [page 1/1]
+            companion object : RenamedParameterCompanionSupertype {
+                fun plus(other: Int): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as RenamedParameterCompanionHolder + … */ operator fun RenamedParameterCompanionSupertype.plus(x: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension getValue on supertype of companion object as called by delegated property next to member which is no operator`() {
+        // RenamedParameterCompanionHolder.getValue(null, ::p) calls the member, only val p by RenamedParameterCompanionHolder the extension, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.getValue") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.RenamedParameterCompanionHolder.getValue [page 1/1]
+            companion object : RenamedParameterCompanionSupertype {
+                fun getValue(thisRef: Any?, property: KProperty<*>): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as val x by RenamedParameterCompanionHolder */ operator fun RenamedParameterCompanionSupertype.getValue(thisRef: Any?, property: KProperty<*>): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve companion object member without operator extension inc, as it has no operator form on class name`() {
         // the name of a class cannot be assigned, so OperatorCompanionHolder++ does not compile, and OperatorCompanionHolder.inc() calls the member:
         // no call reaches the extension
@@ -3388,6 +3501,17 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.SuspendTypeArgumentShadowing.run [page 1/1]
             fun run(x: suspend () -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking type which suspend function type is stored as with extension taking suspend function type`() {
+        // continuationShadowing.run(task) of task: suspend () -> Unit calls the extension, see #443
+        resolver.resolve("com.xemantic.kotlin.introspection.test.ContinuationShadowing.run") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.ContinuationShadowing.run [page 1/1]
+            fun run(x: (Continuation<Unit>) -> Any?): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun ContinuationShadowedSupertype.run(x: suspend () -> Unit): Int
         """.trimIndent()
     }
 

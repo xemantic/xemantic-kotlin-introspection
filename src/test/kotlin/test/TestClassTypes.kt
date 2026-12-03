@@ -139,6 +139,35 @@ enum class EnumWithInheritingCompanion {
     companion object : EnumCompanionBase
 }
 
+// a companion object member of the signature of the generated valueOf, taking a context parameter, see #443,
+// called only as EnumWithContextCompanionValueOf.Companion.valueOf("A"),
+// as also with("") { EnumWithContextCompanionValueOf.valueOf("A") } calls the generated one
+enum class EnumWithContextCompanionValueOf {
+    A;
+
+    companion object {
+        context(prefix: String)
+        fun valueOf(value: String): Int = (prefix + value).length
+    }
+}
+
+// extensions on the supertype of a companion object named like the generated members, see #443,
+// called only as EnumWithExtendedCompanion.Companion.valueOf("A"), .values(), or .entries,
+// as EnumWithExtendedCompanion.valueOf("A") calls the generated one
+interface EnumCompanionSupertype
+
+enum class EnumWithExtendedCompanion {
+    A;
+
+    companion object : EnumCompanionSupertype
+}
+
+fun EnumCompanionSupertype.valueOf(value: String): Int = value.length
+
+fun EnumCompanionSupertype.values(): Int = 0
+
+val EnumCompanionSupertype.entries: Int get() = 0
+
 // Annotation class
 annotation class AnnotationTestClass(
     val message: String = ""

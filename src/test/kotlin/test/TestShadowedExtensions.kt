@@ -37,9 +37,11 @@ import com.xemantic.kotlin.introspection.test.other.JavaStringSupplier
 import com.xemantic.kotlin.introspection.test.other.JavaStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaSyntheticShadowingBase
 import com.xemantic.kotlin.introspection.test.other.JavaTwoMethodTask
+import kotlin.coroutines.Continuation
 import kotlin.reflect.KCallable
 import kotlin.reflect.KFunction
 import kotlin.reflect.KFunction1
+import kotlin.reflect.KProperty
 import kotlin.reflect.KSuspendFunction0
 import kotlin.reflect.KSuspendFunction1
 
@@ -1324,6 +1326,16 @@ fun SuspendTypeArgumentShadowedSupertype.each(x: List<suspend () -> Unit>): Int 
 
 fun SuspendTypeArgumentShadowedSupertype.run(x: KSuspendFunction0<Unit>): Int = 1
 
+// a member taking the type which the metadata stores a suspend function type as, see #443,
+// next to an extension taking the suspend function type, which continuationShadowing.run(task) of task: suspend () -> Unit calls
+interface ContinuationShadowedSupertype
+
+class ContinuationShadowing : ContinuationShadowedSupertype {
+    fun run(x: (Continuation<Unit>) -> Any?): Int = 0
+}
+
+fun ContinuationShadowedSupertype.run(x: suspend () -> Unit): Int = 1
+
 operator fun OperatorCompanionSupertype.plus(other: Int): Int = 1
 
 operator fun OperatorCompanionSupertype.minus(other: Int): Int = 1
@@ -1370,6 +1382,88 @@ class LoneComponentCompanionHolder {
 }
 
 operator fun LoneComponentCompanionSupertype.component2(): String = ""
+
+// an operator extension component27 on the supertype of a companion object of the operators component1 to component26,
+// next to its member component27 which is no operator, called only by a destructuring of 27 variables, see #443
+interface ManyComponentsCompanionSupertype
+
+class ManyComponentsCompanionHolder {
+    companion object : ManyComponentsCompanionSupertype {
+        operator fun component1(): Int = 0
+        operator fun component2(): Int = 0
+        operator fun component3(): Int = 0
+        operator fun component4(): Int = 0
+        operator fun component5(): Int = 0
+        operator fun component6(): Int = 0
+        operator fun component7(): Int = 0
+        operator fun component8(): Int = 0
+        operator fun component9(): Int = 0
+        operator fun component10(): Int = 0
+        operator fun component11(): Int = 0
+        operator fun component12(): Int = 0
+        operator fun component13(): Int = 0
+        operator fun component14(): Int = 0
+        operator fun component15(): Int = 0
+        operator fun component16(): Int = 0
+        operator fun component17(): Int = 0
+        operator fun component18(): Int = 0
+        operator fun component19(): Int = 0
+        operator fun component20(): Int = 0
+        operator fun component21(): Int = 0
+        operator fun component22(): Int = 0
+        operator fun component23(): Int = 0
+        operator fun component24(): Int = 0
+        operator fun component25(): Int = 0
+        operator fun component26(): Int = 0
+        fun component27(): Int = 0
+    }
+}
+
+operator fun ManyComponentsCompanionSupertype.component27(): String = ""
+
+// an operator extension iterator on the supertype of a companion object, returning a type of hasNext and next which are no operators,
+// so that for (x in NoOperatorIteratorCompanionHolder) does not compile, see #443:
+// next to a member iterator, which NoOperatorIteratorCompanionHolder.iterator() calls, no call reaches the extension,
+// while NoOperatorIteratorLoneHolder.iterator() calls it
+interface NoOperatorIteratorCompanionSupertype
+
+class NoOperatorIterator {
+    fun hasNext(): Boolean = false
+    fun next(): Int = 0
+}
+
+class NoOperatorIteratorCompanionHolder {
+    companion object : NoOperatorIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+class NoOperatorIteratorLoneHolder {
+    companion object : NoOperatorIteratorCompanionSupertype
+}
+
+operator fun NoOperatorIteratorCompanionSupertype.iterator(): NoOperatorIterator = NoOperatorIterator()
+
+// extensions on the supertype of a companion object next to its members of other parameter names, see #443,
+// which a call giving the arguments by position reaches, like RenamedParameterCompanionHolder.f(1),
+// while RenamedParameterCompanionHolder.f(x = 1) calls the extension, as RenamedParameterCompanionHolder + 1 calls the operator one,
+// and next to a getValue which is no operator, called for RenamedParameterCompanionHolder.getValue(null, ::p),
+// only val p by RenamedParameterCompanionHolder calling the extension
+interface RenamedParameterCompanionSupertype
+
+class RenamedParameterCompanionHolder {
+    companion object : RenamedParameterCompanionSupertype {
+        fun f(other: Int): Int = 0
+        fun plus(other: Int): Int = 0
+        fun getValue(thisRef: Any?, property: KProperty<*>): Int = 0
+    }
+}
+
+fun RenamedParameterCompanionSupertype.f(x: Int): String = ""
+
+operator fun RenamedParameterCompanionSupertype.plus(x: Int): String = ""
+
+operator fun RenamedParameterCompanionSupertype.getValue(thisRef: Any?, property: KProperty<*>): String = ""
 
 // infix operator extensions on the supertype of a companion object, next to its members of their names:
 // next to an operator which is not infix, also an inherited one, only InfixOperatorNextToOperatorHolder plus 1 calls the extension,
