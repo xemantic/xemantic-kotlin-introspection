@@ -1701,6 +1701,24 @@ abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplier :
 abstract class InheritedJavaFunctionImplementationDiamondWithNullableMemberSubclass :
     InheritedJavaFunctionImplementationDiamondWithNullableMember()
 
+// and so does a subclass of it, both members (#429)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass :
+    InheritedJavaFunctionImplementationDiamondNullableStringApplier()
+
+// the join of the Function named first has the same one member, taking no null (#429)
+abstract class InheritedFunctionJavaImplementationDiamond :
+    java.util.function.Function<String, String>,
+    com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below merges with a Kotlin member taking no null either (#429)
+abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
+    InheritedFunctionJavaImplementationDiamond(), CharSequenceApplier
+
+// while the one member of the join of the Function given nullable type arguments takes null,
+// kept apart from the Kotlin member taking no null (#429)
+abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
+    InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
+
 interface TypeApplier<T> {
     fun apply(x: T): T
 }
@@ -1740,6 +1758,14 @@ abstract class InheritedJavaFunctionImplementationApplierNullableMemberJoin :
     NullableStringApplier
 
 interface StringFunction : java.util.function.Function<String, String>
+
+// the join of the Function reached through a Kotlin interface named first, of the same one member (#429)
+abstract class StringFunctionJavaImplementationJoin :
+    StringFunction, com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation<String>()
+
+// which a class below keeps apart from the apply(x: String?), abstract (#429)
+abstract class StringFunctionJavaImplementationJoinNullableStringApplier :
+    StringFunctionJavaImplementationJoin(), NullableStringApplier
 
 // the same join of the Function reached through a Kotlin interface passing it on (#397)
 abstract class InheritedJavaFunctionImplementationStringFunctionWithNullableMember :
@@ -3058,3 +3084,40 @@ abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.int
 
 abstract class JavaIntegerDefinitelyNotNullPutImplementation :
     com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface
+
+interface NullableStringListTaker {
+    fun take(a: List<String?>): String?
+}
+
+// a Java interface given a nullable type argument, joined with its Java implementation, taking it within a List,
+// which stays a platform type
+abstract class JavaListTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTaker<String?>,
+    com.xemantic.kotlin.introspection.test.other.JavaTypeListTakerImplementation<String?>()
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NullableStringListTakerJavaListTakerImplementationJoin :
+    NullableStringListTaker, JavaListTakerImplementationJoin()
+
+interface NotNullKeyNullableValueTaker {
+    fun take(key: String, value: String?): String?
+}
+
+// a Java interface given another nullability per type parameter, joined with its Java implementation,
+// taking the String given for its K as a platform type
+abstract class JavaKeyValueTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation<String, String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// merged with the Kotlin member named before the join, of the one member kotlinc implements (#429)
+abstract class NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin :
+    NotNullKeyNullableValueTaker, JavaKeyValueTakerImplementationJoin()
+
+abstract class JavaStringKeyValueTakerJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
+
+// and so is the one of the join of a Java class giving the types itself (#429)
+abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
+    NotNullKeyNullableValueTaker, JavaStringKeyValueTakerJoin()
+

@@ -10213,12 +10213,122 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve nullable Kotlin member named below join of Java implementation with its interface declared again`() {
         // kotlinc keeps the apply(x: String?) of the Kotlin interface apart from the one member of the join, so that apply(null) compiles,
-        // while the Java method does not take the types of the Function, as it would next to the Kotlin interface named by the join (#397)
+        // abstract, next to the apply of the Java class taking the types of the Function, as for the join itself (#397, #429)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplier.apply"
-        ) should {
-            have(lines().any { it.endsWith("fun apply(x: String?): String?") })
-        }
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplier.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
+            fun apply(x: String?): String?
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve members of subclass of class naming nullable Kotlin member below join of Java implementation with its interface`() {
+        // both members of its single supertype (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaFunctionImplementationDiamondNullableStringApplierSubclass.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
+            fun apply(x: String?): String?
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of join of interface with Java implementation of it declared after`() {
+        // one member of the types of the Function, as when the Java class is named first (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedFunctionJavaImplementationDiamond.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedFunctionJavaImplementationDiamond.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve nullable Kotlin member named below join of Kotlin interface passing Function on with Java implementation declared after`() {
+        // the join of the Function reached through an interface named before the Java class has the same one member,
+        // kept apart from the apply(x: String?), abstract (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.StringFunctionJavaImplementationJoinNullableStringApplier.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StringFunctionJavaImplementationJoinNullableStringApplier.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringApplier
+            fun apply(x: String?): String?
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named before join of Java interface given nullable type argument within List with its implementation`() {
+        // the List<T> of the Java method stays a platform type, so that the join tells nothing of its nullability:
+        // one member, implemented, rejecting take(null) (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NullableStringListTakerJavaListTakerImplementationJoin.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableStringListTakerJavaListTakerImplementationJoin.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NullableStringListTaker
+            open fun take(a: List<String?>): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named before join of Java interface given another nullability per type parameter with its implementation`() {
+        // the String given for the K of the Java interface stays a platform type, so that the join tells nothing of its nullability:
+        // one member, implemented, rejecting take(null, "") (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
+            open fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named before join of Java interface given another nullability per type parameter with Java class giving the types`() {
+        // the same one member (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
+            open fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named below join of interface with Java implementation of it declared after`() {
+        // the join has one member of the types of the Function, whatever the order of its supertypes, merged with the apply(x: String)
+        // of the Kotlin interface, so that apply(null) does not compile (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedFunctionJavaImplementationDiamondCharSequenceApplier.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedFunctionJavaImplementationDiamondCharSequenceApplier.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve not nullable Kotlin member named below join of Java implementation with its interface given nullable type arguments`() {
+        // the one member of the join takes null, kept apart from the apply(x: String) of the Kotlin interface, abstract (#429)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.CharSequenceApplier
+            fun apply(x: String): CharSequence
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String?): String?
+        """.trimIndent()
     }
 
     @Test

@@ -354,6 +354,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   while a named call still takes the name of a Kotlin member merged with it, like `m13(a = arrayOf(""))` —
   so the message does not tell which names a call may use, probe the named call itself.
 
+- Overriding a member in a subclass of a class of two members of the same JVM signature, like `apply(x: String): String` next to `apply(x: String?): String?` below a join of a Java `apply(T)`,
+  fails with `accidental override` whichever member it targets, when its return type makes the JVM signature of the other one —
+  such a probe tells nothing of the members, unlike `overrides nothing` or `does not implement`.
+
 - An empty concrete subclass of a class joining a hidden member may fail with `inherited platform declarations clash`, not `does not implement`,
   though the joining class itself compiles — such a probe tells nothing of the abstract members, probe them by calls.
 
