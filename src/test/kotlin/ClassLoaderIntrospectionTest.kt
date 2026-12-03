@@ -3491,7 +3491,7 @@ class ClassLoaderIntrospectionTest {
         // then
         entries sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.LegacyEntriesEnum.entries [page 1/1]
-            val entries: EnumEntries<LegacyEntriesEnum>
+            /* called as LegacyEntriesEnum.entries */ val entries: EnumEntries<LegacyEntriesEnum>
         """.trimIndent()
     }
 
