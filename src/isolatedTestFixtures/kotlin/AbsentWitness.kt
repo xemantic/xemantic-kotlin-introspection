@@ -55,3 +55,29 @@ interface AbsentFourthClosed
 interface AbsentManyBoundedMap<V, U, W1 : AbsentFirstClosed, W2 : AbsentSecondClosed, W3 : AbsentThirdClosed, W4 : AbsentFourthClosed, W5 : Absent> : Map<V, U>
 
 fun <T : Comparable<T>> Map<List<T>, Set<T>>.absentListKeysOfSetValues() {}
+
+// Absent pushed past the 16th witness by the many types the bounds of the other type parameters refer to, see #419,
+// withholds the witnesses as well, also nested in a type argument, or made nullable
+interface AbsentFifthClosed
+
+interface AbsentSixthClosed
+
+interface AbsentSeventhClosed
+
+interface AbsentEighthClosed
+
+interface AbsentPairBoundedMap<
+    V,
+    U,
+    W1 : Pair<Pair<AbsentFirstClosed, AbsentSecondClosed>, Pair<AbsentThirdClosed, AbsentFourthClosed>>,
+    W2 : Pair<Pair<AbsentFifthClosed, AbsentSixthClosed>, Pair<AbsentSeventhClosed, AbsentEighthClosed>>,
+    W3 : Absent
+> : Map<V, U>
+
+interface AbsentNestedPairBoundedMap<
+    V,
+    U,
+    W1 : Pair<Pair<AbsentFirstClosed, AbsentSecondClosed>, Pair<AbsentThirdClosed, AbsentFourthClosed>>,
+    W2 : Pair<Pair<AbsentFifthClosed, AbsentSixthClosed>, Pair<AbsentSeventhClosed, AbsentEighthClosed>>,
+    W3 : Pair<AbsentFirstClosed, Absent?>
+> : Map<V, U>

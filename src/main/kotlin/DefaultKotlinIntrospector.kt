@@ -11321,17 +11321,19 @@ internal class DefaultKotlinIntrospector(
             }.orEmpty()
             // the receiver-derived ones, see receiverDerivedSubstitutions, the other type parameters of the class given each of the candidates
             // satisfying their bounds referring to no type parameter, when these are not more than MAX_WITNESSES,
-            // but none when the ones past MAX_WITNESS_TYPES refer to a class annotating a type argument of its Java supertype,
-            // or one which cannot be loaded, like the Absent of W : Absent, as the candidates do, see #419:
+            // but none when a bound of the class, wherever its types sit among the candidates, even past the ones given,
+            // refers to a class annotating a type argument of its Java supertype, or to one which cannot be loaded,
+            // like the Absent of W : Absent, as the first candidates do, see #419:
             // Nothing given for such a W would stand for a type no one can declare, see isDeclarableFor
             val derivedCombinations = derivedSubstitutions.asSequence()
-                .takeWhile { overflowCandidates.isEmpty() || !isAnnotatedByJava(overflowCandidates) }
+                .takeUnless { isAnnotatedByJava(bounds) }.orEmpty()
                 .filterNot { isAnnotatedByJava(it.values.toList()) }
                 .flatMap { derived ->
                     val others = typeParameters.filter { it.id !in derived }
+                    // the candidates of the extension's own types too, but not one referring to such a class, like a JAnn of A : JAnn
                     val given = others.map { typeParameter ->
                         val closedBounds = typeParameter.upperBounds.filter { bound -> bound.refersOnlyTo { false } }
-                        (candidates + overflowCandidates).filter { satisfiesBounds(it, closedBounds, emptyMap()) }
+                        (candidates + overflowCandidates).filter { satisfiesBounds(it, closedBounds, emptyMap()) && !isAnnotatedByJava(listOf(it)) }
                     }
                     val count = given.fold(1L) { count, witnesses -> if (count > MAX_WITNESSES) count else count * witnesses.size }
                     if (count > MAX_WITNESSES) return@flatMap emptySequence()
