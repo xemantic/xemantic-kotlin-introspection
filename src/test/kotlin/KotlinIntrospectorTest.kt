@@ -788,39 +788,65 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve entries of enum class`() {
+    fun `should resolve entries of enum class as called on its name`() {
+        // called as EnumTestClass.entries, not on an entry, which its signature does not tell, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.EnumTestClass.entries") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.EnumTestClass.entries [page 1/1]
-            val entries: EnumEntries<EnumTestClass>
+            /* called as EnumTestClass.entries */ val entries: EnumEntries<EnumTestClass>
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve valueOf of enum class`() {
+    fun `should resolve valueOf of enum class as called on its name`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.EnumTestClass.valueOf") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.EnumTestClass.valueOf [page 1/1]
-            fun valueOf(value: String): EnumTestClass
+            /* called as EnumTestClass.valueOf(…) */ fun valueOf(value: String): EnumTestClass
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve values of enum class`() {
+    fun `should resolve values of enum class as called on its name`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.EnumTestClass.values") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.EnumTestClass.values [page 1/1]
-            fun values(): Array<EnumTestClass>
+            /* called as EnumTestClass.values() */ fun values(): Array<EnumTestClass>
         """.trimIndent()
     }
 
     @Test
     fun `should resolve valueOf of enum class next to functions of the same name of its companion object`() {
         // EnumWithCompanionValueOf.valueOf("A") calls the generated one, while the companion object one
-        // of the same signature is called only as EnumWithCompanionValueOf.Companion.valueOf("A")
+        // of the same signature is called only as EnumWithCompanionValueOf.Companion.valueOf("A"), see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithCompanionValueOf.valueOf") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.EnumWithCompanionValueOf.valueOf [page 1/1]
-            fun valueOf(value: String): EnumWithCompanionValueOf
+            /* called as EnumWithCompanionValueOf.valueOf(…) */ fun valueOf(value: String): EnumWithCompanionValueOf
             companion object {
-                fun valueOf(value: String): Int
+                /* called as EnumWithCompanionValueOf.Companion.valueOf(…) */ fun valueOf(value: String): Int
                 fun valueOf(ordinal: Int): EnumWithCompanionValueOf
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint members of companion object of enum class inherited of signatures of generated ones as called on companion object`() {
+        // EnumWithInheritingCompanion.entries reads the generated one, the inherited one only EnumWithInheritingCompanion.Companion.entries
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithInheritingCompanion.entries") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithInheritingCompanion.entries [page 1/1]
+            /* called as EnumWithInheritingCompanion.entries */ val entries: EnumEntries<EnumWithInheritingCompanion>
+            companion object : EnumCompanionBase {
+                // inherited from com.xemantic.kotlin.introspection.test.EnumCompanionBase
+                /* called as EnumWithInheritingCompanion.Companion.entries */ open val entries: Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint function of companion object of enum class inherited of signature of generated one as called on companion object`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.EnumWithInheritingCompanion.values") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.EnumWithInheritingCompanion.values [page 1/1]
+            /* called as EnumWithInheritingCompanion.values() */ fun values(): Array<EnumWithInheritingCompanion>
+            companion object : EnumCompanionBase {
+                // inherited from com.xemantic.kotlin.introspection.test.EnumCompanionBase
+                /* called as EnumWithInheritingCompanion.Companion.values() */ open fun values(): Int
             }
         """.trimIndent()
     }
@@ -1279,10 +1305,15 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should not resolve extension of supertype of protected companion object as class member`() {
+    fun `should resolve extension of supertype of protected companion object as class member called from subclasses only`() {
         // ProtectedSupertypeCompanionHolder.onSupertype() runs only within its subclasses, while kotlinc 2.4.21 compiles it anywhere,
-        // failing elsewhere with an IllegalAccessError of the protected companion object field
-        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.ProtectedSupertypeCompanionHolder.onSupertype") == null)
+        // failing elsewhere with an IllegalAccessError of the protected companion object field, see #417
+        resolver.resolve("com.xemantic.kotlin.introspection.test.ProtectedSupertypeCompanionHolder.onSupertype") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.ProtectedSupertypeCompanionHolder.onSupertype [page 1/1]
+            // from com.xemantic.kotlin.introspection.test
+            // protected: from subclasses only
+            /* called as ProtectedSupertypeCompanionHolder.onSupertype() */ fun CompanionSupertype.onSupertype(): Int
+        """.trimIndent()
     }
 
     @Test
@@ -2934,6 +2965,55 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint operator extension iterator on supertype of companion object as called by for loop next to member which is no operator`() {
+        // StatementOperatorCompanionHolder.iterator() calls the member, only for (x in StatementOperatorCompanionHolder) the extension, see #417
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.iterator [page 1/1]
+            companion object : StatementOperatorCompanionSupertype {
+                fun iterator(): Iterator<Int>
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in StatementOperatorCompanionHolder) */ operator fun StatementOperatorCompanionSupertype.iterator(): Iterator<String>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension component1 on supertype of companion object as called by destructuring next to member which is no operator`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.component1") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.component1 [page 1/1]
+            companion object : StatementOperatorCompanionSupertype {
+                fun component1(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as val (a) = StatementOperatorCompanionHolder */ operator fun StatementOperatorCompanionSupertype.component1(): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension component2 on supertype of companion object as called by destructuring skipping operator component1`() {
+        // val (_, b) = StatementOperatorCompanionHolder compiles only with an operator component1, the extension, as kotlinc requires it
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.component2") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StatementOperatorCompanionHolder.component2 [page 1/1]
+            companion object : StatementOperatorCompanionSupertype {
+                fun component2(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as val (_, b) = StatementOperatorCompanionHolder */ operator fun StatementOperatorCompanionSupertype.component2(): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension component2 when no operator component1 is called by destructuring`() {
+        // LoneComponentCompanionHolder.component2() calls the member, and val (_, b) = LoneComponentCompanionHolder does not compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.LoneComponentCompanionHolder.component2") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.LoneComponentCompanionHolder.component2 [page 1/1]
+            companion object : LoneComponentCompanionSupertype {
+                fun component2(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve companion object member without operator extension inc, as it has no operator form on class name`() {
         // the name of a class cannot be assigned, so OperatorCompanionHolder++ does not compile, and OperatorCompanionHolder.inc() calls the member:
         // no call reaches the extension
@@ -2946,29 +3026,55 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should hint operator extension invoke on supertype of companion object as operator next to constructor taking other parameter names`() {
+    fun `should hint operator extension invoke on supertype of companion object as operator on companion object next to constructor taking other parameter names`() {
         // OperatorConstructedCompanionHolder(1) calls the constructor, and OperatorConstructedCompanionHolder.invoke(1) the member,
-        // while OperatorConstructedCompanionHolder(other = 1) calls the extension, as the constructor takes no parameter of the name
+        // while OperatorConstructedCompanionHolder(other = 1) calls the extension, as the constructor takes no parameter of the name,
+        // and so does OperatorConstructedCompanionHolder.Companion(1), the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.OperatorConstructedCompanionHolder.invoke [page 1/1]
             companion object : OperatorCompanionSupertype {
                 fun invoke(other: Int): Int
             }
             // from com.xemantic.kotlin.introspection.test
-            /* called as OperatorConstructedCompanionHolder(…) */ operator fun OperatorCompanionSupertype.invoke(other: Int): Int
+            /* called as OperatorConstructedCompanionHolder.Companion(…) */ operator fun OperatorCompanionSupertype.invoke(other: Int): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking its every call`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking its every call on class name`() {
         // OperatorSameNameConstructedCompanionHolder(1), and (other = 1), call the constructor,
-        // and OperatorSameNameConstructedCompanionHolder.invoke(1) the member: no call reaches the extension
+        // and OperatorSameNameConstructedCompanionHolder.invoke(1) the member,
+        // while OperatorSameNameConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorSameNameConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.OperatorSameNameConstructedCompanionHolder.invoke [page 1/1]
             companion object : OperatorCompanionSupertype {
                 fun invoke(other: Int): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as OperatorSameNameConstructedCompanionHolder.Companion(…) */ operator fun OperatorCompanionSupertype.invoke(other: Int): Int
         """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension invoke on supertype of companion object as operator on companion object next to vararg constructor`() {
+        // OperatorVarargConstructedCompanionHolder(1) calls the constructor, see #417
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorVarargConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as OperatorVarargConstructedCompanionHolder.Companion(…) */ " +
+                    "operator fun OperatorCompanionSupertype.invoke(other: Int): Int"
+            )
+        }
+    }
+
+    @Test
+    fun `should hint operator extension invoke on supertype of companion object as operator on companion object next to constructor taking integer literal`() {
+        // OperatorLongConstructedCompanionHolder(1) calls the constructor, the integer literal being a Long too, see #417
+        resolver.resolve("com.xemantic.kotlin.introspection.test.OperatorLongConstructedCompanionHolder.invoke") should {
+            have(
+                lines().last() == "/* called as OperatorLongConstructedCompanionHolder.Companion(…) */ " +
+                    "operator fun OperatorCompanionSupertype.invoke(other: Int): Int"
+            )
+        }
     }
 
     @Test
@@ -3011,25 +3117,31 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking Java functional interface`() {
         // SamConstructedCompanionHolder { }, and (task) of task: () -> Unit, call the constructor, converting them to Runnable,
-        // and SamConstructedCompanionHolder.invoke { } the member: no call reaches the extension, see #378
+        // and SamConstructedCompanionHolder.invoke { } the member, see #378
+        // while SamConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.SamConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.SamConstructedCompanionHolder.invoke [page 1/1]
             companion object : LambdaOperatorCompanionSupertype {
                 fun invoke(task: () -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as SamConstructedCompanionHolder.Companion(…) */ operator fun LambdaOperatorCompanionSupertype.invoke(task: () -> Unit): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking fun interface`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking fun interface`() {
         // KotlinSamConstructedCompanionHolder { }, and (task = task), call the constructor, converting them to ConstructedTask
+        // while KotlinSamConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSamConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.KotlinSamConstructedCompanionHolder.invoke [page 1/1]
             companion object : LambdaOperatorCompanionSupertype {
                 fun invoke(task: () -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as KotlinSamConstructedCompanionHolder.Companion(…) */ operator fun LambdaOperatorCompanionSupertype.invoke(task: () -> Unit): Int
         """.trimIndent()
     }
 
@@ -3067,57 +3179,72 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of platform type`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking Java functional interface of platform type`() {
         // JavaStringTaskConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to JavaStringTask,
         // whose run(String) takes a String!, see #409
+        // while JavaStringTaskConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaStringTaskConstructedCompanionHolder.invoke [page 1/1]
             companion object : StringTakingLambdaOperatorCompanionSupertype {
                 fun invoke(task: (String) -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as JavaStringTaskConstructedCompanionHolder.Companion(…) */ operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface of int array`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking Java functional interface of int array`() {
+        // while JavaIntArrayTaskConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaIntArrayTaskConstructedCompanionHolder.invoke [page 1/1]
             companion object : IntArrayTakingLambdaOperatorCompanionSupertype {
                 fun invoke(task: (IntArray) -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as JavaIntArrayTaskConstructedCompanionHolder.Companion(…) */ operator fun IntArrayTakingLambdaOperatorCompanionSupertype.invoke(task: (IntArray) -> Unit): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface returning platform type`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking Java functional interface returning platform type`() {
         // JavaStringSupplierConstructedCompanionHolder(task) of task: () -> String? calls the constructor, as get() returns a String!, see #409
+        // while JavaStringSupplierConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaStringSupplierConstructedCompanionHolder.invoke [page 1/1]
             companion object : NullableStringLambdaOperatorCompanionSupertype {
                 fun invoke(task: () -> String?): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as JavaStringSupplierConstructedCompanionHolder.Companion(…) */ operator fun NullableStringLambdaOperatorCompanionSupertype.invoke(task: () -> String?): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking Java functional interface joining two methods`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking Java functional interface joining two methods`() {
         // JavaJoinedRunTask inherits run() from two interfaces, merged into its single abstract method, see #409
+        // while JavaJoinedRunTaskConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaJoinedRunTaskConstructedCompanionHolder.invoke [page 1/1]
             companion object : LambdaOperatorCompanionSupertype {
                 fun invoke(task: () -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as JavaJoinedRunTaskConstructedCompanionHolder.Companion(…) */ operator fun LambdaOperatorCompanionSupertype.invoke(task: () -> Unit): Int
         """.trimIndent()
     }
 
     @Test
-    fun `should resolve companion object member without operator extension invoke next to constructor taking generic fun interface`() {
+    fun `should hint operator extension invoke as operator on companion object next to constructor taking generic fun interface`() {
         // GenericConstructedCompanionHolder(task) of task: (String) -> Unit calls the constructor, converting it to GenericConstructedTask<String>
+        // while GenericConstructedCompanionHolder.Companion(…) calls the extension, the form told, see #417
         resolver.resolve("com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GenericConstructedCompanionHolder.invoke [page 1/1]
             companion object : StringTakingLambdaOperatorCompanionSupertype {
                 fun invoke(task: (String) -> Unit): Int
             }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as GenericConstructedCompanionHolder.Companion(…) */ operator fun StringTakingLambdaOperatorCompanionSupertype.invoke(task: (String) -> Unit): Int
         """.trimIndent()
     }
 
@@ -13445,6 +13572,111 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java subclass giving type`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), as the Integer a Java class gives is a platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughGivingJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java class giving type to generic subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughGivingJavaLow.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var on generic subclass when internal setter of type parameter is below not-null getter through Java subclass`() {
+        // kotlinc compiles x.p = w of a w: W & Any in another module, calling the internal setP(p: T), which takes the platform W!
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullGetterInternalSetterBelowJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val on generic subclass when internal setter of type parameter is below not-null getter through null-marked Java subclass`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = w of a w: W & Any, the marked Java class giving no platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyNotNullGetterInternalSetterBelowMarkedJava.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given not-null type by Java subclass below getter overridden as nullable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1, as the @NotNull Integer is Int, no platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterNotNullGivingOverride.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is given nullable type variable by Java subclass`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), which takes the @Nullable W as Int?
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughNullablePassingJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is given nullable type parameter above null-marked Java subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughMarkedJavaBelowNullable.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given not-null type variable by Java subclass below getter overridden as nullable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1, the @NotNull W given Integer below read as Int
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterNotNullPassingOverride.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given nullable type parameter above Java subclass below not-null getter`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = 1, the setP(p: T) taking the Int? the Kotlin class gives
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNotNullGetterInternalSetterThroughJavaBelowNullable.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is given List by Kotlin class above Java subclass below getter overridden as nullable`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = listOf(1), the setP(p: T) taking the List<Int!> the Kotlin class gives
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterListGivingOverride.p") should {
+            have("// also property: val p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of Java interface overridden as nullable through Java subclass`() {
+        // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), which takes the platform Int! for the Int? getter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInterfaceGetterInternalSetterThroughJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter overridden as nullable by Kotlin class through Java subclass`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyOverriddenGetterInternalSetterThroughJava.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
     fun `should hint synthetic property as val when internal setter of definitely non-null type parameter is below getter of nullable type argument`() {
         // kotlinc reports 'val' cannot be reassigned for x.p = 1: setP(p: T & Any) sets no T? property
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterNotNullSetterThroughMid.p") should {
@@ -23551,7 +23783,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.DeprecatedEnum.entries") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.DeprecatedEnum.entries [page 1/1]
             // in @Deprecated("Use DeprecationTarget") enum class DeprecatedEnum
-            val entries: EnumEntries<DeprecatedEnum>
+            /* called as DeprecatedEnum.entries */ val entries: EnumEntries<DeprecatedEnum>
         """.trimIndent()
     }
 
@@ -23560,7 +23792,7 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.DeprecatedEnum.valueOf") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.DeprecatedEnum.valueOf [page 1/1]
             // in @Deprecated("Use DeprecationTarget") enum class DeprecatedEnum
-            fun valueOf(value: String): DeprecatedEnum
+            /* called as DeprecatedEnum.valueOf(…) */ fun valueOf(value: String): DeprecatedEnum
         """.trimIndent()
     }
 

@@ -1101,6 +1101,21 @@ class OperatorSameNameConstructedCompanionHolder(val other: Int) {
     }
 }
 
+// and ones whose constructor is called for OperatorVarargConstructedCompanionHolder(1), taking it as a vararg,
+// or for OperatorLongConstructedCompanionHolder(1), taking the integer literal as a Long, see #417,
+// while OperatorLongConstructedCompanionHolder(other = 1), and the .Companion(1) of both, call the extension
+class OperatorVarargConstructedCompanionHolder(vararg val values: Int) {
+    companion object : OperatorCompanionSupertype {
+        fun invoke(other: Int): Int = 0
+    }
+}
+
+class OperatorLongConstructedCompanionHolder(val value: Long) {
+    companion object : OperatorCompanionSupertype {
+        fun invoke(other: Int): Int = 0
+    }
+}
+
 // and ones whose constructor OperatorPrivatelyConstructedCompanionHolder(1), OperatorHiddenConstructedCompanionHolder(1),
 // or OperatorOtherwiseConstructedCompanionHolder(1),
 // cannot call, so they call the extension
@@ -1324,6 +1339,37 @@ operator fun OperatorCompanionSupertype.invoke(other: Int): Int = 1
 operator fun OperatorCompanionSupertype.rangeTo(other: Int): Int = 1
 
 operator fun OperatorCompanionSupertype.inc(): OperatorCompanionSupertype = this
+
+// operator extensions on the supertype of a companion object called by statements, see #417,
+// like for (x in StatementOperatorCompanionHolder) { }, val (a) = StatementOperatorCompanionHolder,
+// or val (_, b) = StatementOperatorCompanionHolder, which takes the operator component1 extension too,
+// next to its members which are no operators, called for StatementOperatorCompanionHolder.iterator(),
+// while LoneComponentCompanionHolder.component2() calls the member, and no destructuring takes a component2 without a component1
+interface StatementOperatorCompanionSupertype
+
+class StatementOperatorCompanionHolder {
+    companion object : StatementOperatorCompanionSupertype {
+        fun iterator(): Iterator<Int> = emptyList<Int>().iterator()
+        fun component1(): Int = 0
+        fun component2(): Int = 0
+    }
+}
+
+operator fun StatementOperatorCompanionSupertype.iterator(): Iterator<String> = emptyList<String>().iterator()
+
+operator fun StatementOperatorCompanionSupertype.component1(): String = ""
+
+operator fun StatementOperatorCompanionSupertype.component2(): String = ""
+
+interface LoneComponentCompanionSupertype
+
+class LoneComponentCompanionHolder {
+    companion object : LoneComponentCompanionSupertype {
+        fun component2(): Int = 0
+    }
+}
+
+operator fun LoneComponentCompanionSupertype.component2(): String = ""
 
 // infix operator extensions on the supertype of a companion object, next to its members of their names:
 // next to an operator which is not infix, also an inherited one, only InfixOperatorNextToOperatorHolder plus 1 calls the extension,

@@ -179,6 +179,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like of `fun more(e: p.lib.sub.Event)` next to `override fun more(e: p.lib.Event)` of a Java `more(p.lib.Event)` —
   the matching has to change together with it.
 
+- A relocation sweep merging packages, like `p/lib/` and `p/ext/` into `s/lib/`, must move apart the classes of the same simple name,
+  like `p/lib/Event` to `p/lib/zz/Event`: the relocating tool writes both to one `s/lib/Event.class` otherwise, silently,
+  and the listings of such a layout look like regressions of any rule telling merged packages (#415).
+  A rule telling a package class by class where it would locate a class at the JVM name another class is paired with
+  (`p/ext/Event` at `m/Event` of `p/lib/Event`, layout L18) regressed in every review round, as it acts on the pairing itself:
+  of swapped packages, of overloads of one shape, of a shrunk member next to a JVM method of no member — it was dropped.
+
 - An optimizer, like ProGuard (`method/marking/static`), makes the JVM method of a member static, keeping its descriptor and the metadata,
   so a static method of a class is not necessarily a JVM-only one, like of a `@JvmStatic` function (#355).
 
@@ -387,6 +394,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
   A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
+- Java reflection erases the `W?` and `W & Any` a Kotlin class gives its superclass, like `L0<W> : D<W?>()`, to the bare `TypeVariable` of `genericSuperclass`,
+  so a walk telling whether a type argument reaches a Kotlin class as a platform type has to read the supertypes of the `KmClass` — see `isGivenPlainPlatformType` (#433).
+
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
 
@@ -403,6 +413,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array:
   `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`, while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]`.
   Tell a Java array by the Java types, see `markJavaPlatformTypes`.
+
+- kotlinc takes a Kotlin class file found by another name than its metadata name as a class of its own, with its members:
+  a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
+  fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
+  so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421).
 
 ## Anti-patterns to avoid
 
