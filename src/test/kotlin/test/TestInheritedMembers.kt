@@ -1649,6 +1649,15 @@ abstract class InheritedJavaFunctionImplementationDiamond :
 abstract class InheritedJavaFunctionImplementationDiamondSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondSubclass()
 
+// and through a Java subclass of it implementing NullableStringApplier, which merges the one member of the join with its apply,
+// whatever its nullability, into one member of the types of the join (#452)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJavaJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondNullableStringApplierJoin()
+
+// the same one member merged with the apply(x: String) of StringApplier named next to it (#452)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJavaJoinStringApplier :
+    com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondNullableStringApplierJoin(), StringApplier
+
 interface IntApplier {
     fun apply(x: Int): Int
 }
@@ -3333,6 +3342,19 @@ abstract class JavaKeyValueTakerImplementationJoin :
 abstract class NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin :
     NotNullKeyNullableValueTaker, JavaKeyValueTakerImplementationJoin()
 
+interface NotNullKeyValueTaker {
+    fun take(key: String, value: String): String
+}
+
+// the String given for the K of the Java interface stays a platform type, the nullable value parameter still keeps
+// the one member of the join apart from the not nullable Kotlin member named below it (#452)
+abstract class JavaKeyValueTakerImplementationJoinNotNullKeyValueTaker :
+    JavaKeyValueTakerImplementationJoin(), NotNullKeyValueTaker
+
+// merged with the Kotlin member named below the join, the one member of the join taking the platform String given for the K (#452)
+abstract class JavaKeyValueTakerImplementationJoinNotNullKeyNullableValueTaker :
+    JavaKeyValueTakerImplementationJoin(), NotNullKeyNullableValueTaker
+
 abstract class JavaStringKeyValueTakerJoin :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
     com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
@@ -3340,4 +3362,8 @@ abstract class JavaStringKeyValueTakerJoin :
 // and so is the one of the join of a Java class giving the types itself (#429)
 abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
     NotNullKeyNullableValueTaker, JavaStringKeyValueTakerJoin()
+
+// kept apart from the not nullable Kotlin member named below, though its take(String, String) is of the same JVM signature (#452)
+abstract class JavaStringKeyValueTakerJoinNotNullKeyValueTaker :
+    JavaStringKeyValueTakerJoin(), NotNullKeyValueTaker
 

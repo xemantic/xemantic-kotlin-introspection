@@ -4630,6 +4630,13 @@ internal class DefaultKotlinIntrospector(
          */
         var joinTold: Pair<Set<String>, List<Boolean?>>? = null
 
+        /**
+         * Whether the [member] of a Kotlin supertype of a Java class below a join, see [joinTold], is merged by the Java class
+         * into the one member of the join, which stands for it, of its types when it returns a more specific type,
+         * so that it is not listed on its own.
+         */
+        var isMergedIntoJoin: Boolean = false
+
         // whether the value parameter at the position takes a type parameter of the class itself, whatever its type argument,
         // not a type wrapping it, like a List<T>, nor a vararg of it, see joinTold
         fun takesClassTypeParameterAt(position: Int): Boolean {
@@ -4641,7 +4648,7 @@ internal class DefaultKotlinIntrospector(
 
         // whether the member, merged by a Kotlin class above, see joinTold, is kept apart from the member of the other candidate,
         // of a Kotlin class the join does not reach, by the nullability of a value parameter which is no platform type
-        private fun isKeptApartByJoinFrom(other: InheritedCandidate): Boolean {
+        fun isKeptApartByJoinFrom(other: InheritedCandidate): Boolean {
             val (classes, nullability) = joinTold ?: return false
             if (other.name in classes || other.declarations is JavaClass || other.declarations is BuiltinClass) return false
             val parameters = (other.member as? Member.Function)?.function?.valueParameters ?: return false
@@ -6768,7 +6775,11 @@ internal class DefaultKotlinIntrospector(
                 // and only of a type which is no platform one: not nullable as taken, as a platform type is taken nullable,
                 // or given nullable, like the String? of Function<String?, String?>, unlike the String given for the K
                 // of a Java `JW<K, T>`, a String! taken as String?, which the compiler merges with either,
-                // so that the join is told only when every such position is, as before otherwise (#429)
+                // so that the join is told only at the positions which are, null at the others,
+                // like the take(key: String!, value: String?) of a join of JavaKeyValueTaker<String, String?>
+                // with a Java class implementing JavaKeyValueTaker<String, String>, kept apart from a take(key: String, value: String)
+                // and merged with a take(key: String, value: String?) of a Kotlin interface named below it,
+                // but not at all when none is, as before otherwise (#429, #452)
                 val joinedParameters = (joined?.effectiveMember as? Member.Function)?.function?.valueParameters
                 // the type arguments each of the methods merged is given along each path, of the type of its class as reached
                 val givenTypes by lazy(LazyThreadSafetyMode.NONE) {
@@ -6782,20 +6793,48 @@ internal class DefaultKotlinIntrospector(
                     index >= 0 && member.takesClassTypeParameterAt(position) && type.arguments.getOrNull(index)?.type?.isNullable == true
                 }
                 var isUntold = false
+                var isAnyTold = false
                 val nullability = joinedParameters?.indices?.map { position ->
                     val isNullable = joinedParameters[position].type.isNullable
                     val takesTypeParameter = related.values.any { members -> members.any { it.takesClassTypeParameterAt(position) } }
                     val isTold = takesTypeParameter && (!isNullable || isGivenNullableAt(position))
                     if (takesTypeParameter && !isTold) isUntold = true
+                    if (isTold) isAnyTold = true
                     isNullable.takeIf { isTold }
-                }?.takeUnless { isUntold }
-                if (joined != null && join != null && nullability != null &&
+                }?.takeUnless { isUntold && !isAnyTold }
+                // but a Java class below the join, the nearest to the kmClass, merges the one member of the join with the members
+                // of the Kotlin supertypes it names, whatever their nullability, like the apply(x: String?) of NullableStringApplier
+                // for a Java `JX extends Join implements NullableStringApplier`, into one member, rejecting apply(null),
+                // of the types of the one of the most specific return type, of the join unless another one returns a more specific type,
+                // like the apply(x: String) of StringApplier next to the apply(String?) of a join given String?,
+                // kept apart as one member from the members of the other supertypes of the kmClass,
+                // told only of a join told at every position, as the merge of a platform type is not modelled, as before otherwise (#452)
+                val merging = join?.let { classesAlong(joinPath)?.dropLast(1)?.firstOrNull { it in javaClasses } ?: join }
+                if (joined != null && join != null && merging != null && nullability != null && (merging == join || !isUntold) &&
                     candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)
                 ) {
                     candidate.isTakingKotlinTypes = true
-                    val classes = contributionOrderOf(join).keys + join
-                    walked.filter { it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate) }
-                        .forEach { it.joinTold = classes to nullability }
+                    val classes = contributionOrderOf(merging).keys + merging
+                    val joinClasses = contributionOrderOf(join).keys + join
+                    val mergedRivals = walked.filter {
+                        it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate)
+                    }
+                    val joinedReturnType = joined.effectiveMember.returnType
+                    val mergedKotlinRivals = mergedRivals.filter { it.name !in joinClasses && it.declarations !is JavaClass }
+                    val mostSpecific = mergedKotlinRivals.filter { rival ->
+                        (compareSpecificity(rival.member.returnType, joinedReturnType, supertypeNamesOf) ?: 0) > 0
+                    }.let { rivals ->
+                        rivals.firstOrNull { rival ->
+                            rivals.none { (compareSpecificity(it.member.returnType, rival.member.returnType, supertypeNamesOf) ?: 0) > 0 }
+                        }
+                    }
+                    val mergedNullability = mostSpecific?.let { rival ->
+                        val parameters = (rival.member as Member.Function).function.valueParameters
+                        nullability.mapIndexed { position, isNullable -> isNullable?.let { parameters.getOrNull(position)?.type?.isNullable } }
+                    } ?: nullability
+                    mergedRivals.forEach { it.joinTold = classes to mergedNullability }
+                    mergedKotlinRivals.forEach { it.isMergedIntoJoin = true }
+                    mostSpecific?.let { candidate.takeTypesOf(it, isTakingReturnType = true) }
                     return@forEach
                 }
                 val isCompeting = kotlinFunctions.any { kotlin ->
@@ -7250,14 +7289,22 @@ internal class DefaultKotlinIntrospector(
         // whether the Java method is overridden on the JVM only by Kotlin varargs of a type parameter, of its JVM signature by the erasure,
         // kept apart from it by the nullability of the elements, see InheritedCandidate.isKeptApartByElementsFrom, which the compiler
         // keeps a member of its own, like the T... of a Java interface given String? next to the vararg values: T of VarargAcceptor<String>,
-        // both of Object[], unlike a Kotlin member declaring the array, like an Array<out String?>, merged with a @NotNull String...
+        // both of Object[], unlike a Kotlin member declaring the array, like an Array<out String?>, merged with a @NotNull String...,
+        // or by the nullability of the one member of a join, see InheritedCandidate.joinTold, like the take(String, String)
+        // of a Java class implementing JavaKeyValueTaker<String, String>, joined with JavaKeyValueTaker<String, String?>,
+        // next to the take(key: String, value: String) of a Kotlin interface, of the same JVM signature, abstract,
+        // or by the member a Java class merges into the one member of a join, see InheritedCandidate.isMergedIntoJoin (#452)
         fun isKeptApartOnJvm(candidate: InheritedCandidate): Boolean {
             val overriding = candidate.jvmMethod?.let { javaOverrides.overridingBySignature(it) } ?: return false
             val overriders = walked.filter { it !== candidate && it.key in overriding }
-            return overriders.isNotEmpty() && overriders.all { it.isTypeParameterVararg && candidate.isKeptApartByElementsFrom(it) }
+            return overriders.isNotEmpty() && overriders.all {
+                it.isTypeParameterVararg && candidate.isKeptApartByElementsFrom(it) || candidate.isKeptApartByJoinFrom(it) ||
+                    it.isMergedIntoJoin
+            }
         }
         fun isListable(candidate: InheritedCandidate) =
             !candidate.isHidden && candidate.isApi && candidate.key !in overridden && !isOverriddenAsKotlinMember(candidate) &&
+                !candidate.isMergedIntoJoin &&
                 when (candidate.jvmMethod) {
                     null -> candidate.signature !in untoldOverrideSignatures
                     else -> (!javaOverrides.overrides(candidate.jvmMethod, candidate.overridden) || isKeptApartOnJvm(candidate)) &&
