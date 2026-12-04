@@ -929,6 +929,24 @@ abstract class BoxedJavaPutOverHiddenIntAndGenericPutImpl :
 
 fun BoxedJavaPutOverHiddenIntAndGenericPutImpl.putNull(): String = put(null)
 
+interface OtherHiddenIntGenericPut : HiddenGenericPut<Int>
+
+// also when the hidden put(t: T) is named again through another path before the Java class, of its put(@Nullable Integer)
+abstract class HiddenGenericPutNullableBoxedJavaPutOverHiddenIntJoin :
+    HiddenGenericPut<Int>, com.xemantic.kotlin.introspection.test.other.JavaNullableBoxedPutOverHiddenIntAndGenericPut()
+
+abstract class OtherHiddenIntNullableBoxedJavaPutOverHiddenIntJoin :
+    OtherHiddenIntGenericPut, com.xemantic.kotlin.introspection.test.other.JavaNullableBoxedPutOverHiddenIntAndGenericPut()
+
+abstract class NullableBoxedJavaPutOverHiddenIntHiddenGenericPutJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableBoxedPutOverHiddenIntAndGenericPut(), HiddenGenericPut<Int>
+
+// or before a Kotlin class joining the Java class with it
+abstract class HiddenGenericPutBelowNullableBoxedJavaPutOverHiddenIntJoin :
+    HiddenGenericPut<Int>, NullableBoxedJavaPutOverHiddenIntHiddenGenericPutJoin()
+
+fun HiddenGenericPutNullableBoxedJavaPutOverHiddenIntJoin.putNull(): String = put(null)
+
 // but reached through a Kotlin interface passing its type parameter on, it is told overridden, like named directly
 abstract class GenericKotlinHiddenPutBoxedJavaPutOverHiddenJoin :
     HiddenGenericPutPassing<Int>, com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut()

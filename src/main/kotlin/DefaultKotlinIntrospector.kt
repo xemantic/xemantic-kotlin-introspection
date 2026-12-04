@@ -8011,11 +8011,29 @@ internal class DefaultKotlinIntrospector(
                 } == true
                 // but of a hidden member given its type arguments below the Java class, by the class itself, or along another path,
                 // which the method overrides, like the hidden put(t: T) of `X : HiddenGenericPut<Int>, JavaPut()`,
-                // unlike the one given them by a Kotlin supertype of the Java class, like `HiddenIntGenericPut : HiddenGenericPut<Int>`
-                fun isGivenApartFromJava(kotlin: InheritedCandidate): Boolean = kotlin in droppedForBoxedJava ||
-                    kotlin.isHidden && reaches(setOf(kotlin.name)).firstOrNull()?.giver?.let { giver ->
-                        giver != java.name && giver.replace('/', '.') !in supertypeNamesOf(java.name)
-                    } == true
+                // unlike the one given them by a Kotlin supertype of the Java class, like `HiddenIntGenericPut : HiddenGenericPut<Int>`,
+                // whatever path the class reaches it by first, like `X : HiddenGenericPut<Int>, JavaPut()` of such a JavaPut
+                fun isGivenByKotlinAboveJava(kotlin: InheritedCandidate): Boolean {
+                    val reached = HashSet<String>()
+                    val pending = ArrayDeque(directSupertypes[java.name].orEmpty())
+                    while (pending.isNotEmpty()) {
+                        val name = pending.removeFirst()
+                        if (name == kotlin.name || !reached.add(name)) continue
+                        val isGiving = name !in javaClasses && declaredSupertypes[name]?.second.orEmpty().any { supertype ->
+                            (supertype.classifier as? KmClassifier.Class)?.name == kotlin.name &&
+                                supertype.arguments.none { it.type?.classifier is KmClassifier.TypeParameter }
+                        }
+                        if (isGiving) return true
+                        pending += directSupertypes[name].orEmpty()
+                    }
+                    return false
+                }
+                fun isGivenApartFromJava(kotlin: InheritedCandidate): Boolean = kotlin.isHidden && java.overrides(kotlin) &&
+                    !isGivenByKotlinAboveJava(kotlin) && (
+                        kotlin in droppedForBoxedJava || reaches(setOf(kotlin.name)).firstOrNull()?.giver?.let { giver ->
+                            giver != java.name && giver.replace('/', '.') !in supertypeNamesOf(java.name)
+                        } == true
+                    )
                 val isNoOverride = !isClashing &&
                     parameters.any { it.type.isNullable && (it.type.classifier as? KmClassifier.Class)?.name != ARRAY_CLASS_NAME } &&
                     kotlinMembers.any { kotlin ->
