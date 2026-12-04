@@ -2843,7 +2843,8 @@ internal class OverrideResolver(
         // the classes the static methods of the companion object name are left out still, like next to any other static method,
         // see staticClassNames, unless no other class is told relocated alone then, as telling more classes relocated alone
         // turned the listings of merged packages wrong, like of p/lib/ and p/ext/ relocated to s/lib/,
-        // next to p/lib/Event and p/lib/JEv left in two subpackages of p/lib/
+        // next to p/lib/Event and p/lib/JEv left in two subpackages of p/lib/,
+        // unless the relocation told so leaves a JVM method of the class unexplained, see explainsAll below
         val delegateClassNames = delegates.flatMapTo(HashSet()) { methodClassNames(it.name + it.descriptor) }
         val notDelegateNamed = apartCandidates.filter { it.second !in delegateClassNames }
         val signatureSet = signatures.toHashSet()
@@ -2878,7 +2879,19 @@ internal class OverrideResolver(
             if (unexplainedNames.isEmpty()) return relocatedApart
             return toldApart(candidates.filter { it.second !in unexplainedNames })
         }
-        return toldApart(notDelegateNamed.ifEmpty { apartCandidates })
+        val notDelegateApart = toldApart(notDelegateNamed.ifEmpty { apartCandidates })
+        if (notDelegateNamed.isEmpty() || notDelegateNamed.size == apartCandidates.size) return notDelegateApart
+        // whether every JVM method of the class, but for a compiler helper and a static one, is the one of a signature
+        fun OwnerRelocation.explainsAll() = declared.orEmpty().asSequence().filter { !it.isCompilerHelper && !it.isStatic }
+            .map { it.name + it.descriptor }
+            .all { jvmMethod -> relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures } }
+        if (notDelegateApart.explainsAll()) return notDelegateApart
+        // a class a static method names, left out, might be the one an override takes, like p/lib/Event missing,
+        // left in p/lib/zz/ next to @JvmStatic fun js(e: p.lib.Event), with p/lib/ and p/ext/ relocated to s/lib/:
+        // it is told relocated alone too only when the relocation then explains every JVM method, which telling it does not always,
+        // like of p/lib/ relocated to p/ext/, the name of the package not relocated, told by the supertype alone then,
+        // translating p/ext/Event back to p/lib/Event
+        return toldApart(apartCandidates).takeIf { it.explainsAll() } ?: notDelegateApart
     }
 
     /**
