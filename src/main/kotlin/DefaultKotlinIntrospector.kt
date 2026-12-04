@@ -10656,6 +10656,12 @@ internal class DefaultKotlinIntrospector(
         val witnessed = HashMap<String, List<ClassSupertypes>>()
 
         /**
+         * Whether no type which can be declared is a subtype of all the classes of the metadata names, see [isUndeclarableIntersection],
+         * told once each, as it is asked of for almost every type parameter of the class matched.
+         */
+        val undeclarableIntersections = HashMap<Set<String>, Boolean>()
+
+        /**
          * Whether the classes of the metadata names reach a Java class annotating a type argument of its supertype,
          * see [annotatesJavaSupertypeArguments], told once each, as the same classes are asked of for each extension.
          */
@@ -12065,7 +12071,9 @@ internal class DefaultKotlinIntrospector(
      */
     private fun ClassSupertypes.isUndeclarableIntersection(types: List<KmType>): Boolean {
         val names = types.mapNotNullTo(LinkedHashSet()) { (it.classifier as? KmClassifier.Class)?.name }
-        return NOTHING_CLASS_NAME in names || names.any { isOnlyDeclaredOtherThan(it, names) }
+        return undeclarableIntersections.getOrPut(names) {
+            NOTHING_CLASS_NAME in names || names.any { isOnlyDeclaredOtherThan(it, names) }
+        }
     }
 
     /**
@@ -12530,11 +12538,13 @@ internal class DefaultKotlinIntrospector(
          * Matched against the types referring to type parameters of the extension, in invariant positions,
          * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable],
          * and matched against a type parameter of the extension which an invariant position pins to `Nothing`,
-         * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing].
+         * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing],
+         * nor does a type nesting `Nothing` which only the reader's choice puts in, see [hasOnlyTypesNestingNothing].
          */
         private fun isClassTypeParameterTyped(): Boolean {
             if (!isUnifiable()) return false
             if (classTypeParameterTypes.any { it.isPinnedToNothing() }) return false
+            if (hasOnlyTypesNestingNothing()) return false
             val told = classTypeParameterTypes.filter { it.isTold }
             if (told.isEmpty()) return true
             // whether each type parameter of the class is matched only against types referring to no type parameter,
@@ -12555,23 +12565,6 @@ internal class DefaultKotlinIntrospector(
             val scope = classTypeParametersInScope
             // not nullable when a bound is not, also through other type parameters, like V : W of W : Any
             val notNullable = notNullableTypeParameters(scope.values.toList())
-            // the bounds of classes of a type parameter, also through the ones bounding it, like CharSequence of V : U of U : CharSequence
-            fun classBoundsOf(id: Int): List<KmType> {
-                val visited = hashSetOf(id)
-                val pending = ArrayDeque(listOf(id))
-                val classBounds = ArrayList<KmType>()
-                while (pending.isNotEmpty()) {
-                    scope[pending.removeFirst()]?.upperBounds.orEmpty().forEach { bound ->
-                        val boundId = bound.classTypeParameterIdInScope()
-                        if (boundId == null) {
-                            if (bound.classifier is KmClassifier.Class) classBounds += bound
-                        } else if (visited.add(boundId)) {
-                            pending += boundId
-                        }
-                    }
-                }
-                return classBounds
-            }
             return typings.all { (id, typing) ->
                 val bounds = scope[id]?.upperBounds.orEmpty()
                 val candidates = typing.candidates
@@ -12620,6 +12613,123 @@ internal class DefaultKotlinIntrospector(
                                 .all { bound -> isSubtypeAsTold(type, bound.substituted(mapOf(id to type))) } &&
                             satisfiesBounding(type)
                     }
+                }
+            }
+        }
+
+        // the bounds of classes of a type parameter of the class, also through the ones bounding it,
+        // like CharSequence of V : U of U : CharSequence
+        private fun classBoundsOf(id: Int): List<KmType> {
+            val scope = classTypeParametersInScope
+            val visited = hashSetOf(id)
+            val pending = ArrayDeque(listOf(id))
+            val classBounds = ArrayList<KmType>()
+            while (pending.isNotEmpty()) {
+                scope[pending.removeFirst()]?.upperBounds.orEmpty().forEach { bound ->
+                    val boundId = bound.classTypeParameterIdInScope()
+                    if (boundId == null) {
+                        if (bound.classifier is KmClassifier.Class) classBounds += bound
+                    } else if (visited.add(boundId)) {
+                        pending += boundId
+                    }
+                }
+            }
+            return classBounds
+        }
+
+        /**
+         * Whether a type parameter of the class can take only types nesting `Nothing`, or `Nothing?`, chosen by the reader,
+         * which do not count as type arguments making an extension callable, like `Nothing` itself, see #366, #435:
+         * the types of its covariant, and invariant, positions, and its bounds of classes, see [classBoundsOf],
+         * are supertypes of one type of their common class, see [isNestingNothingOnly], like `List<String>`, and `List<Int>`,
+         * of `Producer<List<String>>` for `interface Ints<V : List<Int>> : Producer<V>`, which only `List<Nothing>` is a subtype of,
+         * a type parameter of the extension standing for its bounds of classes, like `CharSequence` of `T : CharSequence` for `List<T>`,
+         * unlike a `Nothing` the class itself gives, like the `MutableList<Nothing>` of `I2<MutableList<Nothing>, V>`,
+         * which pins a type parameter of the extension to `Nothing`, see [isPinnedToNothing], #427,
+         * or the extension gives in a covariant, or an invariant, position of the type parameter of the class, like of `Producer<List<Nothing>>`,
+         * while one of a contravariant position, like the first `List<Nothing>` of `Pc<List<Nothing>, List<String>>` for `Pc<V, V>`, of `interface Pc<in A, out B>`,
+         * is only a type the type parameter is a supertype of, so that the reader still chooses a type nesting `Nothing` for it.
+         */
+        private fun hasOnlyTypesNestingNothing(): Boolean =
+            classTypeParameterTypes
+                .filter { it.id != UNTOLD_TYPE_PARAMETER_ID && !it.isOfBounds && it.variance != KmVariance.IN }
+                .groupBy { it.id }
+                .any { (id, positions) ->
+                    val uppers = positions.map { it.type to true } + classBoundsOf(id).map { it to false }
+                    isNestingNothingOnly(uppers, depth = 0)
+                }
+
+        /**
+         * Whether a type which is a subtype of all the [uppers], each a type of the extension, or of the class, as told by its flag,
+         * nests `Nothing`, see [hasOnlyTypesNestingNothing], when any two of them have a common supertype of type arguments
+         * which no type nesting no `Nothing` satisfies, like `List<Nothing>` of `List<String>`, and `List<Int>`:
+         * of the covariant ones, a subtype of each, of no type other than `Nothing` at the given [depth] below,
+         * see [ClassSupertypes.isEmptyIntersectionOfClasses], or nesting `Nothing` itself,
+         * of the invariant ones, the type itself, also a subtype of the covariant ones, and of no other class, like `Int`, and `String`,
+         * while a `Nothing` among them below, like of `List<Nothing>`, or a type parameter of the extension pinned to it, tells nothing.
+         */
+        private fun isNestingNothingOnly(uppers: List<Pair<KmType, Boolean>>, depth: Int): Boolean {
+            if (depth > MAX_NESTED_NOTHING_DEPTH) return false
+            val expanded = uppers.flatMap { (type, isExtension) -> upperClassTypesOf(type, isExtension) ?: return false }
+            if (depth > 0) {
+                val names = expanded.mapNotNullTo(LinkedHashSet()) { (type, _) -> (type.classifier as? KmClassifier.Class)?.name }
+                if (NOTHING_CLASS_NAME in names) return false
+                if (supertypes.isEmptyIntersectionOfClasses(names)) return true
+            }
+            return expanded.indices.any { index ->
+                expanded.drop(index + 1).any { other -> isPairNestingNothingOnly(expanded[index], other, depth) }
+            }
+        }
+
+        // the types of classes the given upper type stands for, a type parameter of the extension for its bounds of classes
+        // referring to no type parameter, of none for an unbounded one, or for one of the class, a type of a class standing for itself,
+        // also Nothing, told by isNestingNothingOnly below the top, or null for a type parameter of the extension pinned to Nothing
+        private fun upperClassTypesOf(type: KmType, isExtension: Boolean): List<Pair<KmType, Boolean>>? {
+            val id = (type.classifier as? KmClassifier.TypeParameter)?.id ?: return listOf(type to isExtension)
+            if (!isExtension || id !in typeParameters || id == receiverTypeParameterId) return emptyList()
+            val isPinned = (boundingClosures[id].orEmpty() + id).any { pinned ->
+                inferred[pinned].orEmpty().any { (inferredType, variance) -> variance != KmVariance.OUT && inferredType.isNothingClass }
+            }
+            if (isPinned) return null
+            return typeParameters.getValue(id).upperBounds
+                .filter { it.classifier is KmClassifier.Class && it.refersOnlyTo { false } }
+                .map { it to true }
+        }
+
+        // whether the two types of classes have a common supertype of type arguments only types nesting Nothing satisfy,
+        // see isNestingNothingOnly
+        private fun isPairNestingNothingOnly(first: Pair<KmType, Boolean>, second: Pair<KmType, Boolean>, depth: Int): Boolean {
+            val firstName = (first.first.classifier as? KmClassifier.Class)?.name ?: return false
+            val secondName = (second.first.classifier as? KmClassifier.Class)?.name ?: return false
+            fun classAndSupertypeMetadataNamesOf(name: String) = supertypes.supertypeTypesOf(name).values
+                .flatMapTo(hashSetOf(name)) { types -> types.mapNotNull { (it.classifier as? KmClassifier.Class)?.name } }
+            val common = classAndSupertypeMetadataNamesOf(firstName).intersect(classAndSupertypeMetadataNamesOf(secondName))
+            return common.any { name ->
+                val variances = declaredVariances(name)?.takeIf { it.isNotEmpty() } ?: return@any false
+                fun projectedTo(type: KmType, typeName: String) =
+                    if (typeName == name) type else supertypes.supertypesOf(type, name)?.singleOrNull()
+                val firstProjected = projectedTo(first.first, firstName) ?: return@any false
+                val secondProjected = projectedTo(second.first, secondName) ?: return@any false
+                if (firstProjected.arguments.size != variances.size || secondProjected.arguments.size != variances.size) return@any false
+                variances.indices.any { index ->
+                    val uppers = ArrayList<Pair<KmType, Boolean>>()
+                    val exact = ArrayList<KmType>()
+                    listOf(firstProjected to first.second, secondProjected to second.second).forEach { (projected, isExtension) ->
+                        val argument = projected.arguments[index]
+                        val argumentType = argument.type
+                        if (argumentType != null && variances[index] != KmVariance.IN && argument.variance != KmVariance.IN) {
+                            uppers += argumentType to isExtension
+                            if (variances[index] == KmVariance.INVARIANT && argument.variance == KmVariance.INVARIANT &&
+                                argumentType.classifier is KmClassifier.Class
+                            ) {
+                                exact += argumentType
+                            }
+                        }
+                    }
+                    // the same type argument of two classes, like Int, and String, of MutableList<Int>, and MutableList<String>
+                    val exactNames = exact.mapTo(HashSet()) { (it.classifier as KmClassifier.Class).name }
+                    (exactNames.size > 1 && NOTHING_CLASS_NAME !in exactNames) ||
+                        (uppers.size > 1 && isNestingNothingOnly(uppers, depth + 1))
                 }
             }
         }
@@ -19604,6 +19714,10 @@ private const val UNIFIED_NOT_NULLABLE = -2L
 // the id of a position of a type parameter of a class which is not told, within a type a type parameter of the extension
 // is inferred from, like List<V>, see ClassTypeParameterPosition.isTold
 private const val UNTOLD_TYPE_PARAMETER_ID = -1
+
+// the depth of the type arguments telling whether a type parameter of a class takes only types nesting Nothing,
+// see ReceiverMatcher.isNestingNothingOnly
+private const val MAX_NESTED_NOTHING_DEPTH = 4
 
 /**
  * The names of the members of `kotlin.Any` whose overrides the compiler reports no hidden deprecation of,
