@@ -55,6 +55,15 @@ interface DefinitelyNotNullPut<T> {
     fun putNested(t: List<List<T & Any>>)
 }
 
+// taking its type parameter, and collections of it, which a Java class gives a collection of arrays of an open class,
+// whose mutable values kotlinc does not check as of a Java method (#441)
+
+interface ElementCollectionPut<T> {
+    fun one(t: T)
+    fun put(t: List<T>)
+    fun putNested(t: List<List<T>>)
+}
+
 // a triple using its type parameter as definitely not nullable next to the type parameter itself,
 // which a Java interface of the test module gives as the platform type, like PlatformTriple<V!, V & Any, List<V!>>, see #423
 
