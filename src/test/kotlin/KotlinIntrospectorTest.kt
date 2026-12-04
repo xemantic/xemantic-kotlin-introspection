@@ -27399,6 +27399,67 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java member taking boxed type overriding hidden member given boxed type next to hidden one given Int named first`() {
+        // the hidden put(t: T) given Int is kept apart from the put(Integer), which overrides the one given Integer, taking its names
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member taking boxed type overriding hidden member given boxed type next to hidden one given Int named after it`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutHiddenGenericPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutHiddenGenericPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not resolve Java member taking boxed type merged with hidden member reached first through generic Java interface`() {
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.GenericJavaHiddenPutBoxedJavaPutJoin.put") == null)
+    }
+
+    @Test
+    fun `should resolve Java member taking boxed type overriding hidden member contributed before it is reached through generic Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutGenericJavaHiddenPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutGenericJavaHiddenPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member taking boxed type next to hidden member given Int by Kotlin interface it names first as of Java names`() {
+        // the Java class inherits the hidden put(t: T) given Int, kept apart from its put(Integer), a method of its own
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutOverHiddenIntJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutOverHiddenIntJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenIntAndGenericPut
+            override fun put(arg0: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member taking boxed type next to hidden member given Int through Kotlin passing interface as of Java names`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutNullableBoxedJavaPutOverHiddenPassedIntJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutNullableBoxedJavaPutOverHiddenPassedIntJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableBoxedPutOverHiddenPassedIntAndGenericPut
+            override fun put(arg0: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member overriding hidden member given String by Kotlin interface as of Kotlin names`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullableStringJavaPutOverHiddenStringPutImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableStringJavaPutOverHiddenStringPutImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullableStringPutOverHiddenStringPut
+            override fun put(t: String?): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking boxed type overriding hidden member and Kotlin generic one given boxed type as taking platform type`() {
         // the hidden member is a synthetic method of no generic signature, its type parameter told by the Kotlin metadata,
         // given Integer, a platform type, like the one of GenericPut, so that put(null) compiles

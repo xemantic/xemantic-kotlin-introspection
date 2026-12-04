@@ -4285,10 +4285,11 @@ internal class DefaultKotlinIntrospector(
          * So the result is not `0` when exactly one of them is a platform type, which tells the pick of the compiler
          * among the merged members, see [inheritedCandidates], also of two Java members, like a JDK method whose return type
          * K2 enhances, see [ENHANCED_RETURN_JDK_METHODS], merged with one returning a platform type,
-         * while for an override, see [refines], the overridden member is always a Kotlin one.
+         * while for an override, see [refines], the overridden member is always a Kotlin one,
+         * unless [ignorePlatform], like for the method of a Java class whose return type K2 enhances by the member it overrides.
          */
-        fun compareReturnType(other: InheritedCandidate, supertypeNamesOf: (String) -> Set<String>): Int? {
-            val isPlatformRivalry = returnsPlatformType != other.returnsPlatformType
+        fun compareReturnType(other: InheritedCandidate, supertypeNamesOf: (String) -> Set<String>, ignorePlatform: Boolean = false): Int? {
+            val isPlatformRivalry = !ignorePlatform && returnsPlatformType != other.returnsPlatformType
             val specificity = compareSpecificity(
                 takenReturnType ?: member.returnType, other.takenReturnType ?: other.member.returnType, supertypeNamesOf,
                 ignoreNullability = isPlatformRivalry
@@ -4431,6 +4432,29 @@ internal class DefaultKotlinIntrospector(
          */
         fun raisesVisibility(overridden: InheritedCandidate): Boolean =
             member.visibility == Visibility.PUBLIC && overridden.member.visibility != Visibility.PUBLIC
+
+        /**
+         * Whether the [member], of a generic Kotlin class, reached as the [reached] type along a path of Kotlin classes,
+         * is kept apart from the method of the Java class of the [java] candidate, though merged with it, or overridden by it,
+         * as K2 tells the boxed type the method takes from a primitive type given for a type parameter of the class,
+         * not nullable, see [isMergedJvmParameter], like the hidden `put(t: T)` of `HiddenGenericPut<Int>`
+         * from the `put(Integer)` of a Java class implementing `HiddenGenericPut<Integer>`, both supertypes of a class.
+         */
+        fun isKeptApartAlong(reached: KmType, java: InheritedCandidate): Boolean {
+            if (java.declarations !is JavaClass) return false
+            val descriptor = java.jvmMethod?.signature?.descriptor ?: return false
+            val declaration = (member as? Member.Function)?.declaration ?: return false
+            val arguments = AsmType.getArgumentTypes(descriptor)
+            if (declaration.receiverParameterType != null || arguments.size != declaration.valueParameters.size) return false
+            return classTypeParameterPositions.any { position ->
+                val id = (declaration.valueParameters[position].type.classifier as? KmClassifier.TypeParameter)?.id
+                val index = kmClass.typeParameters.indexOfFirst { it.id == id }
+                val type = reached.arguments.getOrNull(index)?.type
+                val argument = arguments[position]
+                type != null && !type.isNullable && (type.classifier as? KmClassifier.Class)?.name in PRIMITIVE_CLASS_NAMES &&
+                    argument.sort == AsmType.OBJECT && argument.internalName in BOXED_JVM_NAMES
+            }
+        }
 
         /**
          * Whether the [member] is merged with the one of the [other] candidate, competing with it,
@@ -6693,7 +6717,7 @@ internal class DefaultKotlinIntrospector(
         // the classes of the targets reached from the inheriting class, depth-first in the order of declaration
         // of the direct supertypes, by the first path to each, by the positions among the direct supertypes,
         // once passing a platform giver, and once not, not walked through
-        fun reaches(targets: Set<String>): List<Reach> {
+        fun reaches(targets: Set<String>, from: String = kmClass.name): List<Reach> {
             val reaches = ArrayList<Reach>()
             val visited = HashSet<Pair<String, Boolean>>()
             fun walk(name: String, path: List<Int>, isPlatform: Boolean) {
@@ -6707,13 +6731,17 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
             }
-            walk(kmClass.name, emptyList(), isPlatform = false)
+            walk(from, emptyList(), isPlatform = false)
             return reaches
         }
         // the type of the class reached, of the type arguments given along the path, or null when not told,
         // like through a raw Java supertype
-        fun typeReached(reach: Reach): KmType? {
-            var type = reach.path.firstOrNull()?.let { kmClass.supertypes.getOrNull(it) }?.substituted(inheriting) ?: return null
+        // also from the class of another name, a supertype, as it declares its supertypes, like a Java class
+        fun typeReached(reach: Reach, from: String = kmClass.name): KmType? {
+            val first = reach.path.firstOrNull() ?: return null
+            var type = if (from == kmClass.name) kmClass.supertypes.getOrNull(first)?.substituted(inheriting) else {
+                declaredSupertypes[from]?.second?.getOrNull(first)
+            } ?: return null
             reach.path.drop(1).forEach { index ->
                 val (superKmClass, supertypes) = (type.withSuspendFunctionTypeClass().classifier as? KmClassifier.Class)
                     ?.let { declaredSupertypes[it.name] } ?: return null
@@ -7497,8 +7525,22 @@ internal class DefaultKotlinIntrospector(
             candidate.declarations is JavaClass && candidate.kmClass.kind != ClassKind.INTERFACE
         fun isKotlinClassMember(candidate: InheritedCandidate) =
             candidate.declarations !is JavaClass && candidate.declarations !is BuiltinClass && candidate.kmClass.kind != ClassKind.INTERFACE
+        // whether the Kotlin member the Java class of the java candidate inherits, contributed first, is kept apart from its method
+        // by a primitive type its class is given by Kotlin, see InheritedCandidate.isKeptApartAlong, like the hidden put(t: T)
+        // of `IntPut : HiddenGenericPut<Int>` from the put(Integer) of a Java class implementing IntPut, which the method
+        // overrides otherwise, taking its names, see namedByKotlinMembers, and its return type, or null when the Java class
+        // does not reach it
+        fun isKeptApartInJavaClass(java: InheritedCandidate, kotlin: InheritedCandidate): Boolean? {
+            val reach = reaches(setOf(kotlin.name), from = java.name).firstOrNull() ?: return null
+            return !reach.isPlatform && typeReached(reach, from = java.name)?.let { kotlin.isKeptApartAlong(it, java) } == true
+        }
+        // whether the method of a Java class overrides the hidden member for K2, which enhances its return type by it then,
+        // equally specific, so that the one contributed first wins, like the put(Integer) of a Java class implementing
+        // HiddenGenericPut<Integer>, for `X : JavaPut(), JavaGenericHiddenPut<Int>`
+        fun isOverridingHidden(java: InheritedCandidate, hidden: InheritedCandidate): Boolean =
+            hidden.isHidden && java.declarations is JavaClass && java.overrides(hidden) && isKeptApartInJavaClass(java, hidden) == false
         fun wins(a: InheritedCandidate, aIndex: Int, b: InheritedCandidate, bIndex: Int): Boolean =
-            when (val specificity = a.compareReturnType(b, supertypeNamesOf)) {
+            when (val specificity = a.compareReturnType(b, supertypeNamesOf, ignorePlatform = isOverridingHidden(a, b) || isOverridingHidden(b, a))) {
                 null -> false
                 0 -> when {
                     a.declarations is JavaClass && b.declarations is JavaClass && isJavaClassMember(a) != isJavaClassMember(b) ->
@@ -8002,11 +8044,18 @@ internal class DefaultKotlinIntrospector(
                 val isClashing = java.jvmMethod?.signature?.let { signature ->
                     takesClashingNullability(java.declarations.clazz, signature.name, signature.descriptor)
                 } == true
+                val takesNullable = parameters.any { it.type.isNullable && (it.type.classifier as? KmClassifier.Class)?.name != ARRAY_CLASS_NAME }
+                // the member the Java class inherits, contributed first, kept apart from the method by a primitive type
+                // its class is given by Kotlin, see InheritedCandidate.isKeptApartAlong, like the hidden put(t: T) of
+                // `IntPut : HiddenGenericPut<Int>` from the put(Integer) of a Java class implementing IntPut, whatever the
+                // inheriting class reaches first, unlike the one given Integer by the Java class, or String along any path,
+                // or a member the Java class does not reach, merged with the method, taking null, reached first through Kotlin
+                fun isKeptApart(kotlin: InheritedCandidate): Boolean = isKeptApartInJavaClass(java, kotlin)
+                    ?: (takesNullable && reaches(setOf(kotlin.name)).firstOrNull()?.isPlatform != true)
                 val isNoOverride = !isClashing &&
-                    parameters.any { it.type.isNullable && (it.type.classifier as? KmClassifier.Class)?.name != ARRAY_CLASS_NAME } &&
                     kotlinMembers.any { kotlin ->
                         kotlin.classTypeParameterPositions.isNotEmpty() &&
-                            (reaches(setOf(kotlin.name)).firstOrNull()?.isPlatform != true || isJoinedByKotlinClassBelow(kotlin)) &&
+                            (isKeptApart(kotlin) || takesNullable && isJoinedByKotlinClassBelow(kotlin)) &&
                             // unless joined into a member given its type arguments by Java, which the method overrides then,
                             // like the put(t: T) of GenericPut<Int> of `Y : JavaBase(), GenericPut<Int>`, see ofPrimitives
                             !isJoinedByKotlinClassBelow(kotlin, isPickedPlatform = true)
@@ -8189,7 +8238,7 @@ internal class DefaultKotlinIntrospector(
                 .namedByKotlinMembers().withContributedOperators().markedAlongSeveralPaths()
         }
         val candidatesByClass = candidates.groupBy { it.name }
-        val contributions = HashMap<Pair<String, InheritedCandidate>, List<InheritedCandidate>>()
+        val contributions = HashMap<Triple<String, InheritedCandidate, String?>, List<InheritedCandidate>>()
         // the members merged with the listed candidate which the class named name contributes to its subclasses:
         // its own one, or the hidden one overriding it, or else the one picked of the ones its direct supertypes contribute,
         // in the order of declaration, like the hidden f() of Left for `interface Join : Left, Right`, also when Right overrides it,
@@ -8197,15 +8246,31 @@ internal class DefaultKotlinIntrospector(
         // but not with the first one of its group, stays apart, like the hidden put(key: Int) of HiddenPut
         // for `abstract class Join : JGenOfInteger(), HiddenPut, GenericPut<Int>`, whose put(Object) is grouped with put(t: T),
         // or none, or all of them, when none can be picked, as some cannot be compared
-        fun contribution(name: String, candidate: InheritedCandidate): List<InheritedCandidate> =
-            contributions.getOrPut(name to candidate) {
-                val merged = candidatesByClass[name].orEmpty()
-                    .filter { it === candidate || it.isMergedWith(candidate) || it.overrides(candidate) }
+        // told along the path of the positions among the direct supertypes from the inheriting class, passing a platform giver,
+        // or not, see reaches, as K2 keeps the hidden member of a path giving its class a primitive type apart from the method
+        // of a Java class taking the boxed type, see isKeptApartAlong, while it merges the one of another path with it
+        fun contribution(
+            name: String,
+            candidate: InheritedCandidate,
+            path: List<Int> = emptyList(),
+            isPlatform: Boolean = false
+        ): List<InheritedCandidate> {
+            val own = candidatesByClass[name].orEmpty()
+            // the type arguments the path gives the class, which tell the ones of its supertypes, told apart in the cache
+            val reached = if (path.isEmpty()) null else typeReached(Reach(name, path, isPlatform, giver = name, isPlatformBelow = isPlatform))
+            val pathKey = if (path.isEmpty()) null else "$isPlatform ${reached?.structureKey()}"
+            return contributions.getOrPut(Triple(name, candidate, pathKey)) {
+                val related = own.filter { it === candidate || it.isMergedWith(candidate) || it.overrides(candidate) }
+                val apart = if (reached == null || isPlatform) emptyList() else {
+                    related.filter { it.isHidden && it !== candidate && it.isKeptApartAlong(reached, candidate) }
+                }
+                val merged = (related - apart.toSet())
                     .ifEmpty {
+                        if (apart.isNotEmpty()) return@getOrPut emptyList()
                         // but the members the class overrides, like the put(T) of JRvGen<T> by the put(Integer) of its Java subclass
-                        val own = candidatesByClass[name].orEmpty()
-                        val picks = directSupertypes[name].orEmpty().map { supertype ->
-                            contribution(supertype, candidate).filter { picked -> own.none { it.overrides(picked) } }
+                        val picks = directSupertypes[name].orEmpty().mapIndexed { index, supertype ->
+                            contribution(supertype, candidate, path + index, isPlatform || givesPlatformTypes(name, supertype))
+                                .filter { picked -> own.none { it.overrides(picked) } }
                         }
                         picks.firstOrNull { it.size > 1 } ?: picks.flatten().distinct().let { contributed ->
                             val groups = groupedAroundFirst(contributed)
@@ -8216,6 +8281,7 @@ internal class DefaultKotlinIntrospector(
                     }
                 winner(merged)?.let { listOf(it) } ?: merged
             }
+        }
         // a member overridden only by hidden ones is still inherited when the compiler picks it,
         // like the visible f() of Root for `interface Join : Root, Left`, whose Left overrides it as hidden,
         // or the run() of java.lang.Runnable for `abstract class Join : Runnable, HiddenRun`, of the same JVM signature,
