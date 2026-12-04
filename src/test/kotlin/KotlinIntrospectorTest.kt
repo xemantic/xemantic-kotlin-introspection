@@ -13955,6 +13955,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint synthetic property as val when internal setter of type parameter is below getter of nullable type argument through annotated or marked Java subclass`() {
+        // kotlinc reports 'val' cannot be reassigned for x.p = x.p, the type variable passed on being no platform type
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughNotNullPassingJava.p") should {
+            have("// also property: val p" in lines())
+        }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughMarkedPassingJava.p") should {
+            have("// also property: val p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java class below marked one`() {
+        // passed on, as written, to the marked one, or given a type, by a Java class below it, which kotlinc calls the setP(p: T) for
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterBelowMarkedPassingJava.p") should {
+            have("// also property: var p" in lines())
+        }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassingJava.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
     fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java subclass giving type`() {
         // kotlinc compiles x.p = 1 in another module, calling the internal setP(p: T), as the Integer a Java class gives is a platform type
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughGivingJava.p") should {
@@ -14116,6 +14138,88 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughKotlin.p") should {
             have("// also property: var p" in lines())
             have(lines().none { " setP(" in it })
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes type parameter given nullable type`() {
+        // kotlinc compiles x.p = x.p in another module, calling the setP(p: T) taking the Int? the getter returns
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughNullableGiving.p") should {
+            have("// also property: var p" in lines())
+            have(lines().none { " setP(" in it })
+        }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalOnlySetterNullableGiving.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes nullable type of getter overridden to return not null`() {
+        // kotlinc compiles x.p = x.p in another module, the setP(p: T) taking the Int? of the getP() the class overrides
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughNullableGivingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes platform type passed on by Java class above annotated one`() {
+        // the Int! of the generic Java class passing its type variable, as written, whatever not null type is given below it
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterNotNullBelowPassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterBelowMarkedPassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes Java collection type of platform elements`() {
+        // the (Mutable)List<Int!>! given by the Java class, which kotlinc sets for the MutableList<Int?>? of the overridden getter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterJavaListOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes Kotlin type passed on by Java class as platform type`() {
+        // the (List<Int>)! given below the generic Java class passing its type variable, as written, set for the List<Int>? getter
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterKotlinListBelowPassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter is below annotated Java passer extended raw`() {
+        // kotlinc compiles x.p = x.p in another module, the setP(p: T) taking the erasure the Any? getter returns
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterRawBelowNullablePassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter is above Java getter override below annotated Java passer`() {
+        // kotlinc compiles x.p = x.p in another module, the Java class overriding the getter of the marked one below the @NotNull W passer
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter takes erasure of raw Java superclass`() {
+        // kotlinc reports cannot access for x.p = x.p in another module, the internal setP(p: T) taking the erasure
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterBelowRawLeaf.p") should {
+            have("// also property: val p" in lines())
+        }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalOnlySetterBelowRaw.p") should {
+            have("// also property: val p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter takes type parameter given definitely non-null type`() {
+        // kotlinc compiles x.p = x.p in another module, the setP(p: T) taking the W & Any the getter returns
+        resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinSyntheticPropertyInternalOnlySetterNotNullMid.p") should {
+            have("// also property: var p" in lines())
         }
     }
 
@@ -20229,6 +20333,54 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
             fun <T : Comparable<T>> com.xemantic.kotlin.introspection.test.PlatformTriple<String, String, List<T?>>.stringListThird()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface without extension callable only on witness kotlinc fails on against nullable type`() {
+        // V! against DeepComparable? can be only DeepComparable, on which kotlinc fails, or DeepComparable?,
+        // while x.stringNullableSecond() compiles for a DeepJavaNullableSamePair<String>, its String! matching String? too
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNullableSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNullableSamePair [page 1/1]
+            interface DeepJavaNullableSamePair<V> : JavaDeepNullableSamePair<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface of definitely not nullable type without extension callable only on witness kotlinc fails on`() {
+        // (V & Any)! is DeepComparable! for V of DeepComparable, and of DeepComparable?, on both of which kotlinc fails
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullSamePair [page 1/1]
+            interface DeepJavaNotNullSamePair<V> : JavaDeepNullableSamePair<V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of nullable bound without extension callable only on nullable witness violating it`() {
+        // V & Any can be only String for x.nullableFirstStringSecond(), V either String, of DeepNullablePair<String, String>,
+        // or String?, which is no Comparable<String?>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepNullableBoundPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepNullableBoundPair [page 1/1]
+            interface DeepNullableBoundPair<V : Comparable<V>?> : DeepNullablePair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
         """.trimIndent()
     }
 

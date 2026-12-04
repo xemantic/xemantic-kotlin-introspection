@@ -650,6 +650,30 @@ internal fun givesPlainSuperclassTypeArgument(type: Class<*>, index: Int): Boole
 }
 
 /**
+ * Whether the Java class [type] gives the type argument at the [index] of its superclass as a platform type at the top,
+ * like the `List<@NotNull Integer>` of `extends D<List<@NotNull Integer>>`, the `(List<Int>)!`,
+ * unlike an `@NotNull Integer`, or one of a class marked by `@NullMarked`, also by its package (#450).
+ */
+internal fun givesPlainTopSuperclassTypeArgument(type: Class<*>, index: Int): Boolean = reflectedValue(default = false) {
+    !type.isKotlinClass && !type.isJdkClass && nullMarking(type) != true &&
+        "$index;" !in javaNullabilities.get(type).supertypeArguments[-1].orEmpty()
+}
+
+/**
+ * Whether the Java class [type], marked by `@NullMarked`, also by its package, gives a type variable of its own,
+ * of a nullable bound, see [JavaClassNullability.nullableBounds], not annotated, as the type argument at the [index] of its superclass,
+ * like the `W` of `JM<W extends @Nullable Object> extends D<W>`, of the nullability of the type it is given in turn (#450).
+ */
+internal fun passesNullableBoundedTypeVariable(type: Class<*>, index: Int): Boolean = reflectedValue(default = false) {
+    if (type.isKotlinClass || type.isJdkClass || nullMarking(type) != true) return@reflectedValue false
+    val argument = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments?.getOrNull(index) as? TypeVariable<*>
+        ?: return@reflectedValue false
+    val nullability = javaNullabilities.get(type)
+    type.typeParameters.indexOf(argument) in nullability.nullableBounds &&
+        nullability.supertypeArguments[-1].orEmpty().keys.none { it.startsWith("$index;") }
+}
+
+/**
  * Erases the type arguments of this raw supertype of a Java class, when it is a Kotlin class, declared by the [supertypeClass],
  * to the bounds of its type parameters, as kotlinc erases them, see [rawErasure], like `Any?` of `T`,
  * or `CharSequence` of `T : CharSequence`, like `Box<List<Any?>>` of the raw `ListBox`, where `interface ListBox<T> : Box<List<T>>`,

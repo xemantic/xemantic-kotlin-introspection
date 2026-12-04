@@ -419,7 +419,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   as a sweep listed by no row reads as every callable extension missed (#419).
 
 - Java reflection erases the `W?` and `W & Any` a Kotlin class gives its superclass, like `L0<W> : D<W?>()`, to the bare `TypeVariable` of `genericSuperclass`,
-  so a walk telling whether a type argument reaches a Kotlin class as a platform type has to read the supertypes of the `KmClass` — see `isGivenPlainPlatformType` (#433).
+  so a walk telling whether a type argument reaches a Kotlin class as a platform type has to read the supertypes of the `KmClass` — see `givenPlainPlatformType` (#433).
 
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
