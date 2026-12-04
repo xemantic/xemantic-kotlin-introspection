@@ -1629,15 +1629,11 @@ internal class OverrideResolver(
                 } else if (indirectCopy != null) {
                     // which kotlinc then finds by those names, like the class of the metadata name of the copy itself, see isMetadataNamed
                     kmClass.supertypes.forEach { type -> (type.classifier as? KmClassifier.Class)?.name?.let { copiedNames += it } }
-                    // or else, like when the copy cannot be loaded, by the relocation of the copy, looked up last, see supertypeRelocations
-                    Relocation.of(kmClass.name, foundName)?.let { copyRelocation ->
-                        kmClass.supertypes.forEach { type ->
-                            (type.classifier as? KmClassifier.Class)?.name?.let { supertypeRelocations.putIfAbsent(it, copyRelocation) }
-                        }
-                    }
                     // while the supertypes of an indirect copy, looked up by their metadata names, as kotlinc does,
-                    // are found by the names its class file tells when not found so, like lib/X relocated alone to sh/lib/X
-                    reflectedRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->
+                    // are found by the names its class file tells when not found so, like lib/X relocated alone to sh/lib/X,
+                    // or s3/X, the copy copied with it, read from the class file when the copy cannot be loaded,
+                    // but never a class no class file names, like a decoy of another version in the package of the copy
+                    copyRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->
                         if (!foundDeclaration(relocation, metadataName).second.isFound) {
                             reflectedSupertypeNames.putIfAbsent(metadataName, inPackage(packageOf(jvmName), metadataName.substringAfterLast('/')))
                         }
@@ -1767,6 +1763,19 @@ internal class OverrideResolver(
         if (metadataSupertypes.isEmpty()) return emptyMap()
         val jvmSupertypes = reflectedSupertypeNames(name) ?: return emptyMap()
         return relocatedNames(metadataSupertypes.keys, jvmSupertypes).mapKeys { (metadataName, _) -> metadataSupertypes.getValue(metadataName) }
+    }
+
+    /**
+     * The JVM internal names the class file of the copy of the Kotlin class [kmClass], found by the [name], refers to its relocated
+     * supertypes by, like [reflectedRelocatedSupertypes], or else, when the copy cannot be loaded, as its class file tells,
+     * see [jvmSupertypeNames].
+     */
+    private fun copyRelocatedSupertypes(name: String, kmClass: KmClass): Map<String, String> {
+        val metadataSupertypes = kmClass.relocatableSupertypes()
+        if (metadataSupertypes.isEmpty()) return emptyMap()
+        val jvmSupertypes = jvmSupertypeNames(name) { readClassBytesByMetadataName(name)?.let { readClass(it) } } ?: return emptyMap()
+        return relocatedNames(metadataSupertypes.keys, jvmSupertypes.names)
+            .mapKeys { (metadataName, _) -> metadataSupertypes.getValue(metadataName) }
     }
 
     /**

@@ -843,7 +843,7 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
-    fun `should find supertype of copy by relocation of copy when original is relocated alone and copy cannot be loaded`() {
+    fun `should find supertype of copy by name class file of copy gives when original is relocated alone and copy cannot be loaded`() {
         // given
         // like another version of CopiedLeaf and CopiedParent, copied together to copy/, next to the originals,
         // CopiedParent relocated alone by shading, to shaded/ in every class file, and the CopiedBase of the copy missing,
@@ -870,13 +870,45 @@ class ClassLoaderIntrospectionTest {
         val signature = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedLeafOwner")
 
         // then
-        // kotlinc takes first() of the copy of CopiedParent, of the same metadata name, overridden
+        // as kotlinc does on the classpath not relocated, taking first() of the CopiedParent found by its metadata name,
+        // the original, overridden
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.CopiedLeafOwner [page 1/1]
             abstract class CopiedLeafOwner : CopiedLeafJavaMid {
                 override fun first()
             }
         """.trimIndent()
+    }
+
+    @Test
+    fun `should not take class of supertype of copy in package of copy which no class file names`() {
+        // given
+        // like another version of CopiedParent copied to copy/, next to the original, which the Java interface names,
+        // the CopiedBase it extends missing, while a class of another version of the metadata name CopiedBase is in copy/,
+        // which no class file names
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "$isolated/copyv2/CopiedParent" to "copy/$isolated/CopiedParent"
+        val decoy = "$isolated/copyv2/CopiedBase" to "copy/$isolated/CopiedBase"
+        val root = isolatedTestFixturesCopy("copiedParentDecoy", "CopiedBase.class") { fileName, bytes ->
+            if (fileName.endsWith(".class")) withRelocatedNames(bytes, mapOf(copy)::get) else bytes
+        }
+        root.resolve("${copy.first}.class").toFile().delete()
+        val metadataNames = listOf(copy.first, decoy.first).associateWith { "$isolated/${it.substringAfterLast('/')}" }
+        listOf(copy, decoy).forEach { (name, relocatedName) ->
+            val original = isolatedTestFixtures.map { it.resolve("$name.class") }.single { it.exists() }
+            val target = root.resolve("$relocatedName.class")
+            target.parent.createDirectories()
+            val relocated = if (name == decoy.first) mapOf(copy, decoy) else mapOf(copy)
+            target.writeBytes(withNamesInMetadata(withRelocatedNames(original.readBytes(), relocated::get), metadataNames::get))
+        }
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val base = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedParentOwner.base")
+
+        // then
+        // kotlinc reports `unresolved reference 'base'`, CopiedBase missing
+        assert(base == null)
     }
 
     @Test

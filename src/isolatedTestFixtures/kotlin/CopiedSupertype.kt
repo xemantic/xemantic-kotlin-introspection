@@ -60,6 +60,9 @@ abstract class CopiedLeafOwner : CopiedLeafJavaMid {
     override fun first() {}
 }
 
+// implementing the copy of CopiedParent through the Java interface, next to the original
+abstract class CopiedParentOwner : CopiedParentJavaMid, CopiedParent
+
 class CopiedEvent
 
 // a generic original, next to which tests put a copy of another version of it, see CopiedGenericOtherVersion

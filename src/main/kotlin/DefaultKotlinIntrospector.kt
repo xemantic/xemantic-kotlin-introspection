@@ -5912,7 +5912,10 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
             }
-            if (superDeclarations !is JavaClass) superSupertypes.classNames().forEach { referrers.putIfAbsent(it, superDeclarations) }
+            // but a copy walked apart, see unlocatedSupertype, whose relocation would take a class no class file names,
+            // like a decoy of another version in the package of the copy, which kotlinc never takes
+            val isApartCopy = name != superKmClass.name && declarations.overrideOwner?.let { overrideResolver.isApartCopy(it, name) } == true
+            if (superDeclarations !is JavaClass && !isApartCopy) superSupertypes.classNames().forEach { referrers.putIfAbsent(it, superDeclarations) }
             superSupertypes.forEachIndexed { supertypeIndex, superSupertype ->
                 val superName = (superSupertype.classifier as? KmClassifier.Class)?.name ?: return@forEachIndexed
                 givenByKotlinClass.putIfAbsent(superName, superSupertype.arguments.map { argument ->

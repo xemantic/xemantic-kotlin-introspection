@@ -448,6 +448,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   fails with `'extra' overrides nothing`,
   and it takes the class found by the metadata name `lib/X` also when the class file of a Kotlin supertype names `lib/old/X`,
   another version, which the listing follows only next to such a copy, see `isMetadataNamed`.
+  A supertype of the copy missing by its metadata name is found only by the name a class file gives it, see `copyRelocatedSupertypes`:
+  the relocation of the copy would take a class of another version in its package, like `s3/Y` next to a missing `lib/Y`,
+  whose members kotlinc rejects (`unresolved reference 'y3'`) — and so would the walk of the members, see `isApartCopy` in `inheritedCandidates`.
 
 ## Anti-patterns to avoid
 
