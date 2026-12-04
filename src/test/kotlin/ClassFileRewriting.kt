@@ -132,6 +132,19 @@ internal fun withClassNameInMetadata(bytes: ByteArray, name: String): ByteArray 
 }
 
 /**
+ * Names the class, and its direct supertypes, by the names the [rename] tells in its metadata, like a class compiled by those names,
+ * a copy of another version of a class, see [withClassNameInMetadata].
+ */
+internal fun withNamesInMetadata(bytes: ByteArray, rename: (String) -> String?): ByteArray = withMetadata(bytes) {
+    val metadata = KotlinClassMetadata.readStrict(it) as KotlinClassMetadata.Class
+    metadata.kmClass.name = rename(metadata.kmClass.name) ?: metadata.kmClass.name
+    metadata.kmClass.supertypes.forEach { type ->
+        (type.classifier as? KmClassifier.Class)?.name?.let(rename)?.let { name -> type.classifier = KmClassifier.Class(name) }
+    }
+    metadata.write()
+}
+
+/**
  * Adds the legacy context receivers of the [types] to the class metadata,
  * like of `context(Logger) class Foo` compiled with `-Xcontext-receivers`, which the current compiler no longer compiles.
  */
