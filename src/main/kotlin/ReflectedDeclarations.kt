@@ -202,6 +202,21 @@ internal fun overridesBuiltinJavaMethod(method: Method): Boolean {
 private val ANY_MEMBER_NAMES = setOf("equals", "hashCode", "toString")
 
 /**
+ * The method of the [methods] of a class of the [name] and the parameter types of the JVM method [descriptor],
+ * the JVM method of a member, or an override of it of a covariant return type: the one of the [descriptor] exactly,
+ * or else one which is not a bridge, as the JVM reflects the methods of a class in no particular order,
+ * which differs with what was loaded before, like the bridge `getP()Object` next to the abstract `getP()String`
+ * of a property declared abstract again given String, or `null` if there is none.
+ */
+internal fun methodOfParameters(methods: List<Method>, name: String, descriptor: String): Method? {
+    val parameters = descriptor.substringBefore(')')
+    val candidates = methods.filter { it.name == name && AsmType.getMethodDescriptor(it).substringBefore(')') == parameters }
+    return candidates.firstOrNull { AsmType.getMethodDescriptor(it) == descriptor }
+        ?: candidates.firstOrNull { !it.isBridge }
+        ?: candidates.firstOrNull()
+}
+
+/**
  * The JVM signature of the [method], like `java/util/List.reversed()Ljava/util/List;`, see [HIDDEN_JDK_METHODS].
  */
 internal fun jvmSignature(method: Method): String =

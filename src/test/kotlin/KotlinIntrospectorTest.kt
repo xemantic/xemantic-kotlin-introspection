@@ -27540,6 +27540,27 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should tell generic hidden property declared abstract again next to its bridge`() {
+        // the abstract getP()String is told by its exact JVM signature, not by the bridge getP()Object of the same parameters,
+        // which the JVM reflects in any order, so that the note depended on what was listed before (#454)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenValReabstractedSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenValReabstractedSub [page 1/1]
+            abstract class HiddenValReabstractedSub : HiddenValReabstracted {
+                // must implement hidden: val p: String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell generic hidden member implemented by method of Java class of another JVM signature`() {
+        // the Java h(java.util.List) overrides h(t: T) given List<String>, `h(Object)`, as kotlinc 2.4.21 tells, though javac bridges none (#454)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaBodySub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericJavaBodySub [page 1/1]
+            abstract class HiddenGenericJavaBodySub : com.xemantic.kotlin.introspection.test.other.JavaListBodyOverHiddenGeneric
+        """.trimIndent()
+    }
+
+    @Test
     fun `should tell hidden member of default of Java interface declared abstract again by Java class`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") should {
             have("// must implement hidden: fun h(t: MutableList<String>): String" in toString())
