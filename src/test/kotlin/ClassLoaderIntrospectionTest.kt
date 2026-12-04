@@ -761,6 +761,165 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should list members of copy of supertype which Java supertype names next to original reached later through Kotlin supertype`() {
+        // given
+        // like another version of Copied, relocated alone to copy/ with the Java interface extending it,
+        // its metadata naming it Copied, next to the original Copied, which the Kotlin interface extends
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "copy/$isolated/Copied"
+        val relocated = mapOf("$isolated/CopiedOtherVersion" to copy)
+        val root = isolatedTestFixturesCopy("copiedSupertype", "CopiedOtherVersion.class") { fileName, bytes ->
+            if (fileName == "CopiedJavaMid.class") withRelocatedNames(bytes, relocated::get) else bytes
+        }
+        val otherVersion = isolatedTestFixtures.map { it.resolve("$isolated/CopiedOtherVersion.class") }.single { it.exists() }
+        val target = root.resolve("$copy.class")
+        target.parent.createDirectories()
+        target.writeBytes(withClassNameInMetadata(withRelocatedNames(otherVersion.readBytes(), relocated::get), "$isolated/Copied"))
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signatures = listOf("first", "third", "fourth").map {
+            introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.$it")
+        }
+
+        // then
+        // kotlinc links the copy apart from the original, so that the members of both are inherited, first() of both merged
+        signatures[0] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.first [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun first()
+        """.trimIndent()
+        signatures[1] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.third [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun third()
+        """.trimIndent()
+        signatures[2] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.fourth [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun fourth()
+        """.trimIndent()
+    }
+
+
+    @Test
+    fun `should not take class of supertype of copy in package of copy which no class file names`() {
+        // given
+        // like another version of CopiedParent copied to copy/, next to the original, which the Java interface names,
+        // the CopiedBase it extends missing, while a class of another version of the metadata name CopiedBase is in copy/,
+        // which no class file names
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "$isolated/copyv2/CopiedParent" to "copy/$isolated/CopiedParent"
+        val decoy = "$isolated/copyv2/CopiedBase" to "copy/$isolated/CopiedBase"
+        val root = isolatedTestFixturesCopy("copiedParentDecoy", "CopiedBase.class") { fileName, bytes ->
+            if (fileName.endsWith(".class")) withRelocatedNames(bytes, mapOf(copy)::get) else bytes
+        }
+        root.resolve("${copy.first}.class").toFile().delete()
+        val metadataNames = listOf(copy.first, decoy.first).associateWith { "$isolated/${it.substringAfterLast('/')}" }
+        listOf(copy, decoy).forEach { (name, relocatedName) ->
+            val original = isolatedTestFixtures.map { it.resolve("$name.class") }.single { it.exists() }
+            val target = root.resolve("$relocatedName.class")
+            target.parent.createDirectories()
+            val relocated = if (name == decoy.first) mapOf(copy, decoy) else mapOf(copy)
+            target.writeBytes(withNamesInMetadata(withRelocatedNames(original.readBytes(), relocated::get), metadataNames::get))
+        }
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val base = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedParentOwner.base")
+
+        // then
+        // kotlinc reports `unresolved reference 'base'`, CopiedBase missing
+        assert(base == null)
+    }
+
+
+    @Test
+    fun `should list member of copy of generic supertype which Java supertype names first once with platform type of first path`() {
+        // given
+        // like another version of CopiedGeneric, relocated alone to copy/ with the Java interface extending it,
+        // next to the original CopiedGeneric, which the Kotlin interface extends, reached after the copy,
+        // and the same with the original and its type argument relocated by shading, shaded/ in every class file
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "copy/$isolated/CopiedGeneric"
+        val roots = listOf(emptyMap(), listOf("CopiedEvent", "CopiedGeneric").associate { "$isolated/$it" to "shaded/$isolated/$it" })
+            .mapIndexed { index, shaded ->
+                val relocated = shaded + ("$isolated/CopiedGenericOtherVersion" to copy)
+                val root = isolatedTestFixturesCopy(
+                    "copiedGenericSupertype$index", "CopiedGenericOtherVersion.class", *shaded.keys.map { "${it.substringAfterLast('/')}.class" }.toTypedArray()
+                ) { fileName, bytes ->
+                    if (fileName.endsWith(".class")) withRelocatedNames(bytes, relocated::get) else bytes
+                }
+                (relocated.keys).forEach { name ->
+                    val original = isolatedTestFixtures.map { it.resolve("$name.class") }.single { it.exists() }
+                    val target = root.resolve("${relocated.getValue(name)}.class")
+                    target.parent.createDirectories()
+                    val bytes = withRelocatedNames(original.readBytes(), relocated::get)
+                    target.writeBytes(if (name.endsWith("OtherVersion")) withClassNameInMetadata(bytes, "$isolated/CopiedGeneric") else bytes)
+                }
+                root
+            }
+
+        // when
+        val signatures = roots.map { root ->
+            KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+                .resolve("com.xemantic.kotlin.introspection.isolated.CopiedGenericThroughJavaFirst.gfirst")
+        }
+
+        // then
+        // kotlinc merges gfirst of both, taking the platform type CopiedEvent! of the path through the Java interface, named first
+        signatures.forEach { signature ->
+            signature sameAsKotlin """
+                // com.xemantic.kotlin.introspection.isolated.CopiedGenericThroughJavaFirst.gfirst [page 1/1]
+                // inherited from com.xemantic.kotlin.introspection.isolated.CopiedGeneric
+                fun gfirst(t: CopiedEvent?)
+            """.trimIndent()
+        }
+    }
+
+
+    @Test
+    fun `should look supertypes of copy which Java supertype names up by their metadata names not by the copies shipped with it`() {
+        // given
+        // like another version of CopiedParent and CopiedBase copied together to copy/, the class file of the copy of CopiedParent
+        // naming the copy of CopiedBase, which the Java interface extends, next to the originals, their metadata naming them
+        // by the names of the originals
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copies = listOf("CopiedParent", "CopiedBase").associate { "$isolated/copyv2/$it" to "copy/$isolated/$it" }
+        val root = isolatedTestFixturesCopy("copiedWithItsSupertype") { fileName, bytes ->
+            if (fileName == "CopiedParentJavaMid.class") withRelocatedNames(bytes, copies::get) else bytes
+        }
+        val metadataNames = copies.keys.associateWith { "$isolated/${it.substringAfterLast('/')}" }
+        copies.forEach { (name, copyName) ->
+            val otherVersion = isolatedTestFixtures.map { it.resolve("$name.class") }.single { it.exists() }
+            val target = root.resolve("$copyName.class")
+            target.parent.createDirectories()
+            target.writeBytes(withNamesInMetadata(withRelocatedNames(otherVersion.readBytes(), copies::get), metadataNames::get))
+        }
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signatures = listOf("third", "originalBase", "base").map {
+            introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedParentThroughJavaMid.$it")
+        }
+
+        // then
+        // kotlinc takes the copy of CopiedParent as a class of its own, its supertype CopiedBase the original, found by that name,
+        // reporting `unresolved reference 'base'`
+        signatures[0] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedParentThroughJavaMid.third [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.CopiedParent
+            fun third()
+        """.trimIndent()
+        signatures[1] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedParentThroughJavaMid.originalBase [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.CopiedBase
+            fun originalBase()
+        """.trimIndent()
+        assert(signatures[2] == null)
+    }
+
+    @Test
     fun `should name relocated Java class taken by member of Java supertype of indirect supertype next to supertype relocated elsewhere`() {
         // given
         // like by shading two libraries, the Kotlin interface to shaded/, as the class file of the class implementing it tells,

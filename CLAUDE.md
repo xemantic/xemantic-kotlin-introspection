@@ -451,6 +451,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
   fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
   so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421).
+  kotlinc looks the supertypes of such a copy up by their metadata names, never by the names its class file gives them,
+  but the same class files are also a library shaded whole, which kotlinc, seeing it not relocated, takes for the original:
+  a copy is walked apart only where the original and the supertypes of the copy are found by their metadata names, and nothing names them relocated,
+  see `apartCopies` — telling them apart past that, by the class file of the copy or by the relocation of the owner,
+  took a copy's own `s3/Y`, or a decoy at `sh/lib/Y`, where kotlinc reports `cannot access 'lib.Y'` (#447).
 
 ## Anti-patterns to avoid
 
