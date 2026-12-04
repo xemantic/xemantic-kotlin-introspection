@@ -19862,6 +19862,54 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve generic class through Java interface without extension callable only on witness kotlinc fails on against nullable type`() {
+        // V! against DeepComparable? can be only DeepComparable, on which kotlinc fails, or DeepComparable?,
+        // while x.stringNullableSecond() compiles for a DeepJavaNullableSamePair<String>, its String! matching String? too
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNullableSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNullableSamePair [page 1/1]
+            interface DeepJavaNullableSamePair<V> : JavaDeepNullableSamePair<V>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class through Java interface of definitely not nullable type without extension callable only on witness kotlinc fails on`() {
+        // (V & Any)! is DeepComparable! for V of DeepComparable, and of DeepComparable?, on both of which kotlinc fails
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullSamePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepJavaNotNullSamePair [page 1/1]
+            interface DeepJavaNotNullSamePair<V> : JavaDeepNullableSamePair<V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
+            fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class of nullable bound without extension callable only on nullable witness violating it`() {
+        // V & Any can be only String for x.nullableFirstStringSecond(), V either String, of DeepNullablePair<String, String>,
+        // or String?, which is no Comparable<String?>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepNullableBoundPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepNullableBoundPair [page 1/1]
+            interface DeepNullableBoundPair<V : Comparable<V>?> : DeepNullablePair<V, V & Any>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve generic class through Java interface of many type parameters each pinned to platform type`() {
         // 2^26 combinations of String! and String?, not built, while x.widePinned() compiles for a DeepWidePinsSub of Strings
         resolver.resolve(

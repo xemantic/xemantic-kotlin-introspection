@@ -10828,6 +10828,7 @@ internal class DefaultKotlinIntrospector(
      * as nullable, like `DeepComparable?` against `DeepPair<T, DeepComparable?>`,
      * and up to the nullability where it is definitely not nullable, or a platform type, like `V & Any`, or `V!` of a Java supertype,
      * against `DeepComparable`, either `DeepComparable` or `DeepComparable?`, each such combination a substitution, see #423,
+     * and a platform type, also the `(V & Any)!` of a `V & Any` passed through Java, against `DeepComparable?` too, see #445,
      * or `null` unless each type parameter of the class the supertype refers to is pinned so, to one type which is not `Nothing`,
      * the other ones, like the unused `W` of `DeepPair<V, V>`, telling nothing of the match,
      * or when the pins contradict each other, which [isCallableOn] tells otherwise.
@@ -10844,21 +10845,19 @@ internal class DefaultKotlinIntrospector(
             if (expected.flexibleTypeUpperBound != null || expected.platformMarkers != 0 || actual.platformMarkers != 0) return true
             val actualClassifier = actual.classifier
             if (actualClassifier is KmClassifier.TypeParameter) {
-                // but not a V & Any given for a type parameter of Java, (V & Any)!, which kotlinc matches like a platform type,
-                // while a type given for V makes it not nullable, like String of String & Any, see substituted
-                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids || actual.isNullable ||
-                    (actual.isDefinitelyNonNull && actual.flexibleTypeUpperBound != null)
-                ) {
-                    return true
-                }
+                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids || actual.isNullable) return true
                 val name = (expected.classifier as? KmClassifier.Class)?.name ?: return true
                 if (name == NOTHING_CLASS_NAME || !expected.refersOnlyTo { false }) return true
-                val types = if (actual.isDefinitelyNonNull || actual.flexibleTypeUpperBound != null) {
+                val isPlatform = actual.flexibleTypeUpperBound != null
+                val types = if (actual.isDefinitelyNonNull || isPlatform) {
                     // V & Any is a type, not nullable, for V of either it or its nullable type,
-                    // and V! for V of either it, a platform type then, which kotlinc matches like a nullable one too, or its nullable type
-                    if (expected.isNullable) return false
+                    // and V! for V of either it, a platform type then, which kotlinc matches like a nullable one too, or its nullable type,
+                    // also against a nullable X?, which X! matches as well, like a V & Any given for a type parameter of Java, (V & Any)!,
+                    // the platform type X! for V of either type, see pinnedWitness, while V & Any is never nullable, see #445
+                    if (expected.isNullable && !isPlatform) return false
                     val nullable = expected.copy().also { it.isNullable = true }
-                    val notNullable = if (actual.isDefinitelyNonNull) expected else expected.copy().also {
+                    val notNullable = if (!isPlatform) expected else expected.copy().also {
+                        it.isNullable = false
                         it.flexibleTypeUpperBound = KmFlexibleTypeUpperBound(nullable, typeFlexibilityId = null)
                     }
                     listOf(notNullable, nullable)
@@ -10906,7 +10905,7 @@ internal class DefaultKotlinIntrospector(
      * or, when such a bound refers to another type parameter of the class, like `W` of `V : W`,
      * the one of the [witnesses] of the same supertypes of the [key], which are of neither nullable nor platform types.
      * The [notTold] ones, `null` too, are a nullable type, or a platform type, without such a witness, see #423,
-     * and a nullable type whose violation of nullable bounds is not told otherwise, like `String?` of `V : Comparable<V>?`.
+     * while a nullable type violating a nullable bound, like `String?` of `V : Comparable<V>?`, is none, see #445.
      */
     private fun ClassSupertypes.pinnedWitness(
         substitution: Map<Int, KmType>,
@@ -10945,19 +10944,40 @@ internal class DefaultKotlinIntrospector(
         }
         if (!isSatisfied(substitution.mapValues { (_, type) -> type.plain() })) return null
         if (substitution.values.any { it.isNullable }) {
-            // a nullable type violating a bound which is not nullable, or else telling it
+            // a nullable type violating a bound which is not nullable, or else a nullable one, like String? of V : Comparable<V>?
             if (pinnedTypeParameters.any { typeParameter ->
                     substitution.getValue(typeParameter.id).isNullable && typeParameter.upperBounds.any { !it.isNullable && it.classifier is KmClassifier.Class }
                 }
             ) {
                 return null
             }
-            if (!isSatisfied(substitution.mapValues { (_, type) -> if (type.isNullable) type else type.plain() })) return null.also { notTold() }
+            if (!isSatisfied(substitution.mapValues { (_, type) -> if (type.isNullable) type else type.plain() })) return null
         }
-        val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substituted(substitution) } }
+        val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substitutedKeepingPlatformTypes(substitution) } }
         return ClassSupertypes(
             kmClass, names, witnessedTypes, supertypesOfSupertypes, supertypesOfJavaTypes, isWitness = true, located = located
         )
+    }
+
+    /**
+     * This type with the types of the [substitution] substituted, see [substituted], a platform type given for a type parameter
+     * staying one, like the `V!` of `JavaPair<V!, V & Any>` given `String`, or the `(V & Any)!` of a `V & Any` passed through Java
+     * given `String?`, each `String!`, which kotlinc matches like `String?` too, see #445.
+     */
+    private fun KmType.substitutedKeepingPlatformTypes(substitution: Map<Int, KmType>): KmType {
+        val substituted = substituted(substitution)
+        if (substituted === this) return this
+        if (classifier is KmClassifier.TypeParameter) {
+            if (flexibleTypeUpperBound == null || substituted.isNullable || substituted.flexibleTypeUpperBound != null) return substituted
+            return substituted.copy().also { type ->
+                type.flexibleTypeUpperBound = KmFlexibleTypeUpperBound(substituted.copy().also { it.isNullable = true }, typeFlexibilityId = null)
+            }
+        }
+        val arguments = arguments.map { projection ->
+            val type = projection.type ?: return@map projection
+            KmTypeProjection(projection.variance, type.substitutedKeepingPlatformTypes(substitution))
+        }
+        return substituted.copy(arguments, outerType?.substitutedKeepingPlatformTypes(substitution))
     }
 
     /**
