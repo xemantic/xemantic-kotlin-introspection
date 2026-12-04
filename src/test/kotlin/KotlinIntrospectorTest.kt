@@ -15566,6 +15566,108 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map of two type parameters with extension callable on witnesses built from receiver`() {
+        // V of List<String>, U of Set<String>, the String satisfying the bound of the T no type of the class tells, see #419,
+        // and V of List<Int>, U of Set<Int>, for T : Number
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessTwoParameterMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+            have(lines().any { ".witnessListKeysOfNumberSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of two type parameters with extension callable on witnesses built from receiver next to bound of five interfaces`() {
+        // V of List<String>, U of Set<String>, W of its bound, though the witnesses combined leave the types derived from the receiver out, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessTwoParameterDeeplyBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of two type parameters with extension of many type parameters callable on witnesses built from receiver`() {
+        // V of List<Pair<String, Pair<String, …>>>, U of Set<String>, of 22 type parameters given String, though their combinations are 2^22, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessTwoParameterMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfNestedPairs()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of long values with extension callable on witness built from receiver of comparable values`() {
+        // V of List<Long>, the Long the Comparable<Long> of Long tells for T, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessLongValueMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableOfValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of bounded set values with extension callable on witnesses built from receiver and bound`() {
+        // V of List<WitnessComparableOrder>, U of Set<WitnessComparableOrder>, the type the bound of U refers to, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessOrderSetBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of values comparable to long with extension callable on witness told by supertype of value`() {
+        // V of List<Long>, the Long the Comparable<Long> of WitnessMyLong tells for T, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessMyLongValueMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableOfValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of bounded set values with extension of many type parameters callable on witnesses built from receiver and bound`() {
+        // T1 of WitnessComparableOrder, the type the bound of U refers to, though the combinations of T2…T10 come first, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessOrderSetBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfPairsOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of string set values without extension callable only on Nothing built from receiver`() {
+        // U of Set<T> for T : Comparable<T>, T : Number would be a Set<String>, which only Nothing is, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringSetBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".witnessListKeysOfComparableNumberSetValues()" in it })
+            have(lines().any { ".witnessListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of string values with extension callable on witness built from receiver of comparable values`() {
+        // V of List<String>, a String being a Comparable<String>, though the receiver takes no type of the class in place of T, see #419
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.WitnessStringValueMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".witnessListKeysOfComparableOfValues()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of privately constructed class keys with extension callable on declared subclass of internal nested subclass`() {
         // like abstract class Y : JavaInternallyNestedSubclass(), List<Y>, Comparable<Y>, see #411
         resolver.resolve(

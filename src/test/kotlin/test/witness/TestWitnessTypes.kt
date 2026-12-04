@@ -294,3 +294,45 @@ abstract class WitnessPrivatelyConstructedWithInnerSubclass private constructor(
 interface WitnessPrivatelyConstructedWithInnerSubclassKeyMap<V : WitnessPrivatelyConstructedWithInnerSubclass> : Map<V, V>
 
 interface WitnessJavaPrivatelyConstructedWithInnerSubclassKeyMap<V : JavaPrivatelyConstructedWithInnerSubclass> : Map<V, V>
+
+// a V of List<String> and a U of Set<String>, of the List<T> and the Set<T> the receiver takes in their places,
+// with a type satisfying the bounds of T in place of the T no type of the class tells, make a Map<V, U> a Map<List<T>, Set<T>>,
+// like the V of List<String> makes a Map<V, String> a Map<List<T>, Comparable<T>>, see #419
+fun <T : Comparable<T>> Map<List<T>, Set<T>>.witnessListKeysOfSetValues() {}
+
+fun <T : Comparable<T>> Map<List<T>, Comparable<T>>.witnessListKeysOfComparableOfValues() {}
+
+fun <T : Number> Map<List<T>, Set<T>>.witnessListKeysOfNumberSetValues() {}
+
+interface WitnessTwoParameterMap<V, U> : Map<V, U>
+
+// also next to a W of a bound referring to more types than the witnesses can combine, see #419
+interface WitnessTwoParameterDeeplyBoundedMap<
+    V,
+    U,
+    W : Pair<Comparable<WitnessFirstClosed>, Pair<Comparable<WitnessSecondClosed>, Pair<Comparable<WitnessThirdClosed>, Pair<Comparable<WitnessFourthClosed>, Comparable<WitnessFifthClosed>>>>>
+> : Map<V, U>
+
+// a T no type of the class tells given a type a supertype of a type of the class tells, like the Long of the Comparable<Long> of Long,
+// or a type a bound of the class refers to, like the WitnessComparableOrder of U : Set<WitnessComparableOrder>, see #419
+interface WitnessLongValueMap<V> : Map<V, Long>
+
+interface WitnessComparableOrder : Comparable<WitnessComparableOrder>
+
+interface WitnessOrderSetBoundedMap<V, U : Set<WitnessComparableOrder>> : Map<V, U>
+
+// no type is both a String and a Number, so that only Nothing would make a Map<V, U> of U : Set<String> a Map<List<T>, Set<T>> of a Number T
+interface WitnessStringSetBoundedMap<V, U : Set<String>> : Map<V, U>
+
+fun <T> Map<List<T>, Set<T>>.witnessListKeysOfComparableNumberSetValues() where T : Comparable<T>, T : Number {}
+
+// the substitutions of many type parameters no type of the class tells, which would be exponentially many, see #419
+fun <T1 : Comparable<T1>, T2 : Comparable<T2>, T3 : Comparable<T3>, T4 : Comparable<T4>, T5 : Comparable<T5>, T6 : Comparable<T6>, T7 : Comparable<T7>, T8 : Comparable<T8>, T9 : Comparable<T9>, T10 : Comparable<T10>, T11 : Comparable<T11>, T12 : Comparable<T12>, T13 : Comparable<T13>, T14 : Comparable<T14>, T15 : Comparable<T15>, T16 : Comparable<T16>, T17 : Comparable<T17>, T18 : Comparable<T18>, T19 : Comparable<T19>, T20 : Comparable<T20>, T21 : Comparable<T21>, T22 : Comparable<T22>> Map<List<Pair<T1, Pair<T2, Pair<T3, Pair<T4, Pair<T5, Pair<T6, Pair<T7, Pair<T8, Pair<T9, Pair<T10, Pair<T11, Pair<T12, Pair<T13, Pair<T14, Pair<T15, Pair<T16, Pair<T17, Pair<T18, Pair<T19, Pair<T20, Pair<T21, T22>>>>>>>>>>>>>>>>>>>>>>, Set<T1>>.witnessListKeysOfNestedPairs() {}
+
+// the Long only the Comparable<Long> of WitnessMyLong tells, which is no type of the class, see #419
+interface WitnessMyLong : Comparable<Long>
+
+interface WitnessMyLongValueMap<V> : Map<V, WitnessMyLong>
+
+// the T1 the bound of U tells, given past the combinations of the other type parameters, see #419
+fun <T1 : Comparable<T1>, T2 : Comparable<T2>, T3 : Comparable<T3>, T4 : Comparable<T4>, T5 : Comparable<T5>, T6 : Comparable<T6>, T7 : Comparable<T7>, T8 : Comparable<T8>, T9 : Comparable<T9>, T10 : Comparable<T10>> Map<List<Pair<T1, Pair<T2, Pair<T3, Pair<T4, Pair<T5, Pair<T6, Pair<T7, Pair<T8, Pair<T9, T10>>>>>>>>>>, Set<T1>>.witnessListKeysOfPairsOfSetValues() {}
