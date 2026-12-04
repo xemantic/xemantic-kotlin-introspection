@@ -3331,6 +3331,9 @@ abstract class InternalTypedListMidJavaIntegerListJoin :
 // A type parameter used as definitely not nullable within a collection, given a platform type by Java, no platform type there (#431)
 abstract class JavaIntegerDefinitelyNotNullPutSubclass : com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPut()
 
+// A Kotlin interface given a collection of arrays of an open class by a Java class (#441)
+abstract class JavaObjectArrayListPutSubclass : com.xemantic.kotlin.introspection.test.other.JavaObjectArrayListPut()
+
 abstract class JavaIntegerDefinitelyNotNullPutImplementation :
     com.xemantic.kotlin.introspection.test.other.JavaIntegerDefinitelyNotNullPutInterface
 

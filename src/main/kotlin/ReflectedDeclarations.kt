@@ -819,6 +819,15 @@ private val KmType.isJavaFlexibleArray: Boolean
 // see javaSignatureType
 private val KmType.isRenderedPlatform: Boolean get() = isJavaPlatform || flexibleTypeUpperBound?.type?.isNullable == true
 
+/**
+ * The marker of the type of a value parameter of a Java method, as written in its signature, never rendered,
+ * whose collection type kotlinc checks a mutable value against, unlike a collection type of a Kotlin member, or a type argument
+ * a Java class gives for its type parameter, see [widenedParameterType].
+ */
+private const val JAVA_PARAMETER_MARKER = "com/xemantic/kotlin/introspection/JavaParameter"
+
+private val KmType.isJavaParameter: Boolean get() = annotations.any { it.className == JAVA_PARAMETER_MARKER }
+
 private fun KmType.mark(marker: String) {
     if (annotations.none { it.className == marker }) annotations += KmAnnotation(marker, emptyMap())
 }
@@ -838,6 +847,7 @@ private fun KmType.markJavaPlatformTypes(
 ) {
     val isPlatform = isNested && !isMarkingArrays && !(javaType is Class<*> && javaType.isPrimitive) && !isGivenTypeVariable(javaType)
     if (isPlatform) mark(JAVA_PLATFORM_MARKER)
+    if (!isNested && javaType is ParameterizedType) mark(JAVA_PARAMETER_MARKER)
     when (javaType) {
         is Class<*> -> if (javaType.isArray && !javaType.componentType.isPrimitive && classifier == ARRAY_CLASS) {
             mark(JAVA_FLEXIBLE_ARRAY_MARKER)
@@ -886,7 +896,8 @@ internal fun KmType.withoutPlatformMarks(): KmType {
  * and a platform type nullable where it is nested in covariant positions only, of a covariant Java array,
  * or of a read-only collection type, see [COVARIANT_COLLECTION_ARGUMENTS], like `Collection<Int?>` of `(Mutable)Collection<Int!>`,
  * as an invariant position, like the key of `Map<String!, Int!>`, takes both nullabilities, which no Kotlin type tells,
- * but where kotlinc checks a value of a mutable collection type against the lower bound of the flexible type, see [isMutableChecked],
+ * but where kotlinc checks a value of a mutable collection type against the lower bound of the flexible type,
+ * the collection type of the signature of a Java method, see [JAVA_PARAMETER_MARKER], and the types nested in it,
  * the element of a collection the [isWidenedElement] tells not, like of a class which is not final,
  * like the `Any!` of `(Mutable)List<Any!>`, which kotlinc takes as its lower bound for a mutable collection, rejecting a
  * `MutableList<Int?>` as a "Java type mismatch", which a `List<Any?>` would show as taken, unlike for `(Mutable)List<out Any!>`,
@@ -898,7 +909,7 @@ internal fun KmType.widenedParameterType(
     isInvariantParameter: (type: KmType, index: Int) -> Boolean = { _, _ -> false },
     isWidenedElement: (KmType) -> Boolean = { true }
 ): KmType = widenedParameterType(
-    isMutableChecked = !isVarargElement && isMutableCheckedCollection,
+    isMutableChecked = !isVarargElement && isJavaParameter && isMutableCheckedCollection,
     isInvariantArray = false,
     ElementTypes(isWidenedElement, isInvariantParameter)
 )
@@ -916,9 +927,10 @@ private class ElementTypes(val isWidenedElement: (KmType) -> Boolean, val isInva
  * of a `List<Object[]>`, which takes a `MutableList<Array<out Any?>>`, but rejects a `MutableList<Array<Int>>`,
  * as kotlinc compares them as they are, but for the flexibility of the platform types, and of the mutability of collection types,
  * up to an `out` projection, like the `(Mutable)List<out Array<(out) Any!>!>!` of a `List<? extends Object[]>`,
- * and only at the top of the type of the value parameter: in an element of a Java array, of a vararg,
- * or of an `Iterable`, whose mutable type is covariant, like `MutableIterable<out T>`, kotlinc takes the subtypes,
- * like a `MutableIterable<MutableList<Array<Int>>>` for the `(Mutable)Iterable<(Mutable)List<Array<(out) Any!>!>!>!`
+ * and only at the top of the type of the value parameter of a Java method, see [JAVA_PARAMETER_MARKER],
+ * not of a Kotlin member, also given a Java collection type for a type parameter, like `List<T>` given `Object[]`,
+ * whose mutable values kotlinc takes of the subtypes, as in an element of a Java array, of a vararg,
+ * or of an `Iterable`, whose mutable type is covariant, like `MutableIterable<out T>`, like a `MutableIterable<MutableList<Array<Int>>>` for the `(Mutable)Iterable<(Mutable)List<Array<(out) Any!>!>!>!`
  * of an `Iterable<List<Object[]>>` (#441).
  */
 private fun KmType.widenedParameterType(
@@ -967,30 +979,30 @@ private val KmType.isMutableCheckedCollection: Boolean
     }
 
 /**
- * Whether a covariant Java array of elements of this type, or a collection type of such type arguments,
- * in a position kotlinc checks a mutable value against, see [widenedParameterType],
- * shows as taken only the types kotlinc takes, see [isExactElement].
+ * Whether a covariant Java array of elements of this type, in a position kotlinc checks a mutable value against,
+ * see [widenedParameterType], shows as taken only the types kotlinc takes, see [isExactElement].
  */
 private fun KmType.isCovariantlyExact(elements: ElementTypes): Boolean =
-    // not of a star projection, like the List<*> of List<?>[], whose array of List<String> kotlinc rejects
     arguments.all { argument -> argument.type?.isExactElement(elements) ?: false }
 
 /**
  * Whether this type, of a covariant position, shows as taken only the types kotlinc takes for it in a checked position,
  * see [widenedParameterType]: not a type told nullable, like the `String?` of `@Nullable String[]`, whose array of `String`
  * kotlinc rejects, nor of a class which is not final, like the `Any` of `Object[]`, whose array of `Int` kotlinc rejects,
- * but a type the [ElementTypes.isWidenedElement] tells, like of a final class, or a Java array, or a collection type, of such types,
- * also of type arguments of such types, or any of an invariant type parameter, like the `Array<String?>` of a Kotlin class,
- * but not of a star projection, like the `Class<*>` of `Class<?>`, whose array of `Class<String>` kotlinc rejects.
+ * also of a collection type, like the `List<String>` of `List<String>[]`, whose array of `ArrayList<String>` kotlinc rejects,
+ * but a type the [ElementTypes.isWidenedElement] tells, like of a final class, or a Java array of such types,
+ * also of such type arguments, or any of an invariant type parameter, like the `Array<String?>` of a Kotlin class,
+ * but not of a star projection, or an `out` one, like the `Class<*>` of `Class<?>`, or the `Class<out Int>`
+ * of `Class<? extends Integer>`, whose array of `Class<String>`, or of `Class<Int>`, kotlinc rejects (#441).
  */
 private fun KmType.isExactElement(elements: ElementTypes): Boolean = !isNullable && when {
-    isJavaFlexibleArray || (classifier as? KmClassifier.Class)?.name in COVARIANT_COLLECTION_ARGUMENTS -> isCovariantlyExact(elements)
+    isJavaFlexibleArray -> isCovariantlyExact(elements)
     arguments.isEmpty() -> elements.isWidenedElement(this)
     else -> elements.isWidenedElement(copy(arguments = emptyList())) && arguments.withIndex().all { (index, argument) ->
         val type = argument.type
         when {
-            type == null || argument.variance == KmVariance.IN -> false
-            argument.variance == KmVariance.INVARIANT && (classifier == ARRAY_CLASS || elements.isInvariantParameter(this, index)) -> true
+            type == null || argument.variance != KmVariance.INVARIANT -> false
+            classifier == ARRAY_CLASS || elements.isInvariantParameter(this, index) -> true
             else -> type.isExactElement(elements)
         }
     }
