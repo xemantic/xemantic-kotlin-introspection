@@ -4230,7 +4230,8 @@ internal class DefaultKotlinIntrospector(
             // like the JI_G of `X : KMG_A, JCIG_A()`, given Array<String> by `KMG_A : JMid<Array<String>>`, of JMid<T> extends JI_G<T>,
             // and String[] by `JCIG_A implements JI_G<String[]>`, walked first
             val isWidened = function.function.valueParameters.any { parameter ->
-                (parameter.varargElementType ?: parameter.type).let { it.renderedParameterType() !== it }
+                parameter.varargElementType?.let { it.renderedParameterType(isVarargElement = true) !== it }
+                    ?: parameter.type.let { it.renderedParameterType() !== it }
             }
             if (!isWidened || !isReachedAlongSeveralPaths.value) return member
             // also of the elements of a vararg
@@ -4256,7 +4257,8 @@ internal class DefaultKotlinIntrospector(
                 val type = parameters[index].varargElementType ?: parameters[index].type
                 val firstType = firstParameters[index].varargElementType ?: firstParameters[index].type
                 (parameters[index].varargElementType == null) == (firstParameters[index].varargElementType == null) &&
-                    formatType(type.renderedParameterType()) != formatType(firstType.renderedParameterType()) &&
+                    formatType(type.renderedParameterType(parameters[index].varargElementType != null)) !=
+                    formatType(firstType.renderedParameterType(firstParameters[index].varargElementType != null)) &&
                     type.withoutRedundantProjections().memberKeyType(emptyMap()) ==
                     firstType.withoutRedundantProjections().memberKeyType(emptyMap())
             }
@@ -5195,8 +5197,8 @@ internal class DefaultKotlinIntrospector(
             function.receiverParameterType?.memberKeyType(names).orEmpty() + "." + function.name +
             function.valueParameters.joinToString(",", "(", ")") { parameter ->
                 // when isWidened, of the widest types kotlinc accepts for the platform types of Java, as rendered, see widenedParameterType
-                fun KmType.rendered() = if (isWidened) renderedParameterType() else this
-                parameter.varargElementType?.let { "kotlin/Array<out ${it.rendered().memberKeyType(names)}>" }
+                fun KmType.rendered(isVarargElement: Boolean = false) = if (isWidened) renderedParameterType(isVarargElement) else this
+                parameter.varargElementType?.let { "kotlin/Array<out ${it.rendered(isVarargElement = true).memberKeyType(names)}>" }
                     ?: parameter.type.rendered().memberKeyType(names)
             }
     }
@@ -8490,9 +8492,17 @@ internal class DefaultKotlinIntrospector(
     /**
      * This type of a value parameter as rendered, of the widest types kotlinc accepts for the platform types of Java,
      * see [widenedParameterType], widening the elements of a collection of a final class of no type arguments, an array,
-     * or a type parameter, only (#431).
+     * or a type parameter, only (#431), of the elements of a vararg when [isVarargElement].
      */
-    private fun KmType.renderedParameterType(): KmType = widenedParameterType { element ->
+    private fun KmType.renderedParameterType(isVarargElement: Boolean = false): KmType = widenedParameterType(
+        isVarargElement,
+        isInvariantParameter = { type, index ->
+            val declarations = (type.classifier as? KmClassifier.Class)?.let { classDeclarations(it.name) }
+            // of a Kotlin class by its declaration, or of a Java class, of no metadata, which declares no variance
+            declarations?.kmClass?.typeParameters?.getOrNull(index)?.let { it.variance == KmVariance.INVARIANT }
+                ?: (declarations?.clazz != null)
+        }
+    ) { element ->
         when (val classifier = element.classifier) {
             is KmClassifier.TypeParameter -> true
             // but of type arguments, whose subtypes, like the Class<out Int> of Class<out Number>, kotlinc rejects in a mutable collection,
@@ -16809,7 +16819,11 @@ internal class DefaultKotlinIntrospector(
         +": "
         // a vararg parameter is typed as an array, like Array<out T>, while its element type is rendered,
         // as the widest type kotlinc accepts for the platform types of Java nested in it, see widenedParameterType
-        +formatType((parameter.varargElementType ?: parameter.type).renderedParameterType(), contextPackage, typeParameters)
+        +formatType(
+            parameter.varargElementType?.renderedParameterType(isVarargElement = true) ?: parameter.type.renderedParameterType(),
+            contextPackage,
+            typeParameters
+        )
         if (parameter.declaresDefaultValue || hasDefaultValue) {
             +" = "
             +(defaultValue() ?: DEFAULT_VALUE_MARKER)
