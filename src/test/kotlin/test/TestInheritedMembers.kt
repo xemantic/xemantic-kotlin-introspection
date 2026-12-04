@@ -1649,6 +1649,31 @@ abstract class InheritedJavaFunctionImplementationDiamond :
 abstract class InheritedJavaFunctionImplementationDiamondSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondSubclass()
 
+// and through a Java subclass of it implementing NullableStringApplier, which merges the one member of the join with its apply,
+// whatever its nullability, into one member of the types of the join (#452)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJavaJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondNullableStringApplierJoin()
+
+// the same one member merged with the apply(x: String) of StringApplier named next to it (#452)
+abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJavaJoinStringApplier :
+    com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondNullableStringApplierJoin(), StringApplier
+
+interface NullableToStringApplier {
+    fun apply(x: String?): String
+}
+
+// a Java class implementing Function<String, String> by an apply(String), joined with Function<String?, String?>,
+// whose Java subclass implements NullableToStringApplier, below a Kotlin class naming NullableStringApplier first (#452)
+abstract class JavaStringFunctionImplementationNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringFunctionImplementation(), java.util.function.Function<String?, String?>
+
+abstract class NullableStringApplierJavaStringFunctionNullableJoinNullableToStringApplier :
+    NullableStringApplier, com.xemantic.kotlin.introspection.test.other.JavaStringFunctionNullableJoinNullableToStringApplier()
+
+// a Java subclass of a join given nullable type arguments implementing StringApplier, of a more specific return type (#452)
+abstract class InheritedJavaNullableFunctionImplementationDiamondStringApplierJavaJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableFunctionImplementationDiamondStringApplier()
+
 interface IntApplier {
     fun apply(x: Int): Int
 }
@@ -1726,6 +1751,10 @@ abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
 // kept apart from the Kotlin member taking no null (#429)
 abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
     InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
+
+// and through a Java subclass of it, joining nothing itself, which does not merge them again (#452)
+abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplierJavaSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableFunctionImplementationDiamondCharSequenceApplierSubclass()
 
 interface TypeApplier<T> {
     fun apply(x: T): T
@@ -2129,6 +2158,22 @@ open class KotlinSyntheticPropertyNullableGetterInternalSetterFixedMid<W> : Kotl
 class SyntheticPropertyNullableGetterInternalSetterThroughFixedJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterFixedLow()
 
+// through a generic Java class passing its type variable annotated not null, or marked by @NullMarked, which gives no platform type,
+// so that the getter stays nullable, as kotlinc reports 'val' cannot be reassigned (#450)
+class SyntheticPropertyNullableGetterInternalSetterThroughNotNullPassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterNotNullPassing<Int>()
+
+class SyntheticPropertyNullableGetterInternalSetterThroughMarkedPassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterMarkedPassing<Int>()
+
+// but through a generic Java class passing its type variable, as written, to the marked one, which kotlinc reads as a platform type
+class SyntheticPropertyNullableGetterInternalSetterBelowMarkedPassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterBelowMarkedPassing<Int>()
+
+// or through a Java class giving it a type not annotated at the top, a platform type too
+class SyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassing()
+
 // through a generic Java subclass giving Integer, which kotlinc reads as a platform type too, set by the setP(p: T) (#433)
 class SyntheticPropertyNullableGetterInternalSetterThroughGivingJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGiving<String>()
@@ -2259,6 +2304,75 @@ class SyntheticPropertyInternalOnlySetterListGivingOverride :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterListGiving<Int>() {
     override fun getP(): List<Int>? = null
 }
+
+// through a generic Kotlin subclass giving Int?, so that the setP(p: T) takes the Int? the getter returns,
+// which kotlinc calls from another module (#450)
+open class KotlinSyntheticPropertyInternalOnlySetterNullableGiving<W> : KotlinSyntheticPropertyInternalOnlySetter<Int?>()
+
+class SyntheticPropertyInternalOnlySetterThroughNullableGiving : KotlinSyntheticPropertyInternalOnlySetterNullableGiving<Int>()
+
+// overriding the getter to return Int, as kotlinc takes the setP(p: T) for the Int? of the getter it overrides (#450)
+class SyntheticPropertyInternalOnlySetterThroughNullableGivingOverride : KotlinSyntheticPropertyInternalOnlySetterNullableGiving<Int>() {
+    override fun getP(): Int = 1
+}
+
+// through a Java class giving Integer annotated not null below a generic Java class passing its type variable, as written,
+// which keeps the platform type Int! the setP(p: T) takes, set also for a getter overridden to return Int? (#450)
+class SyntheticPropertyInternalOnlySetterNotNullBelowPassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullBelowPassing() {
+    override fun getP(): Int? = null
+}
+
+// through a Java class giving a List of Integer, the (Mutable)List<Int!>! the setP(p: T) takes,
+// set also for a getter overridden to return MutableList<Int?>? (#450)
+class SyntheticPropertyInternalOnlySetterJavaListOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterJavaListGiving() {
+    override fun getP(): MutableList<Int?>? = null
+}
+
+// given List<Int> through a generic Java class passing its type variable, as written, the (List<Int>)! the setP(p: T) takes,
+// set also for a getter overridden to return List<Int>? (#450)
+class SyntheticPropertyInternalOnlySetterKotlinListBelowPassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterPassing<List<Int>>() {
+    override fun getP(): List<Int>? = null
+}
+
+// through a generic Java class passing its type variable, as written, to a marked one of a nullable bound,
+// which keeps the platform type Int! the setP(p: T) takes, set also for a getter overridden to return Int? (#450)
+class SyntheticPropertyInternalOnlySetterBelowMarkedPassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterBelowMarkedPassing<Int>() {
+    override fun getP(): Int? = null
+}
+
+// through a Java class extending it raw, and a generic Kotlin class overriding the getter to return Any?,
+// whose internal setP(p: T) taking the erasure kotlinc cannot call from another module (cannot access) (#450)
+open class KotlinSyntheticPropertyInternalOnlySetterBelowRaw<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterRaw() {
+    override fun getP(): Any? = null
+}
+
+class SyntheticPropertyInternalOnlySetterBelowRawLeaf : KotlinSyntheticPropertyInternalOnlySetterBelowRaw<Int>()
+
+// through a Java class extending raw a generic Java class passing its type variable annotated nullable,
+// overriding the getter to return Any?, which the setP(p: T) taking the erasure sets, as kotlinc calls it from another module (#450)
+class SyntheticPropertyInternalOnlySetterRawBelowNullablePassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterRawBelowNullablePassing<Int>() {
+    override fun getP(): Any? = null
+}
+
+// The internal setP(p: T) of a generic Kotlin class below the getter of a generic Java class marked by @NullMarked,
+// set through a Java class passing its type variable annotated not null, and a Java class below it overriding the getter,
+// given Int?, as kotlinc calls it from another module (#450)
+open class KotlinSyntheticPropertyMarkedGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterInternalSetterGetterOverride<Int?>()
+
+// a generic Kotlin subclass giving W & Any, so that the setP(p: T) takes the W & Any the getter returns,
+// which kotlinc calls from another module (#450)
+open class KotlinSyntheticPropertyInternalOnlySetterNotNullMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W & Any>()
 
 // The internal setP(p: T) of a generic Kotlin class above the Java class of the getter, which gives it Integer,
 // called by kotlinc from another module, though the subclass is not generic (#405)
@@ -3333,6 +3447,41 @@ abstract class JavaKeyValueTakerImplementationJoin :
 abstract class NotNullKeyNullableValueTakerJavaKeyValueTakerImplementationJoin :
     NotNullKeyNullableValueTaker, JavaKeyValueTakerImplementationJoin()
 
+interface NotNullKeyValueTaker {
+    fun take(key: String, value: String): String
+}
+
+// the String given for the K of the Java interface stays a platform type, the nullable value parameter still keeps
+// the one member of the join apart from the not nullable Kotlin member named below it (#452)
+abstract class JavaKeyValueTakerImplementationJoinNotNullKeyValueTaker :
+    JavaKeyValueTakerImplementationJoin(), NotNullKeyValueTaker
+
+// merged with the Kotlin member named below the join, the one member of the join taking the platform String given for the K (#452)
+abstract class JavaKeyValueTakerImplementationJoinNotNullKeyNullableValueTaker :
+    JavaKeyValueTakerImplementationJoin(), NotNullKeyNullableValueTaker
+
+// a Java interface taking a String next to its type variable, joined with its implementation,
+// whose Java subclass merges the one member with the Kotlin member it implements, of its String (#452)
+abstract class JavaStringKeyTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerImplementation<String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTaker<String?>
+
+abstract class JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerJoinNotNullKeyNullableValueTaker()
+
+interface NotNullKeyValueDefaultTaker {
+    fun take(key: String, value: String): String = value
+}
+
+// a join of a Java class giving the types itself with its interface given nullable type arguments,
+// whose Java subclass of a Java subclass implements NotNullKeyValueDefaultTaker, of the JVM signature of the Java method,
+// merging them into one member (#452)
+abstract class JavaStringKeyValueTakerNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(), com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String?, String?>
+
+abstract class JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTakerNullableJoinSubclassDefaultTaker()
+
 abstract class JavaStringKeyValueTakerJoin :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
     com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
@@ -3340,4 +3489,8 @@ abstract class JavaStringKeyValueTakerJoin :
 // and so is the one of the join of a Java class giving the types itself (#429)
 abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
     NotNullKeyNullableValueTaker, JavaStringKeyValueTakerJoin()
+
+// kept apart from the not nullable Kotlin member named below, though its take(String, String) is of the same JVM signature (#452)
+abstract class JavaStringKeyValueTakerJoinNotNullKeyValueTaker :
+    JavaStringKeyValueTakerJoin(), NotNullKeyValueTaker
 
