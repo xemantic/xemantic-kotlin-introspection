@@ -414,6 +414,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
   A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
 
+- A listing driver splitting a classpath ending in `:` into the URLs of a `URLClassLoader` gives it `File("")`, the current directory,
+  which `classpathRoots` takes as a root (it drops only the empty entries of `java.class.path`), so the extension index scans every class file below it —
+  run such a driver from an empty directory, and check that an extension name pattern of the driver matches the sweep's names,
+  as a sweep listed by no row reads as every callable extension missed (#419).
+
 - Java reflection erases the `W?` and `W & Any` a Kotlin class gives its superclass, like `L0<W> : D<W?>()`, to the bare `TypeVariable` of `genericSuperclass`,
   so a walk telling whether a type argument reaches a Kotlin class as a platform type has to read the supertypes of the `KmClass` — see `isGivenPlainPlatformType` (#433).
 
