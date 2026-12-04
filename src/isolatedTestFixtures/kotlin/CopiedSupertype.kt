@@ -34,3 +34,34 @@ interface CopiedKotlinMid : Copied
 
 // implementing the copy through the Java interface, and the original through the Kotlin one, reached after the copy
 abstract class CopiedThroughKotlinMid : CopiedJavaMid, CopiedKotlinMid
+
+// the original of a subtype of Copied, next to which tests put a copy of another version, see CopiedChildOtherVersion
+interface CopiedChild : Copied {
+    fun child()
+}
+
+// another version of CopiedChild, which tests copy alone, so that the copy still extends the original Copied
+interface CopiedChildOtherVersion : Copied {
+    fun otherChild()
+}
+
+abstract class CopiedChildOwner : CopiedChildJavaMid
+
+class CopiedEvent
+
+// a generic original, next to which tests put a copy of another version of it, see CopiedGenericOtherVersion
+interface CopiedGeneric<T> {
+    fun gfirst(t: T)
+    fun gfourth()
+}
+
+// another version of CopiedGeneric, which tests copy, its metadata naming it CopiedGeneric
+interface CopiedGenericOtherVersion<T> {
+    fun gfirst(t: T)
+    fun gthird()
+}
+
+interface CopiedGenericKotlinMid : CopiedGeneric<CopiedEvent>
+
+// implementing the copy through the Java interface first, giving the platform type CopiedEvent!, see CopiedGenericJavaMid
+abstract class CopiedGenericThroughJavaFirst : CopiedGenericJavaMid, CopiedGenericKotlinMid

@@ -440,7 +440,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421),
   also when the owner reaches `lib/X` only through a Kotlin supertype, in any order, see `indirectCopy`, `isApartCopy` (#447) —
   while kotlinc looks the supertypes of the copy up by their metadata names: an `override fun extra()` of a member only `s3/XP` declares
-  fails with `'extra' overrides nothing`.
+  fails with `'extra' overrides nothing`,
+  and it takes the class found by the metadata name `lib/X` also when the class file of a Kotlin supertype names `lib/old/X`,
+  another version, which the listing follows only next to such a copy, see `isMetadataNamed`.
 
 ## Anti-patterns to avoid
 

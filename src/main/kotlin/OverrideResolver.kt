@@ -1519,6 +1519,9 @@ internal class OverrideResolver(
         // the names the class files of the Kotlin supertypes reached refer to their own relocated supertypes by, see indirectCopy,
         // like reflectedSupertypeNames, which a Java supertype naming a copy of one of them might have named first
         val kotlinReflectedNames = HashMap<String, String>()
+        // the metadata names of the classes found by their own names, of which a Java supertype names a copy, see isCopy,
+        // and of the supertypes of an indirect copy
+        val copiedNames = HashSet<String>()
         // the names of all the copies visited apart, see Overridables.apartCopies
         val apartCopies = HashSet<String>()
         // the names the classes of the supertypes visited are found by
@@ -1535,6 +1538,7 @@ internal class OverrideResolver(
             // a class of another JVM name than its metadata name, like s3/X of lib/X, might be a copy of a supertype reached apart,
             // see indirectCopy, not taken for the class of the metadata name when one is found by that name itself
             val isCopy = metadataName != supertype.name && kotlinNameOf(metadataName) == metadataName
+            if (isCopy) copiedNames += metadataName
             if (!isCopy && reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
                 javaNamedSupertypes += metadataName
             }
@@ -1578,6 +1582,11 @@ internal class OverrideResolver(
                 continue
             }
 
+            // the class of the metadata name found by that name itself, which kotlinc takes, like lib/X of another version
+            // next to lib/old/X, which the class file of a Kotlin supertype names, when a Java supertype names a copy of it,
+            // but not of a direct supertype of the owner, whose class file tells, see javaNamedCopy
+            val isMetadataNamed = javaNamedCopy == null && supertype.name in copiedNames && supertype.name !in ownerSupertypeNames &&
+                kotlinNameOf(supertype.name) == supertype.name
             val reflectedName = reflectedSupertypeNames[supertype.name]
             // unless the class file of the owner itself tells the name it is found by, or that it is not relocated
             // like lib/sub/Listener of app/Owner, which the class file names so, next to a Java supertype naming another copy, s3/Listener
@@ -1588,6 +1597,7 @@ internal class OverrideResolver(
                 }
             }
             val reflected = if (javaNamedCopy != null) javaNamedCopy to declaration(javaNamedCopy)
+                else if (isMetadataNamed) supertype.name to declaration(supertype.name)
                 else told ?: reflectedName?.let { it to declaration(it) }?.takeIf { it.second.isFound }
             val (foundName, declaration) = reflected ?: foundDeclaration(relocation, supertype.name).let { found ->
                 val supertypeRelocation = supertypeRelocations[supertype.name]?.takeIf { !found.second.isFound } ?: return@let found
@@ -1599,6 +1609,8 @@ internal class OverrideResolver(
             if (javaNamedCopy != null && declaration.isFound) apartCopies += foundName
             if (indirectCopy != null) indirectCopyFoundNames += foundName
             if (declaration.isFound && foundName != supertype.name && javaNamedCopy == null) locatedSupertypes[supertype.name] = foundName
+            // found by its own name, also when the relocation of the owner tells another one, see locatedName
+            if (isMetadataNamed && declaration.isFound) locatedSupertypes[supertype.name] = supertype.name
             if (!declaration.isFound) {
                 isMissing = true
                 if (supertype.name.isRelocatable) isRelocatableMissing = true
@@ -1613,6 +1625,16 @@ internal class OverrideResolver(
                         val reflected = inPackage(packageOf(jvmName), metadataName.substringAfterLast('/'))
                         reflectedSupertypeNames.putIfAbsent(metadataName, reflected)
                         kotlinReflectedNames.putIfAbsent(metadataName, reflected)
+                    }
+                } else if (indirectCopy != null) {
+                    // which kotlinc then finds by those names, like the class of the metadata name of the copy itself, see isMetadataNamed
+                    kmClass.supertypes.forEach { type -> (type.classifier as? KmClassifier.Class)?.name?.let { copiedNames += it } }
+                    // while the supertypes of an indirect copy, looked up by their metadata names, as kotlinc does,
+                    // are found by the names its class file tells when not found so, like lib/X relocated alone to sh/lib/X
+                    reflectedRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->
+                        if (!foundDeclaration(relocation, metadataName).second.isFound) {
+                            reflectedSupertypeNames.putIfAbsent(metadataName, inPackage(packageOf(jvmName), metadataName.substringAfterLast('/')))
+                        }
                     }
                 }
                 // of both copies of a Java-named one, see javaNamedCopy

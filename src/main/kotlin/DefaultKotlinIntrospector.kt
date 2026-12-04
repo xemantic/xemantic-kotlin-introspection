@@ -6054,20 +6054,16 @@ internal class DefaultKotlinIntrospector(
             if (visited.add(name)) collect(name, supertype)
         }
         if (kmClass.name != ANY_CLASS_NAME) collect(ANY_CLASS_NAME, classType(ANY_CLASS_NAME))
-        // a member of a copy walked apart, see unlocatedSupertype, which the class of the same metadata name, walked before,
-        // or the original, declares alike, is the same member for kotlinc, merged with it, like first() of both s3/X and lib/X
+        // a member of a copy walked apart, see unlocatedSupertype, which the original, or another copy, declares alike,
+        // is the same member for kotlinc, merged with it, like first() of both s3/X and lib/X, listed once,
+        // as the one walked first, whose types it takes, like the platform type of a type argument a Java class gives
         declarations.overrideOwner?.let { owner ->
             fun InheritedCandidate.isApartCopy() =
-                declarations !is JavaClass && name != kmClass.name && overrideResolver.isApartCopy(owner, name)
-            val copies = candidates.filter { it.isApartCopy() }
-            if (copies.isNotEmpty()) {
-                val indices = candidates.withIndex().associate { (index, candidate) -> candidate to index }
-                val merged = copies.filterTo(HashSet()) { copy ->
-                    candidates.any { other ->
-                        other !== copy && other.kmClass.name == copy.kmClass.name && other.signature == copy.signature &&
-                            (!other.isApartCopy() || indices.getValue(other) < indices.getValue(copy))
-                    }
-                }
+                this.declarations !is JavaClass && name != this.kmClass.name && overrideResolver.isApartCopy(owner, name)
+            if (candidates.any { it.isApartCopy() }) {
+                val merged = candidates.groupBy { it.kmClass.name to it.signature }.values
+                    .filter { group -> group.size > 1 && group.any { it.isApartCopy() } }
+                    .flatMapTo(HashSet()) { it.drop(1) }
                 candidates.removeAll { it in merged }
             }
         }
@@ -8386,15 +8382,17 @@ internal class DefaultKotlinIntrospector(
         declarations.overrideOwner?.let { overrideResolver.unlocatedName(it, jvmName) } ?: jvmName
 
     /**
-     * This supertype of a Java class, [unlocated], but a copy of a Kotlin class the Java class names, which kotlinc links apart
-     * from the class of its metadata name, like s3/X of lib/X, so that the members of both are inherited,
+     * This supertype of a Java class, [unlocated], but the classifier of a copy of a Kotlin class the Java class names,
+     * which kotlinc links apart from the class of its metadata name, like s3/X of lib/X, so that the members of both are inherited,
      * see [OverrideResolver.isApartCopy].
      */
     private fun KmType.unlocatedSupertype(declarations: ClassDeclarations): KmType {
         val jvmName = (classifier as? KmClassifier.Class)?.name
         val owner = declarations.overrideOwner
-        if (jvmName != null && owner != null && overrideResolver.isApartCopy(owner, jvmName)) return this
-        return unlocated(declarations)
+        val unlocated = unlocated(declarations)
+        if (jvmName == null || owner == null || !overrideResolver.isApartCopy(owner, jvmName)) return unlocated
+        // with its type arguments named by their metadata names still, like lib/Ev of sh/lib/Ev, as of the original
+        return if (unlocated === this) this else unlocated.copy().also { it.classifier = KmClassifier.Class(jvmName) }
     }
 
     /**
