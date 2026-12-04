@@ -7341,12 +7341,16 @@ internal class DefaultKotlinIntrospector(
         // of a Java class implementing JavaKeyValueTaker<String, String>, joined with JavaKeyValueTaker<String, String?>,
         // next to the take(key: String, value: String) of a Kotlin interface, of the same JVM signature, abstract,
         // or by the member a Java class merges into the one member of a join, see InheritedCandidate.isMergedIntoJoin (#452)
+        // but not of a Kotlin interface a Java class names itself, which implements it on the JVM by the Java method,
+        // merged into one member, like the take(key: String, value: String) of a body of NotNullKeyValueDefaultTaker
+        // for a Java `JX extends JSub implements NotNullKeyValueDefaultTaker` below such a join (#452)
         fun isKeptApartOnJvm(candidate: InheritedCandidate): Boolean {
             val overriding = candidate.jvmMethod?.let { javaOverrides.overridingBySignature(it) } ?: return false
             val overriders = walked.filter { it !== candidate && it.key in overriding }
+            fun isNamedByJavaClass(name: String) = directSupertypes.any { (subclass, supertypes) -> subclass in javaClasses && name in supertypes }
             return overriders.isNotEmpty() && overriders.all {
-                it.isTypeParameterVararg && candidate.isKeptApartByElementsFrom(it) || candidate.isKeptApartByJoinFrom(it) ||
-                    it.isMergedIntoJoin
+                it.isTypeParameterVararg && candidate.isKeptApartByElementsFrom(it) ||
+                    candidate.isKeptApartByJoinFrom(it) && !isNamedByJavaClass(it.name) || it.isMergedIntoJoin
             }
         }
         fun isListable(candidate: InheritedCandidate) =

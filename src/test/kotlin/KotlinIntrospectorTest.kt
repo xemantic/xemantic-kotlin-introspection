@@ -10388,6 +10388,19 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve member of class below Java class implementing Kotlin member of JVM signature of Java implementation below join`() {
+        // the Java class implementing the take(key: String, value: String) of a body merges it with the take(String, String)
+        // of the Java class, of the same JVM signature, though the join keeps them apart: one member, rejecting take(null, null) (#452)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyValueDefaultTaker
+            open fun take(key: String, value: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve members of class below Java subclass of class naming not nullable Kotlin member below join`() {
         // the Kotlin class keeps the apply(x: String) apart from the one member of the join taking null,
         // which the Java subclass, implementing nothing itself, does not merge again: two members, apply(null) compiles (#452)

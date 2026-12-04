@@ -3384,6 +3384,19 @@ abstract class JavaStringKeyTakerImplementationJoin :
 abstract class JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerJoinNotNullKeyNullableValueTaker()
 
+interface NotNullKeyValueDefaultTaker {
+    fun take(key: String, value: String): String = value
+}
+
+// a join of a Java class giving the types itself with its interface given nullable type arguments,
+// whose Java subclass of a Java subclass implements NotNullKeyValueDefaultTaker, of the JVM signature of the Java method,
+// merging them into one member (#452)
+abstract class JavaStringKeyValueTakerNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(), com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String?, String?>
+
+abstract class JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTakerNullableJoinSubclassDefaultTaker()
+
 abstract class JavaStringKeyValueTakerJoin :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
     com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>
