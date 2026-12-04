@@ -1629,6 +1629,12 @@ internal class OverrideResolver(
                 } else if (indirectCopy != null) {
                     // which kotlinc then finds by those names, like the class of the metadata name of the copy itself, see isMetadataNamed
                     kmClass.supertypes.forEach { type -> (type.classifier as? KmClassifier.Class)?.name?.let { copiedNames += it } }
+                    // or else, like when the copy cannot be loaded, by the relocation of the copy, looked up last, see supertypeRelocations
+                    Relocation.of(kmClass.name, foundName)?.let { copyRelocation ->
+                        kmClass.supertypes.forEach { type ->
+                            (type.classifier as? KmClassifier.Class)?.name?.let { supertypeRelocations.putIfAbsent(it, copyRelocation) }
+                        }
+                    }
                     // while the supertypes of an indirect copy, looked up by their metadata names, as kotlinc does,
                     // are found by the names its class file tells when not found so, like lib/X relocated alone to sh/lib/X
                     reflectedRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->

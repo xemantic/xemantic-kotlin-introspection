@@ -47,6 +47,19 @@ interface CopiedChildOtherVersion : Copied {
 
 abstract class CopiedChildOwner : CopiedChildJavaMid
 
+// the originals of the classes of copyv2, which tests copy next to them
+interface CopiedParent {
+    fun first()
+}
+
+interface CopiedLeaf : CopiedParent {
+    fun leaf()
+}
+
+abstract class CopiedLeafOwner : CopiedLeafJavaMid {
+    override fun first() {}
+}
+
 class CopiedEvent
 
 // a generic original, next to which tests put a copy of another version of it, see CopiedGenericOtherVersion

@@ -843,6 +843,43 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should find supertype of copy by relocation of copy when original is relocated alone and copy cannot be loaded`() {
+        // given
+        // like another version of CopiedLeaf and CopiedParent, copied together to copy/, next to the originals,
+        // CopiedParent relocated alone by shading, to shaded/ in every class file, and the CopiedBase of the copy missing,
+        // so that the copies cannot be loaded, nor do they tell the name the class file of the copy gives its supertype
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copies = listOf("CopiedParent", "CopiedLeaf").associate { "$isolated/copyv2/$it" to "copy/$isolated/$it" }
+        val relocated = copies + ("$isolated/CopiedParent" to "shaded/$isolated/CopiedParent")
+        val root = isolatedTestFixturesCopy(
+            "copiedLeaf", "CopiedParent.class", "CopiedLeaf.class", "CopiedBase.class"
+        ) { fileName, bytes ->
+            if (fileName.endsWith(".class")) withRelocatedNames(bytes, relocated::get) else bytes
+        }
+        val metadataNames = copies.keys.associateWith { "$isolated/${it.substringAfterLast('/')}" }
+        (relocated + ("$isolated/CopiedLeaf" to "$isolated/CopiedLeaf")).forEach { (name, relocatedName) ->
+            val original = isolatedTestFixtures.map { it.resolve("$name.class") }.single { it.exists() }
+            val target = root.resolve("$relocatedName.class")
+            target.parent.createDirectories()
+            val bytes = withRelocatedNames(original.readBytes(), relocated::get)
+            target.writeBytes(if (name in copies) withNamesInMetadata(bytes, metadataNames::get) else bytes)
+        }
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signature = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedLeafOwner")
+
+        // then
+        // kotlinc takes first() of the copy of CopiedParent, of the same metadata name, overridden
+        signature sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedLeafOwner [page 1/1]
+            abstract class CopiedLeafOwner : CopiedLeafJavaMid {
+                override fun first()
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should take class of metadata name for supertype which Kotlin class file names relocated next to copy of it which Java supertype names`() {
         // given
         // like the original Copied relocated to old/, as the class file of the Kotlin interface names it,
