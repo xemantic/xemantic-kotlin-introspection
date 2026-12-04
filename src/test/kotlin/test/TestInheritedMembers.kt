@@ -2141,6 +2141,10 @@ class SyntheticPropertyNullableGetterInternalSetterThroughMarkedPassingJava :
 class SyntheticPropertyNullableGetterInternalSetterBelowMarkedPassingJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterBelowMarkedPassing<Int>()
 
+// or through a Java class giving it a type not annotated at the top, a platform type too
+class SyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassingJava :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassing()
+
 // through a generic Java subclass giving Integer, which kotlinc reads as a platform type too, set by the setP(p: T) (#433)
 class SyntheticPropertyNullableGetterInternalSetterThroughGivingJava :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyNullableGetterInternalSetterGiving<String>()

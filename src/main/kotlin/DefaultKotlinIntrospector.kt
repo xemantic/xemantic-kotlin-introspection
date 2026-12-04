@@ -3187,6 +3187,7 @@ internal class DefaultKotlinIntrospector(
             val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
             // from the class right below the superclass down, while each passes a type variable of its own on
+            var isBelowMarkedPasser = false
             for (type in chain.asReversed()) {
                 val arguments = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty()
                 val passed = arguments.indices.filter { index ->
@@ -3199,10 +3200,16 @@ internal class DefaultKotlinIntrospector(
                     }
                     arguments[index].mentionsTypeVariable()
                 }
-                if (passed.isEmpty()) return@reflectedValue false
+                // a Java class giving a type, not annotated at the top, below a marked class passing its type variable on,
+                // a platform type, like the (List<Int>)! of J2 extends JM<List<@NotNull Integer>> (#450)
+                if (passed.isEmpty()) {
+                    return@reflectedValue isBelowMarkedPasser && !type.isAnnotationPresent(Metadata::class.java) &&
+                        arguments.indices.any { givesPlainTopSuperclassTypeArgument(type, it) }
+                }
                 if (type.isAnnotationPresent(Metadata::class.java)) continue
                 if (passed.any { givesPlainSuperclassTypeArgument(type, it) }) return@reflectedValue true
                 if (passed.none { passesNullableBoundedTypeVariable(type, it) }) return@reflectedValue false
+                isBelowMarkedPasser = true
             }
             false
         }

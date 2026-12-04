@@ -13746,6 +13746,9 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterBelowMarkedPassingJava.p") should {
             have("// also property: var p" in lines())
         }
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterListBelowMarkedPassingJava.p") should {
+            have("// also property: var p" in lines())
+        }
     }
 
     @Test
