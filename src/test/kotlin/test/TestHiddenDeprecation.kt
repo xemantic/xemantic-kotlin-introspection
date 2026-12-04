@@ -898,6 +898,26 @@ abstract class GenericJavaHiddenPutBoxedJavaPutOverHiddenJoin :
     com.xemantic.kotlin.introspection.test.other.JavaGenericHiddenPutInterface<Int>,
     com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut()
 
+// also when named again through Kotlin after it, the Java interface reaching it first
+abstract class GenericJavaHiddenPutBoxedJavaPutHiddenGenericPutJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaGenericHiddenPutInterface<Int>,
+    com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut(),
+    HiddenGenericPut<Int>
+
+// or reached through a Kotlin interface extending the Java one
+interface KotlinOverGenericJavaHiddenPut : com.xemantic.kotlin.introspection.test.other.JavaGenericHiddenPutInterface<Int>
+
+abstract class KotlinOverGenericJavaHiddenPutBoxedJavaPutJoin :
+    KotlinOverGenericJavaHiddenPut, com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut()
+
+// but with the Java class named first, the hidden member is told overridden, whatever paths follow
+abstract class BoxedJavaPutGenericJavaHiddenPutHiddenGenericPutJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut(),
+    com.xemantic.kotlin.introspection.test.other.JavaGenericHiddenPutInterface<Int>,
+    HiddenGenericPut<Int>
+
+fun BoxedJavaPutGenericJavaHiddenPutHiddenGenericPutJoin.putNull(): String = put(t = null)
+
 interface HiddenGenericPutPassing<X> : HiddenGenericPut<X>
 
 // but reached through a Kotlin interface passing its type parameter on, it is told overridden, like named directly

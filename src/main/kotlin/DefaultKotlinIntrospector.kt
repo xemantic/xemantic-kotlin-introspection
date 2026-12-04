@@ -8111,21 +8111,53 @@ internal class DefaultKotlinIntrospector(
                         // taking boxed types where they take a type parameter of their class, which K2 drops then,
                         // whatever the order, like the hidden put(t: T) of HiddenGenericPut<Int>
                         // for `abstract class Join : HiddenGenericPut<Int>, JavaPut()`, which the put(Integer) of JavaPut overrides,
-                        // unlike the one a Java supertype contributes, like a `JavaGenericPut<Y> extends HiddenGenericPut<Y>`,
-                        // a member of the Java class then, or the one given another type, like a String, picked when contributed first
+                        // unlike the one reached also through a Java class not below the overriding one, along any path,
+                        // like a `JavaGenericPut<Y> extends HiddenGenericPut<Y>`, also below a Kotlin interface, a member of the Java class
+                        // then, which K2 does not tell overridden, or the one given another type, like a String, picked when contributed first,
+                        // nor a member of a receiver or context parameters, whose JVM descriptor tells more parameters
                         val all = picks.flatten()
+                        // whether the class named from reaches the one named target through a Java class other than the
+                        // overrider, or a subclass of it
+                        fun reaches(from: String, target: String): Boolean {
+                            val reached = HashSet<String>()
+                            val pending = ArrayDeque(listOf(from))
+                            while (pending.isNotEmpty()) {
+                                val next = pending.removeFirst()
+                                if (next == target) return true
+                                if (reached.add(next)) pending += directSupertypes[next].orEmpty()
+                            }
+                            return false
+                        }
+                        // told by the direct supertype reaching the target first, in the order of declaration,
+                        // like `Join : JavaGenericPut<Int>, JavaPut(), HiddenGenericPut<Int>`, unlike
+                        // `Join : HiddenGenericPut<Int>, JavaGenericPut<Int>, JavaPut()`, which K2 drops it for
+                        fun reachesThroughOtherJava(from: String, target: String, overrider: String): Boolean {
+                            val first = directSupertypes[from].orEmpty().firstOrNull { reaches(it, target) } ?: return false
+                            // but the Java classes along the path through the overrider, its subclasses and its own supertypes,
+                            // like the put(Integer) of a Java subclass of a Java class implementing HiddenGenericPut<Integer>
+                            val reached = HashSet<Pair<String, Boolean>>()
+                            val pending = ArrayDeque(listOf(first to false))
+                            while (pending.isNotEmpty()) {
+                                val (next, isPastOverrider) = pending.removeFirst()
+                                if (next == target || !reached.add(next to isPastOverrider)) continue
+                                val isPast = isPastOverrider || reaches(next, overrider)
+                                if (!isPast && next in javaClasses && reaches(next, target)) return true
+                                directSupertypes[next].orEmpty().forEach { pending += it to isPast }
+                            }
+                            return false
+                        }
                         fun isOverriddenTakingBoxed(member: InheritedCandidate, java: InheritedCandidate): Boolean {
+                            val function = (member.member as? Member.Function)?.declaration ?: return false
                             val descriptor = java.jvmMethod?.signature?.descriptor ?: return false
                             val positions = member.classTypeParameterPositions.ifEmpty { return false }
                             val arguments = AsmType.getArgumentTypes(descriptor)
+                            if (function.receiverParameterType != null || arguments.size != function.valueParameters.size) return false
                             return java.declarations is JavaClass && java.overrides(member) && positions.all { position ->
                                 arguments.getOrNull(position)?.let { it.sort == AsmType.OBJECT && it.internalName in BOXED_JVM_NAMES } == true
-                            }
+                            } && !reachesThroughOtherJava(name, member.name, java.name)
                         }
-                        val overriddenByOthers = supertypes.indices.flatMapTo(HashSet()) { index ->
-                            if (supertypes[index] in javaClasses) emptyList() else {
-                                picks[index].filter { member -> all.any { it !== member && isOverriddenTakingBoxed(member, it) } }
-                            }
+                        val overriddenByOthers = all.filterTo(HashSet()) { member ->
+                            all.any { it !== member && isOverriddenTakingBoxed(member, it) }
                         }
                         val kept = picks.map { contributed -> contributed.filter { it !in overriddenByOthers } }
                         kept.firstOrNull { it.size > 1 } ?: kept.flatten().distinct().let { contributed ->

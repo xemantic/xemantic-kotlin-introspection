@@ -27213,6 +27213,25 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not resolve Java member overriding hidden member reached first through generic Java interface and named again`() {
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.GenericJavaHiddenPutBoxedJavaPutHiddenGenericPutJoin.put") == null)
+    }
+
+    @Test
+    fun `should not resolve Java member overriding hidden member reached first through Kotlin interface over generic Java interface`() {
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.KotlinOverGenericJavaHiddenPutBoxedJavaPutJoin.put") == null)
+    }
+
+    @Test
+    fun `should resolve Java member named first overriding hidden member reached also through generic Java interface`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutGenericJavaHiddenPutHiddenGenericPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutGenericJavaHiddenPutHiddenGenericPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member overriding hidden member reached first through generic Kotlin interface as one member of Kotlin name`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.GenericKotlinHiddenPutBoxedJavaPutOverHiddenJoin.put") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GenericKotlinHiddenPutBoxedJavaPutOverHiddenJoin.put [page 1/1]
