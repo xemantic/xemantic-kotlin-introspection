@@ -219,7 +219,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `<T> W2<MutableList<out T>, Sink<T>>` on `W2<MutableList<Nothing>, V>` compiles with `V = Sink<Nothing>`, which counts,
   as the `Nothing` is fixed by the supertype, and over 300 rows of the #403 review's sweeps judged so compile with such types —
   but not where only the reader's choice of `V` puts the `Nothing` in, like `K2<List<Nothing>>` of `K2<V : List<Int>> : Pr<V>`
-  for `<T : CharSequence> Pr<List<T>>`, which does not count (such rows are wrong on main too).
+  for `<T : CharSequence> Pr<List<T>>`, which does not count, see `hasOnlyTypesNestingNothing` (#435).
 
 - A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module, see `isOnlyDeclaredOtherThan` (#386).
 
@@ -346,10 +346,16 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   like every Java method overriding a Kotlin member taking a mutable collection was, see `reflectedClassName` —
   a member missing from a listing may be a conversion failing, not a rule of the listing.
 
-- A listing depends on what the same `KotlinIntrospector` resolved before it:
-  the `// must implement hidden: val p: …` note of a generic hidden property declared abstract again is listed after some classes and not after others,
-  like `s6.C` of a #390 sweep alone, after `s4.C s5.C`, and after `s5.C s4.C` — repeated runs in the same order give the same listings —
-  so compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
+- `Class.getDeclaredMethods` returns the methods of the same name in an order which differs with what the JVM loaded before,
+  even with the path of the class directory, so a rule taking the first method of a name and parameter types,
+  like the abstract `getP()String` of a hidden `val p` declared abstract again next to its bridge `getP()Object`,
+  made listings depend on what was listed before, and differ between runs of the same order (#454) — see `methodOfParameters`.
+  Still compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
+
+- A test of a class which cannot be loaded while all its supertypes are on the classpath makes its class file too new (`tooNew`),
+  as leaving a supertype out ends `mustImplementNotes` before the metadata rules of a class which cannot be loaded run, see `introspectorWithUnloadableClassesTooNew`.
+  Those rules tell some shapes the JVM methods of a loaded class do not, like collapsed overloads below a class re-abstracting one of them:
+  telling a class which cannot be loaded by the JVM methods of its class files instead, like a loaded one, regressed hundreds of rows of the #390 sweeps (#454).
 
 - kotlinc compiling many probe files in one run reports the errors of the backend, like `inherited platform declarations clash`,
   only when no file of the run has an error of the frontend —
@@ -388,10 +394,8 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `AbstractMethodError: … does not define or inherit an implementation of … ia$pmod()`.
 
 - Overloads of an interface collapsing once given a type argument, like `h(t: T)` given `List<String>` next to a default `h(t: List<String>)`,
-  stay two members along a single path, a concrete subclass failing with `does not implement abstract member`,
-  but kotlinc 2.4.21 merges them, the default implementing both, at a class joining another supertype of that signature,
-  even an unrelated abstract one — and not when the overloads are of a class, see `isImplementedByMergedDefault`.
-  Probe such overloads with and without a sibling supertype.
+  are merged by kotlinc only at a class joining another supertype of that signature, see `isImplementedByMergedDefault` —
+  probe such overloads with and without a sibling supertype.
 
 - The class-file path of `bridgeSignatures` cannot be told from its reflection fallback by a test, like one of a class file too new for ASM:
   the bridges are read only for a reflected `Method`, so the declared methods of the class reflect, telling the same bridges,

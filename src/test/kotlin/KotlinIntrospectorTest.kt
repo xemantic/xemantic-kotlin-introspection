@@ -16583,6 +16583,66 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve producer of list of Int without extensions callable only with list of Nothing`() {
+        // only a List<Nothing>, the reader's choice of V, is a subtype of List<Int>, and of the type of the extension, see #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.IntListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".stringLists()" in it })
+            have(lines().none { ".textLists()" in it })
+            have(lines().none { ".textSets()" in it })
+            have(lines().any { ".numberLists()" in it })
+            have(lines().any { ".anyLists()" in it })
+            have(lines().any { ".textComparables()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve invariant of list of Int without extension callable only with mutable list of Nothing`() {
+        // only a MutableList<Nothing> is a List<Int>, and a MutableList<T> of T : CharSequence, see #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.IntListInvariant",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".textMutableLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of box of out Int without extension callable only with box of Nothing`() {
+        // only a NestedBox<Nothing> is a NestedBox<out Int>, and a NestedBox<out T> of T : CharSequence, see #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.IntBoxProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".textBoxes()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve consumer producer of list of Int without extension consuming list of Nothing and producing list of String`() {
+        // the List<Nothing> of the contravariant position is only a type V is a supertype of, V still a List<Nothing>, see #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.IntListConsumerProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".nothingConsumedStringLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve pair of list of Nothing with extension making list of Int a list of Nothing`() {
+        // the MutableList<Nothing> of the class makes T Nothing, so V a List<Nothing>, which counts, see #427, #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.PinnedIntListPair",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".pinnedTextLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of same type parameter without extension callable only with Nothing`() {
         // V is a T : Enum<T>, and a subtype of the final String, which only Nothing is, while V of String is a T : Comparable<T>
         resolver.resolve(
@@ -27971,6 +28031,27 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.HiddenGenericJavaDefaultJoin [page 1/1]
             abstract class HiddenGenericJavaDefaultJoin : HiddenGenericAbstract<String>, com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell generic hidden property declared abstract again next to its bridge`() {
+        // the abstract getP()String is told by its exact JVM signature, not by the bridge getP()Object of the same parameters,
+        // which the JVM reflects in any order, so that the note depended on what was listed before (#454)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenValReabstractedSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenValReabstractedSub [page 1/1]
+            abstract class HiddenValReabstractedSub : HiddenValReabstracted {
+                // must implement hidden: val p: String
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell generic hidden member implemented by method of Java class of another JVM signature`() {
+        // the Java h(java.util.List) overrides h(t: T) given List<String>, `h(Object)`, as kotlinc 2.4.21 tells, though javac bridges none (#454)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaBodySub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericJavaBodySub [page 1/1]
+            abstract class HiddenGenericJavaBodySub : com.xemantic.kotlin.introspection.test.other.JavaListBodyOverHiddenGeneric
         """.trimIndent()
     }
 

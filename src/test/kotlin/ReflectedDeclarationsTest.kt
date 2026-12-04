@@ -20,6 +20,7 @@ package com.xemantic.kotlin.introspection
 
 import com.xemantic.kotlin.introspection.test.ContextParametersSample
 import com.xemantic.kotlin.introspection.test.GenericInnerTypes
+import com.xemantic.kotlin.introspection.test.HiddenValReabstracted
 import com.xemantic.kotlin.introspection.test.KeywordMembersSample
 import com.xemantic.kotlin.introspection.test.NonGenericInnerTypes
 import com.xemantic.kotlin.introspection.test.ReflectedValueParametersSample
@@ -59,6 +60,20 @@ class ReflectedDeclarationsTest {
 
     private fun function(name: String): KFunction<*> =
         ReflectedValueParametersSample::class.memberFunctions.single { it.name == name }
+
+    @Test
+    fun `should take method of exact JVM signature over bridge of its parameters whatever their order`() {
+        // given
+        // the abstract getP()String of a property declared abstract again given String, and its bridge getP()Object (#454)
+        val methods = HiddenValReabstracted::class.java.declaredMethods.filter { it.name == "getP" }
+        val abstract = methods.single { !it.isBridge }
+
+        // when
+        val picked = listOf(methods, methods.reversed()).map { methodOfParameters(it, "getP", "()Ljava/lang/String;") }
+
+        // then
+        assert(methods.size == 2 && picked.all { it == abstract })
+    }
 
     @Test
     fun `should not treat real parameter names starting with arg as synthetic`() {
