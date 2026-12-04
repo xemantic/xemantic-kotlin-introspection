@@ -140,3 +140,28 @@ interface MarkedComparable : DeepMarker, Comparable<MarkedComparable>
 interface DeepMarkedTriple<V> : DeepTriple<V, MarkedDeepComparable, MarkedComparable>
 
 fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() where U : DeepMarker, U : Comparable<U> {}
+
+// a platform type V! matched against a nullable type, like V of DeepJavaNullableSamePair<V> against the DeepComparable?
+// of DeepNullablePair<T, DeepComparable?>, can be only DeepComparable, or DeepComparable?, see #445: x.deepNullableSecond()
+// fails on a DeepJavaNullableSamePair<DeepComparable> with "Arguments depth is too high",
+// and on a DeepJavaNullableSamePair<DeepComparable?> as DeepComparable? is no Comparable<DeepComparable?>,
+// while x.stringNullableSecond() compiles on a DeepJavaNullableSamePair<String>, its String! matching String? too,
+// also of a V & Any passed through Java, (V & Any)!, the platform type DeepComparable! for either of them,
+// and of a nullable bound, like the one of DeepNullableBoundPair<V : Comparable<V>?>, which String? violates,
+// so that x.nullableFirstStringSecond() compiles on neither a DeepNullableBoundPair<String>, nor a DeepNullableBoundPair<String?>,
+// while x.nullableBoundStringSecond() compiles on a DeepNullableBoundPair<String>
+interface DeepNullablePair<A, B>
+
+interface DeepJavaNullableSamePair<V> : JavaDeepNullableSamePair<V>
+
+interface DeepJavaNotNullSamePair<V> : JavaDeepNullableSamePair<V & Any>
+
+interface DeepNullableBoundPair<V : Comparable<V>?> : DeepNullablePair<V, V & Any>
+
+fun <T : Comparable<T>> DeepNullablePair<T, DeepComparable?>.deepNullableSecond() {}
+
+fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond() {}
+
+fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond() {}
+
+fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond() {}
