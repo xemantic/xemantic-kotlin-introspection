@@ -16296,6 +16296,17 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve consumer producer of list of Int without extension consuming list of Nothing and producing list of String`() {
+        // the List<Nothing> of the contravariant position is only a type V is a supertype of, V still a List<Nothing>, see #435
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.IntListConsumerProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".nothingConsumedStringLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve pair of list of Nothing with extension making list of Int a list of Nothing`() {
         // the MutableList<Nothing> of the class makes T Nothing, so V a List<Nothing>, which counts, see #427, #435
         resolver.resolve(

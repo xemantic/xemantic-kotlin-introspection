@@ -12453,8 +12453,11 @@ internal class DefaultKotlinIntrospector(
          * are supertypes of one type of their common class, see [isNestingNothingOnly], like `List<String>`, and `List<Int>`,
          * of `Producer<List<String>>` for `interface Ints<V : List<Int>> : Producer<V>`, which only `List<Nothing>` is a subtype of,
          * a type parameter of the extension standing for its bounds of classes, like `CharSequence` of `T : CharSequence` for `List<T>`,
-         * unlike a `Nothing` the class itself, or the extension, gives, like the `MutableList<Nothing>` of `I2<MutableList<Nothing>, V>`,
-         * which pins a type parameter of the extension to `Nothing`, see [isPinnedToNothing], #427.
+         * unlike a `Nothing` the class itself gives, like the `MutableList<Nothing>` of `I2<MutableList<Nothing>, V>`,
+         * which pins a type parameter of the extension to `Nothing`, see [isPinnedToNothing], #427,
+         * or the extension gives in a covariant, or an invariant, position of the type parameter of the class, like of `Producer<List<Nothing>>`,
+         * while one of a contravariant position, like the first `List<Nothing>` of `Pc<List<Nothing>, List<String>>` for `Pc<V, V>`, of `interface Pc<in A, out B>`,
+         * is only a type the type parameter is a supertype of, so that the reader still chooses a type nesting `Nothing` for it.
          */
         private fun hasOnlyTypesNestingNothing(): Boolean =
             classTypeParameterTypes
@@ -12472,7 +12475,7 @@ internal class DefaultKotlinIntrospector(
          * of the covariant ones, a subtype of each, of no type other than `Nothing` at the given [depth] below,
          * see [ClassSupertypes.isEmptyIntersectionOfClasses], or nesting `Nothing` itself,
          * of the invariant ones, the type itself, also a subtype of the covariant ones, and of no other class, like `Int`, and `String`,
-         * while a `Nothing` given, like of `List<Nothing>`, or a type parameter of the extension pinned to it, tells nothing.
+         * while a `Nothing` among them below, like of `List<Nothing>`, or a type parameter of the extension pinned to it, tells nothing.
          */
         private fun isNestingNothingOnly(uppers: List<Pair<KmType, Boolean>>, depth: Int): Boolean {
             if (depth > MAX_NESTED_NOTHING_DEPTH) return false
@@ -12488,8 +12491,8 @@ internal class DefaultKotlinIntrospector(
         }
 
         // the types of classes the given upper type stands for, a type parameter of the extension for its bounds of classes
-        // referring to no type parameter, of none for an unbounded one, or for one of the class,
-        // or null, when it is Nothing, or a type parameter of the extension pinned to it, see isNestingNothingOnly
+        // referring to no type parameter, of none for an unbounded one, or for one of the class, a type of a class standing for itself,
+        // also Nothing, told by isNestingNothingOnly below the top, or null for a type parameter of the extension pinned to Nothing
         private fun upperClassTypesOf(type: KmType, isExtension: Boolean): List<Pair<KmType, Boolean>>? {
             val id = (type.classifier as? KmClassifier.TypeParameter)?.id ?: return listOf(type to isExtension)
             if (!isExtension || id !in typeParameters || id == receiverTypeParameterId) return emptyList()
@@ -12507,9 +12510,9 @@ internal class DefaultKotlinIntrospector(
         private fun isPairNestingNothingOnly(first: Pair<KmType, Boolean>, second: Pair<KmType, Boolean>, depth: Int): Boolean {
             val firstName = (first.first.classifier as? KmClassifier.Class)?.name ?: return false
             val secondName = (second.first.classifier as? KmClassifier.Class)?.name ?: return false
-            fun supertypeNamesOf(name: String) = supertypes.supertypeTypesOf(name).values
+            fun classAndSupertypeMetadataNamesOf(name: String) = supertypes.supertypeTypesOf(name).values
                 .flatMapTo(hashSetOf(name)) { types -> types.mapNotNull { (it.classifier as? KmClassifier.Class)?.name } }
-            val common = supertypeNamesOf(firstName).intersect(supertypeNamesOf(secondName))
+            val common = classAndSupertypeMetadataNamesOf(firstName).intersect(classAndSupertypeMetadataNamesOf(secondName))
             return common.any { name ->
                 val variances = declaredVariances(name)?.takeIf { it.isNotEmpty() } ?: return@any false
                 fun projectedTo(type: KmType, typeName: String) =

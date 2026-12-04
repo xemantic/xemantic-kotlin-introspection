@@ -62,3 +62,11 @@ fun <T : CharSequence> NestedProducer<NestedBox<out T>>.textBoxes() {}
 interface PinnedIntListPair<V : List<Int>> : PinPair<MutableList<Nothing>, V>
 
 fun <T : CharSequence> PinPair<MutableList<T>, List<T>>.pinnedTextLists() {}
+
+interface NestedConsumerProducer<in A, out B>
+
+interface IntListConsumerProducer<V : List<Int>> : NestedConsumerProducer<V, V>
+
+// the List<Nothing> the extension gives in the contravariant position is only a type V is a supertype of,
+// so that V is still a List<Nothing> the reader chooses
+fun NestedConsumerProducer<List<Nothing>, List<String>>.nothingConsumedStringLists() {}
