@@ -761,6 +761,47 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should list members of copy of supertype which Java supertype names next to original reached later through Kotlin supertype`() {
+        // given
+        // like another version of Copied, relocated alone to copy/ with the Java interface extending it,
+        // its metadata naming it Copied, next to the original Copied, which the Kotlin interface extends
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "copy/$isolated/Copied"
+        val relocated = mapOf("$isolated/CopiedOtherVersion" to copy)
+        val root = isolatedTestFixturesCopy("copiedSupertype", "CopiedOtherVersion.class") { fileName, bytes ->
+            if (fileName == "CopiedJavaMid.class") withRelocatedNames(bytes, relocated::get) else bytes
+        }
+        val otherVersion = isolatedTestFixtures.map { it.resolve("$isolated/CopiedOtherVersion.class") }.single { it.exists() }
+        val target = root.resolve("$copy.class")
+        target.parent.createDirectories()
+        target.writeBytes(withClassNameInMetadata(withRelocatedNames(otherVersion.readBytes(), relocated::get), "$isolated/Copied"))
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val signatures = listOf("first", "third", "fourth").map {
+            introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.$it")
+        }
+
+        // then
+        // kotlinc links the copy apart from the original, so that the members of both are inherited, first() of both merged
+        signatures[0] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.first [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun first()
+        """.trimIndent()
+        signatures[1] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.third [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun third()
+        """.trimIndent()
+        signatures[2] sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.fourth [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun fourth()
+        """.trimIndent()
+    }
+
+    @Test
     fun `should name relocated Java class taken by member of Java supertype of indirect supertype next to supertype relocated elsewhere`() {
         // given
         // like by shading two libraries, the Kotlin interface to shaded/, as the class file of the class implementing it tells,

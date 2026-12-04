@@ -1824,6 +1824,43 @@ class OverrideResolverTest {
     }
 
     @Test
+    fun `should tell members of copy which Java supertype names apart from original which owner reaches through Kotlin supertype`() {
+        // given
+        // like an app not relocated, reaching the original lib/X, of first() and fourth(), only through a Kotlin interface,
+        // and s3/X, a copy of another version of lib/X relocated alone, of first() and third(), through a Java interface,
+        // the copy reached first, or last, or both through the Kotlin interface
+        val classes = mapOf(
+            "lib/X" to kmClass("lib/X", null, "first", "fourth"),
+            "s3/X" to kmClass("lib/X", null, "first", "third"),
+            "kmid/KL" to kmClass("kmid/KL", "lib/X"),
+            "kmid/KB" to kmClass("kmid/KB", "app/JMid").apply { supertypes += type("lib/X") }
+        )
+        val owners = listOf(listOf("app/JMid", "kmid/KL"), listOf("kmid/KL", "app/JMid"), listOf("kmid/KB")).map { supertypes ->
+            kmClass("app/Owner").apply { supertypes.forEach { this.supertypes += type(it) } } to supertypes
+        }
+
+        // when
+        val overrides = owners.flatMap { (owner, supertypes) ->
+            val ownerClassFile = classFile("app/Owner", *supertypes.toTypedArray())
+            listOf(ownerClassFile, tooNew(ownerClassFile)).map { classFile ->
+                val resolver = overrideResolver(
+                    classes = classes,
+                    classFiles = mapOf("app/Owner" to classFile),
+                    unloadableClassFiles = mapOf(
+                        "app/JMid" to classFile("app/JMid", listOf(), interfaces = listOf("s3/X"), isInterface = true)
+                    )
+                )
+                listOf("first", "third", "fourth").map { resolver.isOverride(OverrideResolver.Owner(owner), function(it)) }
+            }
+        }
+
+        // then
+        // kotlinc links the copy apart from the original lib/X, the class of its metadata name, found by that name,
+        // whichever is reached first, like it does next to a direct supertype
+        assert(overrides == List(6) { listOf(true, true, true) })
+    }
+
+    @Test
     fun `should find supertype relocated with prefix of relocated owner whose package is relocated elsewhere only through enclosing package`() {
         // given
         // like an app relocated by the prefix shaded/, with lib/sub/Listener relocated alike, while lib/ is relocated to s1/,

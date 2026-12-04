@@ -315,6 +315,7 @@ internal class OverrideResolver(
      * @param kotlinSupertypes the names of the supertypes of each Kotlin class walked, by its name, see [isSubclass].
      * @param locatedSupertypes the names the supertypes walked are found by, other than the ones the Kotlin metadata
      *   refers to them by, by these names, see [locatedName].
+     * @param apartCopies the names of the copies of Kotlin supertypes which Java supertypes name, visited apart, see [isApartCopy].
      * @param comparesOwnerJvmMethods whether the JVM methods of the owner class are compared with the JVM signatures of its metadata,
      *   as it refers to relocated classes, or might, see [collectOverridables], which only then tells a JVM method of no member,
      *   see [isShrunk], so that a class which nothing suggests relocated is told as if they were not compared.
@@ -331,6 +332,7 @@ internal class OverrideResolver(
         private val readOwnerJvmMethods: FinalOnce<OwnerJvmMethods?>,
         val kotlinSupertypes: Map<String, List<String>> = emptyMap(),
         val locatedSupertypes: Map<String, String> = emptyMap(),
+        val apartCopies: Set<String> = emptySet(),
         val comparesOwnerJvmMethods: Boolean = false,
         val comparesOwnerJvmMethodsUnrelocated: Boolean = comparesOwnerJvmMethods,
         private val resolveOwnerJvmMethod: (String) -> TransientFailures.Outcome<Boolean?>
@@ -362,7 +364,7 @@ internal class OverrideResolver(
             comparesOwnerJvmMethodsUnrelocated: Boolean = comparesOwnerJvmMethods
         ): Overridables = Overridables(
             relocation, substitution, functions, properties, hiddenPlatformFunctions, readOwnerJvmMethods, kotlinSupertypes,
-            locatedSupertypes, comparesOwnerJvmMethods, comparesOwnerJvmMethodsUnrelocated, resolveOwnerJvmMethod
+            locatedSupertypes, apartCopies, comparesOwnerJvmMethods, comparesOwnerJvmMethodsUnrelocated, resolveOwnerJvmMethod
         )
 
         /**
@@ -717,6 +719,13 @@ internal class OverrideResolver(
      * like a built-in type, or a JDK class.
      */
     private fun kotlinNameOf(jvmName: String): String? = jvmName.takeIf { it.isRelocatable }?.let { declaration(it).kotlin?.name }
+
+    /**
+     * Whether the class of the [jvmName], which a Java supertype of the [owner], or of its supertypes, names,
+     * is a copy of a Kotlin class of the metadata name of another class the [owner] inherits from, like s3/X of lib/X,
+     * which kotlinc links apart, so that the members of both are inherited, see [collectOverridables].
+     */
+    fun isApartCopy(owner: Owner, jvmName: String): Boolean = jvmName in overridables(owner).apartCopies
 
     /**
      * Whether the classes the [owner] refers to are known to be relocated, see [unlocatedName].
@@ -1503,6 +1512,15 @@ internal class OverrideResolver(
         // which the JVM links, as kotlinc does, also next to the direct supertype found by another name,
         // like lib/X relocated to lib/old/X, a copy then reached apart, see javaNamedCopy
         val javaNamedCopies = IdentityHashMap<ClassType, String>()
+        // the same of the other supertypes, reached indirectly, like s3/X of a Java supertype of the Kotlin class KB : JA, lib.X,
+        // see indirectCopy, and the names the ones visited apart are found by
+        val indirectCopies = IdentityHashMap<ClassType, String>()
+        val indirectCopyFoundNames = HashSet<String>()
+        // the names the class files of the Kotlin supertypes reached refer to their own relocated supertypes by, see indirectCopy,
+        // like reflectedSupertypeNames, which a Java supertype naming a copy of one of them might have named first
+        val kotlinReflectedNames = HashMap<String, String>()
+        // the names of all the copies visited apart, see Overridables.apartCopies
+        val apartCopies = HashSet<String>()
         // the names the classes of the supertypes visited are found by
         val foundNames = HashSet<String>()
         fun metadataNamedSupertype(supertype: ClassType): ClassType {
@@ -1513,17 +1531,36 @@ internal class OverrideResolver(
                 // as the class found there tells its own name
                 if (metadataName != supertype.name) reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name)
                 return unlocated.copy(name = metadataName).also { javaNamedCopies[it] = supertype.name }
-            } else if (reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
+            }
+            // a class of another JVM name than its metadata name, like s3/X of lib/X, might be a copy of a supertype reached apart,
+            // see indirectCopy, not taken for the class of the metadata name when one is found by that name itself
+            val isCopy = metadataName != supertype.name && kotlinNameOf(metadataName) == metadataName
+            if (!isCopy && reflectedSupertypeNames.putIfAbsent(metadataName, supertype.name) == null) {
                 javaNamedSupertypes += metadataName
             }
-            return unlocated.copy(name = metadataName)
+            return unlocated.copy(name = metadataName).also { if (metadataName != supertype.name) indirectCopies[it] = supertype.name }
         }
 
         while (pending.isNotEmpty()) {
             val supertype = pending.removeFirst()
-            val isFirstVisit = visited.add(supertype.name)
+            // a copy of a Kotlin class which the owner finds by another name, as kotlinc links it, is visited apart,
+            // before or after that class, so that the members of both are inherited, like s3/X next to lib/X
+            val indirectCopy = indirectCopies[supertype]?.let { copyName ->
+                if (copyName in foundNames) continue
+                val kotlinReflected = kotlinReflectedNames[supertype.name]
+                val (name, found) = (kotlinReflected ?: reflectedSupertypeNames[supertype.name])?.takeIf { it != copyName }
+                    ?.let { it to declaration(it) }?.takeIf { it.second.isFound }
+                    ?: foundDeclaration(relocation, supertype.name)
+                copyName.takeIf { found.isFound && found.kotlin != null && name != copyName }?.also {
+                    // nor is the copy, named first by the Java supertype, taken for the class of its metadata name then
+                    if (reflectedSupertypeNames[supertype.name] == copyName && kotlinReflected != null) {
+                        reflectedSupertypeNames[supertype.name] = kotlinReflected
+                    }
+                }
+            }
+            val isFirstVisit = indirectCopy == null && visited.add(supertype.name)
             // the lib/X or s3/X a Java supertype names, after the direct lib/X of the owner, visited first, found by another name
-            val javaNamedCopy = if (isFirstVisit) null else javaNamedCopies[supertype]?.takeIf { it !in foundNames }
+            val javaNamedCopy = if (isFirstVisit) null else indirectCopy ?: javaNamedCopies[supertype]?.takeIf { it !in foundNames }
             if (!isFirstVisit && javaNamedCopy == null) continue
 
             // the function types have no declarations to read
@@ -1545,7 +1582,7 @@ internal class OverrideResolver(
             // unless the class file of the owner itself tells the name it is found by, or that it is not relocated
             // like lib/sub/Listener of app/Owner, which the class file names so, next to a Java supertype naming another copy, s3/Listener
             val isOwnerNamed = relocation?.tells(supertype.name) ?: (supertype.name in ownerRelocation.metadataNamedSupertypes)
-            val told = if (reflectedName == null || supertype.name in javaNamedSupertypes || !isOwnerNamed) null else {
+            val told = if (javaNamedCopy != null || reflectedName == null || supertype.name in javaNamedSupertypes || !isOwnerNamed) null else {
                 foundDeclaration(relocation, supertype.name).takeIf { (name, declaration) ->
                     declaration.isFound && (name != supertype.name || located(relocation, supertype.name) == null)
                 }
@@ -1556,7 +1593,11 @@ internal class OverrideResolver(
                 val supertypeRelocation = supertypeRelocations[supertype.name]?.takeIf { !found.second.isFound } ?: return@let found
                 foundDeclaration(supertypeRelocation, supertype.name).takeIf { it.second.isFound } ?: found
             }
+            // the class of an indirect copy visited apart before is not visited again by its metadata name
+            if (javaNamedCopy == null && foundName in indirectCopyFoundNames) continue
             foundNames += foundName
+            if (javaNamedCopy != null && declaration.isFound) apartCopies += foundName
+            if (indirectCopy != null) indirectCopyFoundNames += foundName
             if (declaration.isFound && foundName != supertype.name && javaNamedCopy == null) locatedSupertypes[supertype.name] = foundName
             if (!declaration.isFound) {
                 isMissing = true
@@ -1569,7 +1610,9 @@ internal class OverrideResolver(
                     supertypeClasses += foundName to kmClass
                     reflectedRelocatedSupertypes(foundName, kmClass).forEach { (metadataName, jvmName) ->
                         supertypeDependencies += internalNameOf(metadataName) to jvmName
-                        reflectedSupertypeNames.putIfAbsent(metadataName, inPackage(packageOf(jvmName), metadataName.substringAfterLast('/')))
+                        val reflected = inPackage(packageOf(jvmName), metadataName.substringAfterLast('/'))
+                        reflectedSupertypeNames.putIfAbsent(metadataName, reflected)
+                        kotlinReflectedNames.putIfAbsent(metadataName, reflected)
                     }
                 }
                 // of both copies of a Java-named one, see javaNamedCopy
@@ -1674,7 +1717,7 @@ internal class OverrideResolver(
         val ownerName = owner.name
         val overridables = Overridables(
             relocation, ownerSubstitution, functions, properties, hiddenPlatformFunctions,
-            ownerJvmMethods(owner, relocation, ownerRelocation.classFile), kotlinSupertypes, locatedSupertypes
+            ownerJvmMethods(owner, relocation, ownerRelocation.classFile), kotlinSupertypes, locatedSupertypes, apartCopies
         ) { jvmMethod ->
             val failureCount = transientFailures.count()
             // the descriptors of the metadata are not relocated, unlike the ones of a relocated class
@@ -2792,23 +2835,11 @@ internal class OverrideResolver(
             // like lib/Listener named shaded/lib/Listener by shaded/app/Owner, next to lib/Base named s1/Base,
             // as the package told would look it up in s1/ otherwise, also through an enclosing package, like lib/sub/Listener
             // through lib/ to s1/, in s1/sub/, next to lib/sub/ relocated to two packages
-            fun toldPackageOf(metadataPackage: String): String? {
-                var enclosing = metadataPackage
-                while (enclosing.isNotEmpty()) {
-                    packages[enclosing]?.let { relocated ->
-                        return if (enclosing == metadataPackage) relocated
-                        else if (relocated.isEmpty()) null
-                        else inPackage(relocated, metadataPackage.substring(enclosing.length + 1))
-                    }
-                    enclosing = packageOf(enclosing)
-                }
-                return null
-            }
             val splitDependencies = if (!namesEachSupertype) emptyMap() else directSupertypeDependencies.filter { (metadataName, jvmName) ->
                 val metadataPackage = packageOf(metadataName)
                 val toldPackage = if (dependencies[metadataName] == jvmName) packages[metadataPackage]
                     else if (metadataName in dependencies || own?.located(metadataName) != jvmName) return@filter false
-                    else toldPackageOf(metadataPackage) ?: return@filter false
+                    else Relocation.relocatedPackage(metadataPackage, packages) ?: return@filter false
                 metadataPackage.isNotEmpty() && toldPackage != packageOf(jvmName) && packageOf(jvmName).isNotEmpty()
             }
             val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
@@ -5005,6 +5036,13 @@ internal class Relocation private constructor(
             val nested = name.indexOfAny(charArrayOf('.', '$'), simpleName).takeIf { it >= 0 } ?: name.length
             return classes[name.substring(0, nested)]?.let { it + name.substring(nested) }
         }
+
+        /**
+         * The package the [packages] relocate the [metadataPackage] to, like the package of a class of it [relocated] by them,
+         * or `null` if none of them contains it.
+         */
+        fun relocatedPackage(metadataPackage: String, packages: Map<String, String>): String? =
+            relocated(inPackage(metadataPackage, "-"), packages)?.let(::packageOf)
 
         /**
          * The [name] with its package, or the closest enclosing package, replaced like by the [packages],
