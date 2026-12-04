@@ -432,8 +432,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 
 - A value of a declared read-only type does not tell what a Java collection parameter takes:
   kotlinc rejects a mutable collection of a subtype of the element, or of an array of other elements (`Java type mismatch … Use explicit cast`),
-  like a `MutableList<Int>` for a `List<Object>`, or a `MutableList<Array<String>>` for a `List<@Nullable String[]>`.
-  Probe mutable values too, see `renderedParameterType`.
+  like a `MutableList<Int>` for a `List<Object>`, or a `MutableList<Array<String>>` for a `List<@Nullable String[]>` —
+  but only for the collection at the top of the parameter type: one nested in an `Iterable`, a Java array, a vararg, or under `? extends`
+  takes the subtypes, like a `MutableIterable<MutableList<Array<Int>>>` for an `Iterable<List<Object[]>>`.
+  Probe mutable values too, of every nesting, see `renderedParameterType`.
 
 - kotlin-reflect's `isSubtypeOf` does not tell the `(out)` of a Java array:
   `Array<out String!>` is no subtype of the `Array<(out) String!>!` of a `String[]`, while `Array<out Any!>` is one of the `Array<(out) Any!>!` of an `Object[]`.

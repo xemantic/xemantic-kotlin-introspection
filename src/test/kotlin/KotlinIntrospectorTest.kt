@@ -8654,6 +8654,53 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java method taking collections of arrays not checked against mutable collection types as covariant arrays`() {
+        // kotlinc checks a value of a mutable collection type only against a collection type at the top of the value parameter,
+        // not against an Iterable, whose MutableIterable<out T> is covariant, nor an element of a Java array,
+        // accepting a MutableIterable<Array<String>>, an Array<MutableList<Array<String>>>, a MutableIterable<MutableList<Array<Int>>>,
+        // and an Array<MutableList<String?>> (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.uncheckedElements") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.uncheckedElements [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun uncheckedElements(arg0: Iterable<Array<out String?>?>?, arg1: Array<out List<Array<out String?>?>?>?, arg2: Iterable<List<Array<out Any?>?>?>?, arg3: Array<out List<CharSequence?>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java vararg method of collections of open class as collections of nullable elements`() {
+        // an element of a vararg, like of a Java array, which kotlinc does not check against a mutable collection type,
+        // accepting a MutableList<String?> (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.charSequenceLists") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.charSequenceLists [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            fun charSequenceLists(vararg arg0: List<CharSequence?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collections of arrays of open class elements as invariant arrays`() {
+        // kotlinc takes a List<Object[]> as (Mutable)List<Array<(out) Any!>!>!, rejecting a MutableList<Array<Int>>,
+        // a "Java type mismatch", which a List<Array<out Any?>?> would show as taken, like of an array nested in a collection,
+        // or of collections of elements annotated nullable, whose MutableList<Array<MutableList<String>>> kotlinc rejects (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.openElementArrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.openElementArrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun openElementArrays(arg0: List<Array<Any>?>?, arg1: List<Array<CharSequence>?>?, arg2: List<Array<List<String?>>?>?, arg3: List<List<Array<Any>?>>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collection of invariant array of collections of arrays as covariant inner arrays`() {
+        // the List<@Nullable List<String[]>[]> takes an invariant array of elements annotated nullable,
+        // but the String[] of the collection nested in it is covariant, as kotlinc accepts a MutableList<Array<List<Array<out String?>?>?>> (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nullableListArrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nullableListArrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun nullableListArrays(arg0: List<Array<List<Array<out String?>?>?>?>?)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java method taking collections of Java final classes as collections of nullable elements`() {
         // kotlinc accepts a MutableList<UUID?>, also of a final class, an enum class of a constant body, and a record of Java,
         // while it rejects a MutableList of a subtype of the element of an open class, a "Java type mismatch"
