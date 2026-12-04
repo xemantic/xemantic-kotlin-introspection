@@ -27432,6 +27432,43 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java member of class marked by NullMarked overriding hidden member given boxed type as of Kotlin names`() {
+        // the Integer the Java class gives is not nullable, but given by Java, so that the put(Integer) overrides the hidden member
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullMarkedBoxedJavaPutOverHiddenImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullMarkedBoxedJavaPutOverHiddenImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullMarkedBoxedPutOverHiddenGenericPut
+            override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member of class marked by NullMarked overriding hidden member given boxed type next to hidden one given Int`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedBoxedJavaPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedBoxedJavaPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullMarkedBoxedPutOverHiddenGenericPut
+            override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member of class marked by NullMarked taking boxed type annotated nullable next to hidden one given Int`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedNullableBoxedJavaPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedNullableBoxedJavaPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullMarkedNullableBoxedPutOverHiddenGenericPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve default Java member of interface marked by NullMarked overriding hidden member given boxed type next to hidden one given Int`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedDefaultBoxedJavaPutJoin.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenGenericPutNullMarkedDefaultBoxedJavaPutJoin.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullMarkedDefaultBoxedPutOverHiddenGenericPut
+            open override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking boxed type next to hidden member given Int by Kotlin interface it names first as of Java names`() {
         // the Java class inherits the hidden put(t: T) given Int, kept apart from its put(Integer), a method of its own
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutOverHiddenIntJoin.put") sameAsKotlin """
