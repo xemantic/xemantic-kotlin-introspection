@@ -219,7 +219,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   `<T> W2<MutableList<out T>, Sink<T>>` on `W2<MutableList<Nothing>, V>` compiles with `V = Sink<Nothing>`, which counts,
   as the `Nothing` is fixed by the supertype, and over 300 rows of the #403 review's sweeps judged so compile with such types —
   but not where only the reader's choice of `V` puts the `Nothing` in, like `K2<List<Nothing>>` of `K2<V : List<Int>> : Pr<V>`
-  for `<T : CharSequence> Pr<List<T>>`, which does not count (such rows are wrong on main too).
+  for `<T : CharSequence> Pr<List<T>>`, which does not count, see `hasOnlyTypesNestingNothing` (#435).
 
 - A class whose constructors are all `internal` is still extended from another module, through a public open subclass of its own module, see `isOnlyDeclaredOtherThan` (#386).
 
