@@ -13742,7 +13742,11 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterThroughMarkedPassingJava.p") should {
             have("// also property: val p" in lines())
         }
-        // but passed on, as written, to the marked one, by a Java class below it, which kotlinc calls the setP(p: T) for
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of type parameter is below getter of nullable type argument through Java class below marked one`() {
+        // passed on, as written, to the marked one, or given a type, by a Java class below it, which kotlinc calls the setP(p: T) for
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyNullableGetterInternalSetterBelowMarkedPassingJava.p") should {
             have("// also property: var p" in lines())
         }
@@ -13959,6 +13963,22 @@ class KotlinIntrospectorTest {
     fun `should hint synthetic property as var when internal setter takes Kotlin type passed on by Java class as platform type`() {
         // the (List<Int>)! given below the generic Java class passing its type variable, as written, set for the List<Int>? getter
         resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterKotlinListBelowPassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter is below annotated Java passer extended raw`() {
+        // kotlinc compiles x.p = x.p in another module, the setP(p: T) taking the erasure the Any? getter returns
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterRawBelowNullablePassingOverride.p") should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter is above Java getter override below annotated Java passer`() {
+        // kotlinc compiles x.p = x.p in another module, the Java class overriding the getter of the marked one below the @NotNull W passer
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride.p") should {
             have("// also property: var p" in lines())
         }
     }

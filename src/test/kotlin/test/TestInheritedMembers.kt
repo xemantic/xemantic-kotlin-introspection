@@ -2324,6 +2324,23 @@ open class KotlinSyntheticPropertyInternalOnlySetterBelowRaw<W> :
 
 class SyntheticPropertyInternalOnlySetterBelowRawLeaf : KotlinSyntheticPropertyInternalOnlySetterBelowRaw<Int>()
 
+// through a Java class extending raw a generic Java class passing its type variable annotated nullable,
+// overriding the getter to return Any?, which the setP(p: T) taking the erasure sets, as kotlinc calls it from another module (#450)
+class SyntheticPropertyInternalOnlySetterRawBelowNullablePassingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterRawBelowNullablePassing<Int>() {
+    override fun getP(): Any? = null
+}
+
+// The internal setP(p: T) of a generic Kotlin class below the getter of a generic Java class marked by @NullMarked,
+// set through a Java class passing its type variable annotated not null, and a Java class below it overriding the getter,
+// given Int?, as kotlinc calls it from another module (#450)
+open class KotlinSyntheticPropertyMarkedGetterInternalSetter<T> : com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGenericGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterInternalSetterGetterOverride<Int?>()
+
 // a generic Kotlin subclass giving W & Any, so that the setP(p: T) takes the W & Any the getter returns,
 // which kotlinc calls from another module (#450)
 open class KotlinSyntheticPropertyInternalOnlySetterNotNullMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W & Any>()

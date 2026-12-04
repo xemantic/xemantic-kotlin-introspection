@@ -3108,7 +3108,7 @@ internal class DefaultKotlinIntrospector(
                                 // unless the type parameter is given a nullable type itself, like the Int? of L1<W> : D<Int?>,
                                 // so that the setter takes the type the getter returns (#450)
                                 (getter.isNullable && !isGivenNullableType &&
-                                    !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
+                                    !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz, function.name)) ||
                                     // unless the type parameter is given the definitely non-null type itself,
                                     // like the W & Any of L1<W> : D<W & Any> (#450)
                                     (isOfNullableTypeParameter && isGetterNotNull && !substitutedType.isDefinitelyNonNull)
@@ -3179,13 +3179,20 @@ internal class DefaultKotlinIntrospector(
      * or whether the [superclass] is not one of the superclasses —
      * but as written, unlike annotated, like `DN<@NotNull W>`, or by a class marked by `@NullMarked`, also by its package,
      * which kotlinc reads as no platform type, unless a type variable of a nullable bound, see [passesNullableBoundedTypeVariable],
-     * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450).
+     * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450),
+     * while any Java class passing a type variable on counts, as before, where a class between is extended raw,
+     * or a Java class between overrides the getter named [getterName], which kotlinc may call the setter for anyway (#450).
      */
-    private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
+    private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?, getterName: String): Boolean {
         if (inheriting == null || superclass == null) return false
         return reflectedValue(default = true) {
             val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
+            val isAnnotationUntold = chain.any { type ->
+                (type.genericSuperclass as? Class<*>)?.typeParameters?.isNotEmpty() == true ||
+                    (!type.isAnnotationPresent(Metadata::class.java) &&
+                        type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic })
+            }
             // from the class right below the superclass down, while each passes a type variable of its own on
             var isBelowMarkedPasser = false
             for (type in chain.asReversed()) {
@@ -3207,7 +3214,7 @@ internal class DefaultKotlinIntrospector(
                         arguments.indices.any { givesPlainTopSuperclassTypeArgument(type, it) }
                 }
                 if (type.isAnnotationPresent(Metadata::class.java)) continue
-                if (passed.any { givesPlainSuperclassTypeArgument(type, it) }) return@reflectedValue true
+                if (isAnnotationUntold || passed.any { givesPlainSuperclassTypeArgument(type, it) }) return@reflectedValue true
                 if (passed.none { passesNullableBoundedTypeVariable(type, it) }) return@reflectedValue false
                 isBelowMarkedPasser = true
             }
@@ -3259,11 +3266,10 @@ internal class DefaultKotlinIntrospector(
                             if (position < 0 || argument !is TypeVariable<*>) return@reflectedValue null
                         }
                         // a type not nullable given by a Kotlin class below a Java class passing its type variable on, like Int!,
-                        // or (List<Int>)!, of type arguments referring to no type parameter
+                        // or (List<Int>)!, also of type arguments referring to a type parameter, like the (List<V>)! of X<V> : JP<List<V>>,
+                        // as verified with kotlinc 2.4.21, but of no outer type
                         else -> return@reflectedValue PlainPlatformType.KOTLIN_ARGUMENTS.takeIf {
-                            fun KmType.refersToTypeParameter(): Boolean = classifier is KmClassifier.TypeParameter ||
-                                arguments.any { it.type?.refersToTypeParameter() == true } || outerType?.refersToTypeParameter() == true
-                            isGivenByJava && !kmArgument.refersToTypeParameter() && kmArgument.outerType == null
+                            isGivenByJava && kmArgument.outerType == null
                         }
                     }
                 } else if (passesNullableBoundedTypeVariable(type, position)) {
