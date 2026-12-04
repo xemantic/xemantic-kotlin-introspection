@@ -7970,6 +7970,9 @@ internal class DefaultKotlinIntrospector(
         // though the override resolver tells one, see overriddenKotlinMethods: of a member reached first through Kotlin classes
         // giving its type arguments, like the put(Integer) of a Java class implementing IntPut before GenericPut<Integer>,
         // or of one a Kotlin class joins with a member given them by Kotlin, see isJoinedByKotlinClassBelow
+        // the hidden members K2 drops for the method of a Java class taking boxed types overriding them, see contribution,
+        // which tell no such Kotlin class
+        val droppedForBoxedJava: MutableSet<InheritedCandidate> = Collections.newSetFromMap(IdentityHashMap())
         fun List<InheritedCandidate>.namedByKotlinMembers(): List<InheritedCandidate> {
             forEach { java ->
                 val parameters = (java.effectiveMember as? Member.Function)?.function?.valueParameters
@@ -7994,10 +7997,17 @@ internal class DefaultKotlinIntrospector(
                 val isClashing = java.jvmMethod?.signature?.let { signature ->
                     takesClashingNullability(java.declarations.clazz, signature.name, signature.descriptor)
                 } == true
+                // but of a hidden member given its type arguments below the Java class, by the class itself, or along another path,
+                // which the method overrides, like the hidden put(t: T) of `X : HiddenGenericPut<Int>, JavaPut()`,
+                // unlike the one given them by a Kotlin supertype of the Java class, like `HiddenIntGenericPut : HiddenGenericPut<Int>`
+                fun isGivenApartFromJava(kotlin: InheritedCandidate): Boolean = kotlin in droppedForBoxedJava ||
+                    kotlin.isHidden && reaches(setOf(kotlin.name)).firstOrNull()?.giver?.let { giver ->
+                        giver != java.name && giver.replace('/', '.') !in supertypeNamesOf(java.name)
+                    } == true
                 val isNoOverride = !isClashing &&
                     parameters.any { it.type.isNullable && (it.type.classifier as? KmClassifier.Class)?.name != ARRAY_CLASS_NAME } &&
                     kotlinMembers.any { kotlin ->
-                        kotlin.classTypeParameterPositions.isNotEmpty() && !kotlin.isHidden &&
+                        kotlin.classTypeParameterPositions.isNotEmpty() && !isGivenApartFromJava(kotlin) &&
                             (reaches(setOf(kotlin.name)).firstOrNull()?.isPlatform != true || isJoinedByKotlinClassBelow(kotlin)) &&
                             // unless joined into a member given its type arguments by Java, which the method overrides then,
                             // like the put(t: T) of GenericPut<Int> of `Y : JavaBase(), GenericPut<Int>`, see ofPrimitives
@@ -8252,6 +8262,7 @@ internal class DefaultKotlinIntrospector(
                         val overriddenByOthers = all.filterTo(HashSet()) { member ->
                             all.any { it !== member && isOverriddenTakingBoxed(member, it) }
                         }
+                        overriddenByOthers.filterTo(droppedForBoxedJava) { it.isHidden }
                         val kept = picks.map { contributed -> contributed.filter { it !in overriddenByOthers } }
                         kept.firstOrNull { it.size > 1 } ?: kept.flatten().distinct().let { contributed ->
                             val groups = groupedAroundFirst(contributed)

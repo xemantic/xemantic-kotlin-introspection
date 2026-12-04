@@ -27365,6 +27365,16 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java member implementing hidden member given Int by Kotlin interface and generic one given Integer as of Java names`() {
+        // the hidden put(t: T) given Int by the Kotlin interface keeps the Java method a member of its own, so that put(t = 1) does not compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutOverHiddenIntAndGenericPutImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutOverHiddenIntAndGenericPutImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenIntAndGenericPut
+            override fun put(arg0: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should not resolve Java member overriding hidden member reached first through generic Java interface and named again`() {
         assert(resolver.resolve("com.xemantic.kotlin.introspection.test.GenericJavaHiddenPutBoxedJavaPutHiddenGenericPutJoin.put") == null)
     }
