@@ -27469,6 +27469,21 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not resolve Java member taking boxed type merged with hidden member given Int through Java interface marked by NullMarked`() {
+        // the Java interface passing the Int on makes the hidden member merged with the put(Integer), contributed first
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.NullMarkedPassedIntBoxedJavaPutJoin.put") == null)
+    }
+
+    @Test
+    fun `should resolve Java member overriding hidden member given Int through Java interface marked by NullMarked as of Kotlin names`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NullMarkedBoxedJavaPutOverNullMarkedPassedIntImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullMarkedBoxedJavaPutOverNullMarkedPassedIntImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNullMarkedBoxedPutOverNullMarkedPassedInt
+            override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member taking boxed type next to hidden member given Int by Kotlin interface it names first as of Java names`() {
         // the Java class inherits the hidden put(t: T) given Int, kept apart from its put(Integer), a method of its own
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPutBoxedJavaPutOverHiddenIntJoin.put") sameAsKotlin """

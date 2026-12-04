@@ -4434,10 +4434,10 @@ internal class DefaultKotlinIntrospector(
             member.visibility == Visibility.PUBLIC && overridden.member.visibility != Visibility.PUBLIC
 
         /**
-         * Whether the [member], of a generic Kotlin class, reached as the [reached] type along a path of Kotlin classes,
+         * Whether the [member], of a generic Kotlin class, reached as the [reached] type along a path,
          * is kept apart from the method of the Java class of the [java] candidate, though merged with it, or overridden by it,
          * as K2 tells the boxed type the method takes from a primitive type given for a type parameter of the class,
-         * not nullable, by a Kotlin class, see [isMergedJvmParameter], like the hidden `put(t: T)` of `HiddenGenericPut<Int>`
+         * not nullable, by a Kotlin class, and passed on by Kotlin classes only, see [isMergedJvmParameter], like the hidden `put(t: T)` of `HiddenGenericPut<Int>`
          * from the `put(Integer)` of a Java class implementing `HiddenGenericPut<Integer>`, both supertypes of a class,
          * unlike the one given by a Java class, also as not nullable, like the `Integer` of a class marked by `@NullMarked`,
          * told by [isKotlinGiven] of the index of the type parameter of the class.
@@ -6769,8 +6769,10 @@ internal class DefaultKotlinIntrospector(
         }
         // whether the type argument at the index of the type parameters of the class reached is given by a Kotlin class,
         // the one declaring it in a supertype along the path, also from the class of another name, see typeReached,
-        // or passed on from a type parameter of the inheriting class, unlike by a Java class, like `Integer` of a Java class
-        // implementing GenericPut<Integer>, also marked by @NullMarked, which gives it as not nullable
+        // or passed on from a type parameter of the inheriting class, and passed on by Kotlin classes only,
+        // unlike by a Java class, like `Integer` of a Java class implementing GenericPut<Integer>, also marked by @NullMarked,
+        // which gives it as not nullable, or the `Int` a Kotlin class gives a Java class marked by @NullMarked passing it on,
+        // like `JPass<X> extends GenericPut<X>`, which K2 merges with the method of a Java class taking the boxed type
         fun isKotlinGiven(reach: Reach, index: Int, from: String = kmClass.name): Boolean {
             val classes = ArrayList<String>().apply { add(from) }
             reach.path.dropLast(1).forEach { position -> classes += directSupertypes[classes.last()]?.getOrNull(position) ?: return false }
@@ -6781,8 +6783,9 @@ internal class DefaultKotlinIntrospector(
                     declaredSupertypes[name]?.let { (superKmClass, supertypes) -> superKmClass.typeParameters to supertypes } ?: return false
                 }
                 val argument = supertypes.getOrNull(reach.path[step])?.arguments?.getOrNull(argumentIndex)?.type ?: return false
-                val id = (argument.classifier as? KmClassifier.TypeParameter)?.id
-                    ?: return name !in javaClasses && !(name == kmClass.name && declarations is JavaClass)
+                val isJava = name in javaClasses || name == kmClass.name && declarations is JavaClass
+                val id = (argument.classifier as? KmClassifier.TypeParameter)?.id ?: return !isJava
+                if (isJava) return false
                 argumentIndex = typeParameters.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return false
             }
             return true

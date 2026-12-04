@@ -923,6 +923,23 @@ abstract class HiddenGenericPutNullMarkedDefaultBoxedJavaPutJoin :
 
 fun HiddenGenericPutNullMarkedDefaultBoxedJavaPutJoin.putNamed(): String = put(t = 1)
 
+// the Int a Kotlin interface gives through a Java interface marked by @NullMarked, passing it on, is merged with the put(Integer)
+// of a Java class, the hidden member, contributed first, winning
+interface NullMarkedPassingKotlinPut<X : Any> : com.xemantic.kotlin.introspection.test.other.JavaNullMarkedPassingHiddenPut<X>
+
+interface NullMarkedPassedIntPut : NullMarkedPassingKotlinPut<Int>
+
+abstract class NullMarkedPassedIntBoxedJavaPutJoin :
+    NullMarkedPassedIntPut, com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverHiddenGenericPut()
+
+// and overridden by the put(Integer) of a Java class implementing it, taking its names
+interface NullMarkedPassingIntPut : com.xemantic.kotlin.introspection.test.other.JavaNullMarkedPassingHiddenPut<Int>
+
+abstract class NullMarkedBoxedJavaPutOverNullMarkedPassedIntImpl :
+    com.xemantic.kotlin.introspection.test.other.JavaNullMarkedBoxedPutOverNullMarkedPassedInt()
+
+fun NullMarkedBoxedJavaPutOverNullMarkedPassedIntImpl.putNamed(): String = put(t = 1)
+
 interface HiddenIntGenericPut : HiddenGenericPut<Int>
 
 // the put(Integer) of a Java class implementing the hidden put(t: T) given Int by a Kotlin interface, named first,
