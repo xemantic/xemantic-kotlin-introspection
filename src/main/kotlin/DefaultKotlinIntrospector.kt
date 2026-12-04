@@ -4093,6 +4093,10 @@ internal class DefaultKotlinIntrospector(
          * also the hidden ones, the ones of supertypes which are not part of the API, and the ones they override,
          * when the member is joined through several direct supertypes, like the `f(a: Int)` which the `f(b: Int)` of `RM : RA`
          * overrides, for `RJ : RM, RB`, but not along a single path, like for `RJ3 : RM`,
+         * unless overridden in a generic class, also along a single path, like the `put(q: T)` of `GQ<T>` by the `put(r: T)`
+         * of `RQ<T> : GQ<T>` for `X : RQ<Int>`, and the internal members merged with it, or overridden by the ones joined,
+         * and the ones overridden by the method of a Java class the member stands for,
+         * like the `put(Integer)` of a Java class implementing `GenericPut<Integer>` and `GenericRenamedPut<Integer>`,
          * see [inheritedCandidates], told by a comment, see [inheritedMembers].
          */
         var ambiguousNamePositions: Set<Int> = emptySet()
@@ -7900,7 +7904,7 @@ internal class DefaultKotlinIntrospector(
                 val isNoOverride = !isClashing &&
                     parameters.any { it.type.isNullable && (it.type.classifier as? KmClassifier.Class)?.name != ARRAY_CLASS_NAME } &&
                     kotlinMembers.any { kotlin ->
-                        kotlin.classTypeParameterPositions.isNotEmpty() &&
+                        kotlin.classTypeParameterPositions.isNotEmpty() && !kotlin.isHidden &&
                             (reaches(setOf(kotlin.name)).firstOrNull()?.isPlatform != true || isJoinedByKotlinClassBelow(kotlin)) &&
                             // unless joined into a member given its type arguments by Java, which the method overrides then,
                             // like the put(t: T) of GenericPut<Int> of `Y : JavaBase(), GenericPut<Int>`, see ofPrimitives
@@ -8099,10 +8103,32 @@ internal class DefaultKotlinIntrospector(
                     .ifEmpty {
                         // but the members the class overrides, like the put(T) of JRvGen<T> by the put(Integer) of its Java subclass
                         val own = candidatesByClass[name].orEmpty()
-                        val picks = directSupertypes[name].orEmpty().map { supertype ->
+                        val supertypes = directSupertypes[name].orEmpty()
+                        val picks = supertypes.map { supertype ->
                             contribution(supertype, candidate).filter { picked -> own.none { it.overrides(picked) } }
                         }
-                        picks.firstOrNull { it.size > 1 } ?: picks.flatten().distinct().let { contributed ->
+                        // and the ones a Kotlin supertype contributes which the method of a Java class contributed overrides,
+                        // taking boxed types where they take a type parameter of their class, which K2 drops then,
+                        // whatever the order, like the hidden put(t: T) of HiddenGenericPut<Int>
+                        // for `abstract class Join : HiddenGenericPut<Int>, JavaPut()`, which the put(Integer) of JavaPut overrides,
+                        // unlike the one a Java supertype contributes, like a `JavaGenericPut<Y> extends HiddenGenericPut<Y>`,
+                        // a member of the Java class then, or the one given another type, like a String, picked when contributed first
+                        val all = picks.flatten()
+                        fun isOverriddenTakingBoxed(member: InheritedCandidate, java: InheritedCandidate): Boolean {
+                            val descriptor = java.jvmMethod?.signature?.descriptor ?: return false
+                            val positions = member.classTypeParameterPositions.ifEmpty { return false }
+                            val arguments = AsmType.getArgumentTypes(descriptor)
+                            return java.declarations is JavaClass && java.overrides(member) && positions.all { position ->
+                                arguments.getOrNull(position)?.let { it.sort == AsmType.OBJECT && it.internalName in BOXED_JVM_NAMES } == true
+                            }
+                        }
+                        val overriddenByOthers = supertypes.indices.flatMapTo(HashSet()) { index ->
+                            if (supertypes[index] in javaClasses) emptyList() else {
+                                picks[index].filter { member -> all.any { it !== member && isOverriddenTakingBoxed(member, it) } }
+                            }
+                        }
+                        val kept = picks.map { contributed -> contributed.filter { it !in overriddenByOthers } }
+                        kept.firstOrNull { it.size > 1 } ?: kept.flatten().distinct().let { contributed ->
                             val groups = groupedAroundFirst(contributed)
                             val group = groups[candidate]
                                 ?: contributed.firstOrNull { it.isMergedWith(candidate) || it.overrides(candidate) }?.let { groups[it] }

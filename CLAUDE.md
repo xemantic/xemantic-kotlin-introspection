@@ -410,9 +410,8 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   only a value of a declared type, `val v: Array<String> = arrayOf(""); x.go(v)`, tells `Array<String>` from `Array<String?>`,
   or the `(out)` of a Java `@Nullable String[]`, an `Array<(out) String?>`, from an invariant `Array<String?>` (#388).
 
-- The `operator` of a merged member depends on the specificity of the return types of the members merged, see `contributedOperator` —
-  sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java.
-  A renaming override of a generic class prohibits named arguments also along a single path, see `ambiguousNamePositions`.
+- Sweep operator merges also with returns differing in nullability, Java boxed and platform returns, and generic members given by Java:
+  each of them changes which member's `operator` K2 takes, see `contributedOperator`.
 
 - A listing driver splitting a classpath ending in `:` into the URLs of a `URLClassLoader` gives it `File("")`, the current directory,
   which `classpathRoots` takes as a root (it drops only the empty entries of `java.class.path`), so the extension index scans every class file below it —
