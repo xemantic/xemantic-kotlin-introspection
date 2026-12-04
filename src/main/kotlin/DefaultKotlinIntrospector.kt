@@ -3027,25 +3027,38 @@ internal class DefaultKotlinIntrospector(
                 members.inherited(setterName).mapNotNull { candidate ->
                     (candidate.effectiveMember as? Member.Function)?.let { SyntheticSetter(it, candidate) }
                 }
+            // the first supertype found, nearest first, with the substitution of its type parameters, as the class inherits it,
+            // for which the result is not null
+            fun <R : Any> firstSupertype(found: (ClassDeclarations, KmClass, Map<Int, KmType>) -> R?): R? {
+                val pending = ArrayDeque(members.kmClass.supertypes.map { it.substituted(members.inheritingTypes) })
+                val visited = HashSet<String>()
+                while (pending.isNotEmpty()) {
+                    val supertype = pending.removeFirst()
+                    val name = (supertype.classifier as? KmClassifier.Class)?.name ?: continue
+                    if (!visited.add(name)) continue
+                    val superDeclarations = inheritedDeclarations(inheritedName(declarations, name)) ?: continue
+                    val superKmClass = superDeclarations.kmClass ?: continue
+                    val substitution = supertypeSubstitution(superKmClass, supertype, declarations)
+                    found(superDeclarations, superKmClass, substitution)?.let { return it }
+                    pending += superKmClass.supertypes.map { it.substituted(substitution) }
+                }
+                return null
+            }
             // the substitution of the type parameters of a supertype, as the class inherits it, or null if not reached
             val substitutions = IdentityHashMap<ClassDeclarations, Map<Int, KmType>?>()
             fun inheritedSubstitution(supertypeDeclarations: ClassDeclarations): Map<Int, KmType>? =
                 if (substitutions.containsKey(supertypeDeclarations)) substitutions[supertypeDeclarations] else run {
                     val target = supertypeDeclarations.clazz ?: return@run null
-                    val pending = ArrayDeque(members.kmClass.supertypes.map { it.substituted(members.inheritingTypes) })
-                    val visited = HashSet<String>()
-                    while (pending.isNotEmpty()) {
-                        val supertype = pending.removeFirst()
-                        val name = (supertype.classifier as? KmClassifier.Class)?.name ?: continue
-                        if (!visited.add(name)) continue
-                        val superDeclarations = inheritedDeclarations(inheritedName(declarations, name)) ?: continue
-                        val superKmClass = superDeclarations.kmClass ?: continue
-                        val substitution = supertypeSubstitution(superKmClass, supertype, declarations)
-                        if (superDeclarations.clazz == target) return@run substitution
-                        pending += superKmClass.supertypes.map { it.substituted(substitution) }
-                    }
-                    null
+                    firstSupertype { superDeclarations, _, substitution -> substitution.takeIf { superDeclarations.clazz == target } }
                 }.also { substitutions[supertypeDeclarations] = it }
+            // the type the nearest getter the class overrides returns, as the class inherits it, of the getter the class declares
+            val overriddenGetterType by lazy(LazyThreadSafetyMode.NONE) {
+                if (getterDeclarations !== declarations) null else firstSupertype { _, superKmClass, substitution ->
+                    superKmClass.functions.firstOrNull {
+                        it.name == function.name && it.isAccessorShaped(parameterCount = 0)
+                    }?.returnType?.substituted(substitution)
+                }
+            }
             fun SyntheticSetter.sets(): Boolean {
                 val setterFunction = member.function
                 if (!setterFunction.isAccessorShaped(parameterCount = 1)) return false
@@ -3056,14 +3069,23 @@ internal class DefaultKotlinIntrospector(
                 val isOfBareTypeParameter = isUncallable && setterDeclarations !== declarations &&
                     setterDeclarations !is JavaClass && setterDeclarations !is BuiltinClass &&
                     declaredType.classifier is KmClassifier.TypeParameter && !declaredType.isNullable
-                // a bare type parameter of a Kotlin class given a platform type by a Java class below it, see isGivenPlainPlatformType,
+                // a bare type parameter of a Kotlin class given a platform type by a Java class below it, see givenPlainPlatformType,
                 // which leaves the property a var where the rules below, of the base, tell otherwise (#433)
-                val isGivenByJavaClass = isOfBareTypeParameter && !declaredType.isDefinitelyNonNull && run {
-                    val inheriting = declarations.clazz ?: return@run false
-                    val setterClass = setterDeclarations.clazz ?: return@run false
+                val givenPlatformType = if (!isOfBareTypeParameter || declaredType.isDefinitelyNonNull) null else run {
+                    val inheriting = declarations.clazz ?: return@run null
+                    val setterClass = setterDeclarations.clazz ?: return@run null
                     val id = (declaredType.classifier as KmClassifier.TypeParameter).id
-                    val index = setterDeclarations.kmClass?.typeParameters?.indexOfFirst { it.id == id } ?: return@run false
-                    isGivenPlainPlatformType(inheriting, setterClass, index)
+                    val index = setterDeclarations.kmClass?.typeParameters?.indexOfFirst { it.id == id } ?: return@run null
+                    givenPlainPlatformType(inheriting, setterClass, index)
+                }
+                val isGivenByJavaClass = givenPlatformType != null
+                val substitutedType by lazy(LazyThreadSafetyMode.NONE) {
+                    inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
+                }
+                // given a nullable type, like Int?, but not as the erasure of a raw supertype, like the Any? of a raw Java class,
+                // whose internal setter kotlinc does not call then (#450)
+                val isGivenNullableType by lazy(LazyThreadSafetyMode.NONE) {
+                    substitutedType.isNullable && !isReachedThroughRawSuperclass(declarations.clazz, setterDeclarations.clazz)
                 }
                 val type = if (isUncallable && setterDeclarations !== declarations) {
                     // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
@@ -3083,25 +3105,40 @@ internal class DefaultKotlinIntrospector(
                             getter.isNullable || (isOfNullableTypeParameter && !isGetterNotNull)
                         } else {
                             !isGivenByJavaClass && (
-                                (getter.isNullable && !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
-                                    (isOfNullableTypeParameter && isGetterNotNull)
+                                // unless the type parameter is given a nullable type itself, like the Int? of L1<W> : D<Int?>,
+                                // so that the setter takes the type the getter returns (#450)
+                                (getter.isNullable && !isGivenNullableType &&
+                                    !isTypeVariablePassedOnByJavaClass(declarations.clazz, setterDeclarations.clazz)) ||
+                                    // unless the type parameter is given the definitely non-null type itself,
+                                    // like the W & Any of L1<W> : D<W & Any> (#450)
+                                    (isOfNullableTypeParameter && isGetterNotNull && !substitutedType.isDefinitelyNonNull)
                                 )
                         }
                         if (isRejected) return false
                     }
-                    inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
+                    substitutedType
                 } else {
                     declaredType.asInherited(isDeclared = setterDeclarations === declarations)
                 }
                 // the platform type, of no nullability told, also for a getter a Kotlin class overrides, like Int? of a getP(),
-                // set by the Int! of the setP(p: T) given Int through a generic Java class (#433)
-                val setterType = if (isGivenByJavaClass) {
-                    AccessorType(type, isJava = false) { path -> path.isNotEmpty() }
-                } else {
-                    AccessorType.of(type, member.declaration, setterDeclarations, candidate, parameter = 0, declarations.clazz)
+                // set by the Int! of the setP(p: T) given Int through a generic Java class (#433),
+                // of the type arguments as a Kotlin class gives them, like the List<Int> of X : JP<List<Int>>,
+                // or else a Java type of platform type arguments, both mutable and read-only, like (Mutable)List<Int!>! (#450)
+                val setterType = when (givenPlatformType) {
+                    PlainPlatformType.KOTLIN_ARGUMENTS -> AccessorType(type, isJava = false) { path -> path.isNotEmpty() }
+                    PlainPlatformType.JAVA_ARGUMENTS -> AccessorType(type, isJava = true) { false }
+                    null -> AccessorType.of(type, member.declaration, setterDeclarations, candidate, parameter = 0, declarations.clazz)
                 }
+                // or the type the nearest getter the class overrides returns, a nullable one, given to the type parameter,
+                // like the Int? of the getP(): T of G<T>, given Int? by L1<W> : D<Int?>, for a getP(): Int of a subclass,
+                // as verified with kotlinc 2.4.21, unlike the Int of a getP(): W & Any of a Kotlin class between (#450)
+                fun setsOverriddenNullableGetter() = isOfBareTypeParameter && isGivenNullableType &&
+                    overriddenGetterType?.let { overridden ->
+                        overridden.isNullable && isSameAccessorType(AccessorType(overridden, isJava = false) { true }, setterType)
+                    } == true
                 return isSameAccessorType(getterType, setterType) ||
-                    (isAssignableAccessorType(getterType, setterType) && setsOverriddenGetter(getter, getterDeclarations, this, members))
+                    (isAssignableAccessorType(getterType, setterType) && setsOverriddenGetter(getter, getterDeclarations, this, members)) ||
+                    setsOverriddenNullableGetter()
             }
             // the first one in the order of declaration, of the class declaring them, before the ones of its supertypes,
             // also a method of a Java class which is not part of the API, like a private one, which cannot be called
@@ -3123,10 +3160,26 @@ internal class DefaultKotlinIntrospector(
     }
 
     /**
+     * Whether the [superclass] is reached from the [inheriting] class through a raw superclass, like a Java `J extends D` of a generic `D<W>`,
+     * or is not one of its superclasses.
+     */
+    private fun isReachedThroughRawSuperclass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
+        if (inheriting == null || superclass == null) return true
+        return reflectedValue(default = true) {
+            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
+            chain.lastOrNull()?.superclass != superclass ||
+                chain.any { type -> (type.genericSuperclass as? Class<*>)?.typeParameters?.isNotEmpty() == true }
+        }
+    }
+
+    /**
      * Whether a generic Java class passes a type variable of its own on to the [superclass], on the way from the [inheriting] class,
      * the classes between passing their type variables too, like `JP<W> extends DN<W>`, unlike `JN extends L0<Integer>`
      * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
-     * or whether the [superclass] is not one of the superclasses.
+     * or whether the [superclass] is not one of the superclasses —
+     * but as written, unlike annotated, like `DN<@NotNull W>`, or by a class marked by `@NullMarked`, also by its package,
+     * which kotlinc reads as no platform type, unless a type variable of a nullable bound, see [passesNullableBoundedTypeVariable],
+     * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450).
      */
     private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?): Boolean {
         if (inheriting == null || superclass == null) return false
@@ -3135,7 +3188,8 @@ internal class DefaultKotlinIntrospector(
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
             // from the class right below the superclass down, while each passes a type variable of its own on
             for (type in chain.asReversed()) {
-                val passes = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty().any { argument ->
+                val arguments = (type.genericSuperclass as? ParameterizedType)?.actualTypeArguments.orEmpty()
+                val passed = arguments.indices.filter { index ->
                     fun JavaType.mentionsTypeVariable(): Boolean = when (this) {
                         is TypeVariable<*> -> true
                         is ParameterizedType -> actualTypeArguments.any { it.mentionsTypeVariable() }
@@ -3143,69 +3197,95 @@ internal class DefaultKotlinIntrospector(
                         is GenericArrayType -> genericComponentType.mentionsTypeVariable()
                         else -> false
                     }
-                    argument.mentionsTypeVariable()
+                    arguments[index].mentionsTypeVariable()
                 }
-                if (!passes) return@reflectedValue false
-                if (!type.isAnnotationPresent(Metadata::class.java)) return@reflectedValue true
+                if (passed.isEmpty()) return@reflectedValue false
+                if (type.isAnnotationPresent(Metadata::class.java)) continue
+                if (passed.any { givesPlainSuperclassTypeArgument(type, it) }) return@reflectedValue true
+                if (passed.none { passesNullableBoundedTypeVariable(type, it) }) return@reflectedValue false
             }
             false
         }
     }
 
     /**
-     * Whether the type parameter at the [index] of the Kotlin [superclass] is given a platform type on the way from the [inheriting] class,
-     * as kotlinc reads it, by a Java class giving a type, like `JF<W> extends D<Integer>`, or passing its type variable on,
+     * The platform type a type parameter is given, see [givenPlainPlatformType], of the type arguments given by a Kotlin class,
+     * as declared, like the `List<Int>` of `(List<Int>)!`, or by a Java class, platform types, like `(Mutable)List<Int!>!`.
+     */
+    private enum class PlainPlatformType { KOTLIN_ARGUMENTS, JAVA_ARGUMENTS }
+
+    /**
+     * The platform type the type parameter at the [index] of the Kotlin [superclass] is given on the way from the [inheriting] class,
+     * as kotlinc reads it, or `null`, by a Java class giving a type, like `JF<W> extends D<Integer>`, or passing its type variable on,
      * like `JP<W> extends D<W>`, then given by the [inheriting] class, or a class below, a type not nullable, like `X : JP<Int>`,
      * also through Kotlin classes passing their type parameter on at its position, like `L0<W> : D<W>`, above or below,
      * but none annotated, or marked, see [givesPlainSuperclassTypeArgument], like `D<@NotNull Integer>`, or `D<@Nullable W>`,
      * nor decorated by a Kotlin class, like `L0<W> : D<W?>`, `D<W & Any>`, or `D<List<W>>`, nor given a nullable type,
-     * like `L2 : JP<Int?>`, nor read raw, all of which leave the rules of the base deciding (#433).
+     * like `L2 : JP<Int?>`, nor read raw, all of which leave the rules of the base deciding (#433) —
+     * though below a Java class passing its type variable on as written, the type stays a platform one, as verified with kotlinc 2.4.21,
+     * whatever not nullable type the classes below give, also annotated, or marked, like `JN extends JP<@NotNull Integer>`,
+     * or decorated, like `L2<W> : JP<W & Any>`, or of type arguments a Kotlin class gives, like `X : JP<List<Int>>` (#450).
      */
-    private fun isGivenPlainPlatformType(inheriting: Class<*>, superclass: Class<*>, index: Int): Boolean = reflectedValue(default = false) {
-        if (index < 0) return@reflectedValue false
-        val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
-        if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue false
-        var target = superclass
-        var position = index
-        var isGivenByJava = false
-        for (type in chain.asReversed()) {
-            val supertype = type.genericSuperclass as? ParameterizedType ?: return@reflectedValue false
-            val argument = supertype.actualTypeArguments.getOrNull(position) ?: return@reflectedValue false
-            if (type.isAnnotationPresent(Metadata::class.java)) {
-                if (type.enclosingClass != null && !Modifier.isStatic(type.modifiers)) return@reflectedValue false
-                val kmClass = findClassByBinaryName(type.name)?.kmClass ?: return@reflectedValue false
-                val targetName = kotlinClassName(target)
-                val kmSupertype = kmClass.supertypes.firstOrNull { (it.classifier as? KmClassifier.Class)?.name == targetName }
-                    ?: return@reflectedValue false
-                val kmArgument = kmSupertype.arguments.getOrNull(position)?.type ?: return@reflectedValue false
-                if (kmArgument.isNullable || kmArgument.isDefinitelyNonNull) return@reflectedValue false
-                when (val classifier = kmArgument.classifier) {
-                    is KmClassifier.TypeParameter -> {
-                        position = kmClass.typeParameters.indexOfFirst { it.id == classifier.id }
-                        if (position < 0 || argument !is TypeVariable<*>) return@reflectedValue false
+    private fun givenPlainPlatformType(inheriting: Class<*>, superclass: Class<*>, index: Int): PlainPlatformType? =
+        reflectedValue(default = null) {
+            if (index < 0) return@reflectedValue null
+            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
+            if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue null
+            var target = superclass
+            var position = index
+            // a Java class above passes its type variable on as written, a platform type, if given one not nullable
+            var isGivenByJava = false
+            for (type in chain.asReversed()) {
+                val supertype = type.genericSuperclass as? ParameterizedType ?: return@reflectedValue null
+                val argument = supertype.actualTypeArguments.getOrNull(position) ?: return@reflectedValue null
+                if (type.isAnnotationPresent(Metadata::class.java)) {
+                    if (type.enclosingClass != null && !Modifier.isStatic(type.modifiers)) return@reflectedValue null
+                    val kmClass = findClassByBinaryName(type.name)?.kmClass ?: return@reflectedValue null
+                    val targetName = kotlinClassName(target)
+                    val kmSupertype = kmClass.supertypes.firstOrNull { (it.classifier as? KmClassifier.Class)?.name == targetName }
+                        ?: return@reflectedValue null
+                    val kmArgument = kmSupertype.arguments.getOrNull(position)?.type ?: return@reflectedValue null
+                    if (kmArgument.isNullable || (kmArgument.isDefinitelyNonNull && !isGivenByJava)) return@reflectedValue null
+                    when (val classifier = kmArgument.classifier) {
+                        is KmClassifier.TypeParameter -> {
+                            position = kmClass.typeParameters.indexOfFirst { it.id == classifier.id }
+                            if (position < 0 || argument !is TypeVariable<*>) return@reflectedValue null
+                        }
+                        // a type not nullable given by a Kotlin class below a Java class passing its type variable on, like Int!,
+                        // or (List<Int>)!, of type arguments referring to no type parameter
+                        else -> return@reflectedValue PlainPlatformType.KOTLIN_ARGUMENTS.takeIf {
+                            fun KmType.refersToTypeParameter(): Boolean = classifier is KmClassifier.TypeParameter ||
+                                arguments.any { it.type?.refersToTypeParameter() == true } || outerType?.refersToTypeParameter() == true
+                            isGivenByJava && !kmArgument.refersToTypeParameter() && kmArgument.outerType == null
+                        }
                     }
-                    // a type not nullable given by a Kotlin class below a Java class passing its type variable on, like Int!
-                    else -> return@reflectedValue isGivenByJava && kmArgument.arguments.isEmpty()
-                }
-            } else {
-                if (!givesPlainSuperclassTypeArgument(type, position)) return@reflectedValue false
-                isGivenByJava = true
-                when (argument) {
-                    is TypeVariable<*> -> position = type.typeParameters.indexOf(argument).takeIf { it >= 0 } ?: return@reflectedValue false
-                    is Class<*> -> return@reflectedValue !argument.isArray && argument.typeParameters.isEmpty()
-                    is ParameterizedType -> {
-                        fun JavaType.isPlain(): Boolean = this is Class<*> ||
-                            (this is ParameterizedType && actualTypeArguments.all { it.isPlain() })
-                        return@reflectedValue argument.isPlain()
+                } else if (passesNullableBoundedTypeVariable(type, position)) {
+                    // a type variable of a nullable bound passed on by a class marked by @NullMarked, of the nullability it is given,
+                    // like the W of a marked JM<W extends @Nullable Object> extends D<W>, a platform type given by a Java class below (#450)
+                    position = type.typeParameters.indexOf(argument as TypeVariable<*>)
+                } else {
+                    // an annotated, or marked, one not nullable keeps the platform type a Java class above passes on
+                    val isPlain = givesPlainSuperclassTypeArgument(type, position)
+                    if (!isPlain && !(isGivenByJava && !givesNullableTypeArgument(type, target, position))) return@reflectedValue null
+                    isGivenByJava = true
+                    when (argument) {
+                        is TypeVariable<*> -> position = type.typeParameters.indexOf(argument).takeIf { it >= 0 } ?: return@reflectedValue null
+                        is Class<*> -> return@reflectedValue PlainPlatformType.JAVA_ARGUMENTS.takeIf {
+                            !argument.isArray && argument.typeParameters.isEmpty()
+                        }
+                        is ParameterizedType -> {
+                            fun JavaType.isPlain(): Boolean = this is Class<*> ||
+                                (this is ParameterizedType && actualTypeArguments.all { it.isPlain() })
+                            return@reflectedValue PlainPlatformType.JAVA_ARGUMENTS.takeIf { isPlain && argument.isPlain() }
+                        }
+                        else -> return@reflectedValue null
                     }
-                    else -> return@reflectedValue false
                 }
+                target = type
             }
-            target = type
+            // the type parameter of the inheriting class, passed on bare
+            PlainPlatformType.KOTLIN_ARGUMENTS.takeIf { isGivenByJava }
         }
-        // the type parameter of the inheriting class, passed on bare
-        isGivenByJava
-    }
 
     /**
      * The [setters] named [setterName], the candidates of the setter of a synthetic property, see [syntheticProperty],
