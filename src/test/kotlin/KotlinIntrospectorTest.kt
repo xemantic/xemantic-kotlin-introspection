@@ -10238,6 +10238,58 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve members of class below Java subclass of class naming not nullable Kotlin member below join`() {
+        // the Kotlin class keeps the apply(x: String) apart from the one member of the join taking null,
+        // which the Java subclass, implementing nothing itself, does not merge again: two members, apply(null) compiles (#452)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplierJavaSubclass.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplierJavaSubclass.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.CharSequenceApplier
+            fun apply(x: String): CharSequence
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(arg0: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class below Java subclass of join of Java interface taking String next to type variable implementing Kotlin member`() {
+        // the String of the Java method takes the type of the Kotlin member, so that take(null, "") does not compile (#452)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
+            open fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin member named before Java subclass of join implementing Kotlin member of more specific return type`() {
+        // one member, of the return type of the Kotlin member the Java class implements, taking null (#452)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.NullableStringApplierJavaStringFunctionNullableJoinNullableToStringApplier.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NullableStringApplierJavaStringFunctionNullableJoinNullableToStringApplier.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.NullableToStringApplier
+            open fun apply(x: String?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of class below Java subclass of nullable join implementing Kotlin member of more specific return type`() {
+        // the Java class merges the apply(String?) of the join with the apply(x: String) of the Kotlin interface,
+        // of the types of the latter, of the more specific return type, so that apply(null) does not compile, implemented (#452)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondStringApplierJavaJoin.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaNullableFunctionImplementationDiamondStringApplierJavaJoin.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSameTypeFunctionImplementation
+            override fun apply(x: String): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve member of class below Java subclass of join of Java implementation with its interface implementing nullable Kotlin member`() {
         // the Java class merges the one member of the join with the apply(x: String?) of the Kotlin interface it implements,
         // whatever its nullability, of the types of the join, so that apply(null) does not compile, implemented (#452)

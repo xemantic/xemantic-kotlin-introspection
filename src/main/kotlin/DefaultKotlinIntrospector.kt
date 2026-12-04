@@ -6802,31 +6802,56 @@ internal class DefaultKotlinIntrospector(
                     if (isTold) isAnyTold = true
                     isNullable.takeIf { isTold }
                 }?.takeUnless { isUntold && !isAnyTold }
-                // but a Java class below the join, the nearest to the kmClass, merges the one member of the join with the members
+                // but a Java class extending the join directly merges the one member of the join with the members
                 // of the Kotlin supertypes it names, whatever their nullability, like the apply(x: String?) of NullableStringApplier
                 // for a Java `JX extends Join implements NullableStringApplier`, into one member, rejecting apply(null),
                 // of the types of the one of the most specific return type, of the join unless another one returns a more specific type,
                 // like the apply(x: String) of StringApplier next to the apply(String?) of a join given String?,
                 // kept apart as one member from the members of the other supertypes of the kmClass,
-                // told only of a join told at every position, as the merge of a platform type is not modelled, as before otherwise (#452)
-                val merging = join?.let { classesAlong(joinPath)?.dropLast(1)?.firstOrNull { it in javaClasses } ?: join }
-                if (joined != null && join != null && merging != null && nullability != null && (merging == join || !isUntold) &&
+                // told only of a join told at every position, as the merge of a platform type is not modelled, also of a concrete
+                // Java type, like the String of a `px(String s, T v)`, which takes the type of the Kotlin member instead,
+                // and not of a Java class below a Kotlin class naming a Kotlin member next to the join, which that class keeps apart,
+                // while a join left untold at a position of a type parameter is not told at all below a Java class, as before (#452)
+                val below = classesAlong(joinPath)?.dropLast(1)
+                val merging = join?.let {
+                    below?.lastOrNull()?.takeIf { it in javaClasses && nullability?.all { it != null } == true } ?: join
+                }
+                val isUntoldBelowJavaClass = isUntold && below.orEmpty().any { it in javaClasses }
+                if (joined != null && join != null && merging != null && nullability != null && !isUntoldBelowJavaClass &&
                     candidate.takeTypesOf(joined, joined.effectiveMember, isTakingReturnType = true)
                 ) {
                     candidate.isTakingKotlinTypes = true
-                    val classes = contributionOrderOf(merging).keys + merging
                     val joinClasses = contributionOrderOf(join).keys + join
+                    val joinedReturnType = joined.effectiveMember.returnType
+                    // the classes the one member reaches, merging the members of the ones a Java class names, see merging,
+                    // the Kotlin members merged into it, and the one of them of the most specific return type, if more than the join's
+                    fun merged(merging: String): Triple<Set<String>, List<InheritedCandidate>, InheritedCandidate?> {
+                        val classes = contributionOrderOf(merging).keys + merging
+                        val mergedKotlinRivals = walked.filter {
+                            it.name in classes && it.name !in joinClasses && it.declarations !is JavaClass &&
+                                it.member is Member.Function && it.isPlainRival(candidate)
+                        }
+                        val mostSpecific = mergedKotlinRivals.filter { rival ->
+                            (compareSpecificity(rival.member.returnType, joinedReturnType, supertypeNamesOf) ?: 0) > 0
+                        }.let { rivals ->
+                            rivals.firstOrNull { rival ->
+                                rivals.none { (compareSpecificity(it.member.returnType, rival.member.returnType, supertypeNamesOf) ?: 0) > 0 }
+                            }
+                        }
+                        return Triple(classes, mergedKotlinRivals, mostSpecific)
+                    }
+                    // but not when a Kotlin member the kmClass names next to the Java class competes with the one of the most specific
+                    // return type, which is not modelled, as before then, like the apply(x: String?): String? of `X : KAN, JX()` (#452)
+                    val (classes, mergedKotlinRivals, mostSpecific) = merged(merging).let { told ->
+                        val (classes, _, mostSpecific) = told
+                        val isCompetedBelow = mostSpecific != null && walked.any {
+                            it.name !in classes && it.declarations !is JavaClass && it.declarations !is BuiltinClass &&
+                                it.member is Member.Function && it.isPlainRival(candidate)
+                        }
+                        if (isCompetedBelow) merged(join) else told
+                    }
                     val mergedRivals = walked.filter {
                         it === candidate || it.name in classes && it.member is Member.Function && it.isPlainRival(candidate)
-                    }
-                    val joinedReturnType = joined.effectiveMember.returnType
-                    val mergedKotlinRivals = mergedRivals.filter { it.name !in joinClasses && it.declarations !is JavaClass }
-                    val mostSpecific = mergedKotlinRivals.filter { rival ->
-                        (compareSpecificity(rival.member.returnType, joinedReturnType, supertypeNamesOf) ?: 0) > 0
-                    }.let { rivals ->
-                        rivals.firstOrNull { rival ->
-                            rivals.none { (compareSpecificity(it.member.returnType, rival.member.returnType, supertypeNamesOf) ?: 0) > 0 }
-                        }
                     }
                     val mergedNullability = mostSpecific?.let { rival ->
                         val parameters = (rival.member as Member.Function).function.valueParameters

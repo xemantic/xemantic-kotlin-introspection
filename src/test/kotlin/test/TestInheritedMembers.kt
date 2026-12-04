@@ -1658,6 +1658,22 @@ abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJa
 abstract class InheritedJavaFunctionImplementationDiamondNullableStringApplierJavaJoinStringApplier :
     com.xemantic.kotlin.introspection.test.other.JavaFunctionImplementationDiamondNullableStringApplierJoin(), StringApplier
 
+interface NullableToStringApplier {
+    fun apply(x: String?): String
+}
+
+// a Java class implementing Function<String, String> by an apply(String), joined with Function<String?, String?>,
+// whose Java subclass implements NullableToStringApplier, below a Kotlin class naming NullableStringApplier first (#452)
+abstract class JavaStringFunctionImplementationNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringFunctionImplementation(), java.util.function.Function<String?, String?>
+
+abstract class NullableStringApplierJavaStringFunctionNullableJoinNullableToStringApplier :
+    NullableStringApplier, com.xemantic.kotlin.introspection.test.other.JavaStringFunctionNullableJoinNullableToStringApplier()
+
+// a Java subclass of a join given nullable type arguments implementing StringApplier, of a more specific return type (#452)
+abstract class InheritedJavaNullableFunctionImplementationDiamondStringApplierJavaJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableFunctionImplementationDiamondStringApplier()
+
 interface IntApplier {
     fun apply(x: Int): Int
 }
@@ -1735,6 +1751,10 @@ abstract class InheritedFunctionJavaImplementationDiamondCharSequenceApplier :
 // kept apart from the Kotlin member taking no null (#429)
 abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplier :
     InheritedJavaNullableFunctionImplementationDiamond(), CharSequenceApplier
+
+// and through a Java subclass of it, joining nothing itself, which does not merge them again (#452)
+abstract class InheritedJavaNullableFunctionImplementationDiamondCharSequenceApplierJavaSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNullableFunctionImplementationDiamondCharSequenceApplierSubclass()
 
 interface TypeApplier<T> {
     fun apply(x: T): T
@@ -3354,6 +3374,15 @@ abstract class JavaKeyValueTakerImplementationJoinNotNullKeyValueTaker :
 // merged with the Kotlin member named below the join, the one member of the join taking the platform String given for the K (#452)
 abstract class JavaKeyValueTakerImplementationJoinNotNullKeyNullableValueTaker :
     JavaKeyValueTakerImplementationJoin(), NotNullKeyNullableValueTaker
+
+// a Java interface taking a String next to its type variable, joined with its implementation,
+// whose Java subclass merges the one member with the Kotlin member it implements, of its String (#452)
+abstract class JavaStringKeyTakerImplementationJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerImplementation<String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTaker<String?>
+
+abstract class JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerJoinNotNullKeyNullableValueTaker()
 
 abstract class JavaStringKeyValueTakerJoin :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker(),
