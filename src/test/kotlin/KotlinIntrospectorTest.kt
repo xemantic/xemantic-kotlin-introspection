@@ -8690,6 +8690,49 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java method taking collections of arrays of collections as invariant arrays`() {
+        // a collection type is not final, kotlinc rejects a MutableList<Array<java.util.ArrayList<String>>> for a List<List<String>[]>,
+        // which a List<Array<out List<String?>?>?> would show as taken (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collectionArrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.collectionArrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun collectionArrays(arg0: List<Array<List<String?>>?>?, arg1: List<Array<Set<String?>>?>?, arg2: Map<String, Array<List<String?>>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collection of arrays of projected final class as invariant array`() {
+        // kotlinc rejects a MutableList<Array<Class<Int>>> for a List<Class<? extends Integer>[]>,
+        // which a List<Array<out Class<out Int>?>?> would show as taken (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.projectedArrays") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.projectedArrays [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun projectedArrays(arg0: List<Array<java.lang.Class<out Int>>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Kotlin members taking collections of type parameter given collection of arrays of open class by Java class`() {
+        // kotlinc checks a mutable value only against a collection type of a Java method, not of a Kotlin member,
+        // accepting a MutableList<Array<Int>> for the List<Object[]> a Java class gives for T (#441)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.one") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.one [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ElementCollectionPut
+            fun one(t: List<Array<out Any?>?>?)
+        """.trimIndent()
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ElementCollectionPut
+            fun put(t: List<List<Array<out Any?>?>?>)
+        """.trimIndent()
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.putNested") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaObjectArrayListPutSubclass.putNested [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.ElementCollectionPut
+            fun putNested(t: List<List<List<Array<out Any?>?>?>>)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java method taking collection of invariant array of collections of arrays as covariant inner arrays`() {
         // the List<@Nullable List<String[]>[]> takes an invariant array of elements annotated nullable,
         // but the String[] of the collection nested in it is covariant, as kotlinc accepts a MutableList<Array<List<Array<out String?>?>?>> (#441)

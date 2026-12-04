@@ -21,6 +21,7 @@ package com.xemantic.kotlin.introspection.test.other;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -57,6 +58,10 @@ public class JavaPlatformElementParameters {
     public final void charSequenceLists(List<CharSequence>... a) {}
 
     public void openElementArrays(List<Object[]> a, List<CharSequence[]> b, List<List<@Nullable String>[]> c, List<List<Object[]>> d) {}
+
+    public void collectionArrays(List<List<String>[]> a, List<Set<String>[]> b, Map<String, List<String>[]> c) {}
+
+    public void projectedArrays(List<Class<? extends Integer>[]> a) {}
 
     public void nullableListArrays(List<@Nullable List<String[]>[]> a) {}
 
