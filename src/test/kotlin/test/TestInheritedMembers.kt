@@ -3287,6 +3287,30 @@ abstract class HiddenGenericAbstractStringClass : HiddenGenericAbstract<String> 
 abstract class HiddenJavaDefaultBelowClass :
     HiddenGenericAbstractStringClass(), com.xemantic.kotlin.introspection.test.other.JavaStringDefaultOverAbstract
 
+// A generic hidden property of a body declared abstract again given String, its getter `getP()String` abstract
+// next to the bridge `getP()Object` of the class, which kotlinc 2.4.21 demands of a concrete subclass,
+// "does not implement abstract base class member: val p: String" (#454)
+abstract class HiddenOpenValBase<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    open val p: T get() = TODO()
+}
+
+abstract class HiddenValReabstracted : HiddenOpenValBase<String>() {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract override val p: String
+}
+
+abstract class HiddenValReabstractedSub : HiddenValReabstracted()
+
+// and so a method of a Java class, `h(java.util.List)`, implementing a generic hidden member given `java.util.List<String>`,
+// `h(Object)`, though no visible member is listed in its place, as kotlinc 2.4.21 compiles a concrete subclass (#454)
+abstract class HiddenGenericAbstractClass<T> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    abstract fun h(t: T): String
+}
+
+abstract class HiddenGenericJavaBodySub : com.xemantic.kotlin.introspection.test.other.JavaListBodyOverHiddenGeneric()
+
 // but a default of a Java interface taking a boxed type, `h(Integer)`, never implements a hidden member taking a primitive one,
 // `h(I)`, "does not implement abstract member: fun h(t: Int): String", as kotlinc 2.4.21 tells (#390)
 interface HiddenIntFace {

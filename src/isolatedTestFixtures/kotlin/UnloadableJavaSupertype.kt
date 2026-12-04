@@ -27,7 +27,9 @@ interface AbsentReachedGreeter {
 // the Java superclass cannot be loaded, so that the interface it implements is told only by its class file
 abstract class AbsentKotlinInterfaceJavaLeaf : AbsentKotlinInterfaceJavaMid()
 
-// A marker interface whose class file tests leave out, so that the class implementing it cannot be loaded
+// A marker interface whose class file tests leave out, so that the class implementing it cannot be loaded,
+// or keep, making the class files of the classes named Unloadable… too new to be loaded instead,
+// so that all their supertypes are on the classpath (#454)
 interface AbsentGreetingMarker
 
 // cannot be loaded, while its public Java superclass, inheriting the members of a package-private one, can
