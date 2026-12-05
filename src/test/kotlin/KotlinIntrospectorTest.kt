@@ -3103,6 +3103,30 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint operator extension iterator whose iterator has only internal operator extension hasNext of other module as called by for loop`() {
+        // for (x in InternalHasNextIteratorCompanionHolder) compiles and runs, kotlinc 2.4.21 passing over the visibility of hasNext, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : InternalHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in InternalHasNextIteratorCompanionHolder) */ operator fun InternalHasNextIteratorCompanionSupertype.iterator(): com.xemantic.kotlin.introspection.othermodule.InternalHasNextIterator
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has only private operator extension hasNext`() {
+        // for (x in PrivateHasNextIteratorCompanionHolder) compiles, but fails with NoSuchMethodError at runtime, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.PrivateHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.PrivateHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : PrivateHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should hint operator extension iterator whose iterator has member next which is no operator next to operator extension next as called by for loop`() {
         // for (x in ExtensionNextIteratorCompanionHolder) calls the operator extension next, not the member, see #443
         resolver.resolve("com.xemantic.kotlin.introspection.test.ExtensionNextIteratorCompanionHolder.iterator") sameAsKotlin """
@@ -3600,6 +3624,50 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.getNullableFirst") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.SamMemberShadowing.getNullableFirst [page 1/1]
             fun getNullableFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringGetter): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining platform and nullable parameter types without extension taking nullable parameter`() {
+        // samMemberShadowing.acceptPlatformFirst(task) of task: (String?) -> Unit calls the member,
+        // as K2 types the joined run(String) by the superinterface telling its nullability, (String?) -> Unit, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptPlatformFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptPlatformFirst [page 1/1]
+            fun acceptPlatformFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedPlatformFirstStringTask): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining nullable parameter type of Kotlin interface and not null one without extension taking nullable parameter`() {
+        // samMemberShadowing.acceptKotlinNullableFirst(task) of task: (String?) -> Unit calls the member,
+        // as K2 types the joined run(String) by the Kotlin interface named first, (String?) -> Unit, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptKotlinNullableFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptKotlinNullableFirst [page 1/1]
+            fun acceptKotlinNullableFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedKotlinNullableFirstStringTask): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java interface joining Kotlin member with body compiled to DefaultImpls with extension taking function type`() {
+        // samMemberShadowing.acceptDefaultImplsFirst(task) of task: (String?) -> Unit calls the extension,
+        // as K2 takes an interface joining a member with a body for no functional interface, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptDefaultImplsFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptDefaultImplsFirst [page 1/1]
+            fun acceptDefaultImplsFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedDefaultImplsFirstStringTask): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.acceptDefaultImplsFirst(x: (String?) -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java interface joining Kotlin member with body compiled to DefaultImpls named second with extension taking function type`() {
+        // samMemberShadowing.acceptNotNullBeforeDefaultImpls(task) of task: (String) -> Unit calls the extension,
+        // as K2 takes an interface joining a member with a body for no functional interface, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNotNullBeforeDefaultImpls") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNotNullBeforeDefaultImpls [page 1/1]
+            fun acceptNotNullBeforeDefaultImpls(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullBeforeDefaultImplsStringTask): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.acceptNotNullBeforeDefaultImpls(x: (String) -> Unit): Int
         """.trimIndent()
     }
 

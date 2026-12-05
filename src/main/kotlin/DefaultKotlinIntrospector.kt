@@ -302,6 +302,10 @@ internal class DefaultKotlinIntrospector(
 
     private val multipleBoundsExtensionPropertyIndex by lazy { extensionPropertyIndex.withMultipleBounds() }
 
+    // the names of the internal top-level operator extensions hasNext and next, by the keys of their receivers,
+    // which a for loop of another module calls anyway, see isIteratedByFor
+    private val internalIteratorOperatorIndex: Map<String, Set<String>>
+
     // the names of all the extensions of the extension indexes, telling whether any is named like a member resolved,
     // see listedExtensions
     private val extensionNames: Set<String> by lazy {
@@ -552,6 +556,7 @@ internal class DefaultKotlinIntrospector(
                 extensionPropertyIndex = scan.extensionPropertyIndex.sortedByNameAndSourceClass()
                 classIndex = scan.classIndex.withFunctionTypeClasses()
                 typeAliasIndex = scan.typeAliasIndex
+                internalIteratorOperatorIndex = scan.internalIteratorOperatorIndex
                 logger.debug {
                     "Classpath scan read ${scan.readClassFileCount} class files, " +
                         "skipped ${scan.skippedClassFileCount} nested ones"
@@ -561,6 +566,7 @@ internal class DefaultKotlinIntrospector(
                 extensionPropertyIndex = emptyMap()
                 classIndex = emptyMap()
                 typeAliasIndex = emptyMap()
+                internalIteratorOperatorIndex = emptyMap()
             }
         }
         // an extension on a type parameter with multiple bounds is indexed under each of them, but counted once
@@ -2011,6 +2017,17 @@ internal class DefaultKotlinIntrospector(
     private fun kmClassOf(clazz: Class<*>): KmClass? {
         val foundClass = findClassByBinaryName(clazz.name) ?: return readKmClass(clazz)
         return foundClass.kmClass
+    }
+
+    /**
+     * Whether this abstract JVM method of a Kotlin interface is the one of a member with a body,
+     * compiled with `-jvm-default=disable`, the body in the `DefaultImpls`, see #460,
+     * like `fun run(s: String?) {}`, by the JVM signature its metadata tells.
+     */
+    private fun Method.isKotlinMemberWithBody(): Boolean {
+        if (!declaringClass.isInterface || !declaringClass.isAnnotationPresent(Metadata::class.java)) return false
+        val signature = JvmMethodSignature(name, AsmType.getMethodDescriptor(this))
+        return kmClassOf(declaringClass)?.functions?.any { it.signature == signature && it.modality != Modality.ABSTRACT } == true
     }
 
     /**
@@ -16516,6 +16533,7 @@ internal class DefaultKotlinIntrospector(
      * told of any on the class, on a supertype, or on a type parameter, of the extension index, see #443,
      * but not one taking context parameters, which a for loop outside the context does not call, see #460,
      * while kotlinc 2.4.21 compiles a for loop through a private one of another file, which fails with `NoSuchMethodError`,
+     * and through an internal one of another module, which runs, a public JVM method, so that it counts, see #460,
      * as verified with kotlinc 2.4.21, while one of a class not found, or a Java class, or of operator extensions only, is told to be.
      */
     @OptIn(ExperimentalContextParameters::class)
@@ -16535,14 +16553,15 @@ internal class DefaultKotlinIntrospector(
         }
         if (nonOperatorNames.isEmpty()) return true
         val receiverKeys = supertypesOf(kmClass, declarations::located).names + kmClass.name.replace('/', '.') + ANY_CLASS_NAME.replace('/', '.')
-        // an operator extension of each of them, taking no context parameters, which a for loop outside the context does not call
+        // an operator extension of each of them, taking no context parameters, which a for loop outside the context does not call,
+        // also an internal one of another module, which kotlinc 2.4.21 calls anyway, a public JVM method, see #460
         return nonOperatorNames.all { operatorName ->
             extensionIndex.any { (key, extensions) ->
                 (key in receiverKeys || key.contains('[')) && extensions.any { extension ->
                     extension.function.name == operatorName && extension.function.isOperator && extension.function.valueParameters.isEmpty() &&
                         extension.function.contextParameters.isEmpty()
                 }
-            }
+            } || internalIteratorOperatorIndex.any { (key, names) -> (key in receiverKeys || key.contains('[')) && operatorName in names }
         }
     }
 
@@ -16735,7 +16754,9 @@ internal class DefaultKotlinIntrospector(
      * The same method inherited from several interfaces, like `run()` of `JAB extends JA, JB`, is one,
      * of the most specific return type, but of no types of the type variables then, typed as K2 types it,
      * when the joined methods agree on the nullability of their types, or else by the nullability they tell, see [joinedSamTypes],
-     * like `() -> String` of `String get()` joined with `@NotNull String get()`, see #409.
+     * like `() -> String` of `String get()` joined with `@NotNull String get()`, see #409,
+     * but no functional interface joining the member with a body of a Kotlin interface compiled with `-jvm-default=disable`,
+     * abstract in its class file, see #460.
      * A platform type, like the `String!` of `void run(String)`, is the type of the most values it is converted from:
      * not nullable as a parameter, nullable as the return type, like of `(String) -> Unit`, or `() -> String?`,
      * but the platform types of a JDK class, of a method overriding another one, and of a method a Kotlin interface declares,
@@ -16747,6 +16768,9 @@ internal class DefaultKotlinIntrospector(
         if (!clazz.isInterface || clazz.typeParameters.size != typeArguments.size) return null
         val abstract = javaAbstractMethods(clazz)
         val first = abstract.firstOrNull() ?: return null
+        // a member with a body of a Kotlin interface compiled with -jvm-default=disable, its JVM method abstract,
+        // which K2 takes for no abstract method, nor the interface joining it for a functional one, see #460
+        if (abstract.any { it.isKotlinMemberWithBody() }) return null
         // a generic method, to which Kotlin converts no lambda
         if (abstract.any { it.typeParameters.isNotEmpty() || it.name != first.name || !it.parameterTypes.contentEquals(first.parameterTypes) }) {
             return null
@@ -17762,6 +17786,7 @@ internal class DefaultKotlinIntrospector(
             extensionPropertyIndex = propIndex,
             classIndex = clsIndex,
             typeAliasIndex = scanner.typeAliases,
+            internalIteratorOperatorIndex = scanner.internalIteratorOperators,
             classes = classes.values,
             readClassFileCount = scanner.readClassFileCount,
             skippedClassFileCount = scanner.skippedClassFileCount,
@@ -17838,6 +17863,7 @@ internal class DefaultKotlinIntrospector(
         val extensionPropertyIndex: Map<String, List<IndexedExtensionProperty>>,
         val classIndex: Map<String, List<String>>,
         val typeAliasIndex: Map<String, String>,
+        val internalIteratorOperatorIndex: Map<String, Set<String>>,
         val classes: Collection<IndexedClass>,
         val readClassFileCount: Int,
         val skippedClassFileCount: Int,
@@ -17866,6 +17892,10 @@ internal class DefaultKotlinIntrospector(
 
         // the public typealiases not deprecated as hidden, see typeAliasIndex, the first one of a name winning, like a class
         val typeAliases = mutableMapOf<String, String>()
+
+        // the names of the internal top-level operator extensions hasNext and next, by the keys of their receivers,
+        // see internalIteratorOperatorIndex
+        val internalIteratorOperators = mutableMapOf<String, MutableSet<String>>()
 
         // The first occurrence of a class on the classpath wins, as with class loading
         private val indexedClasses = mutableSetOf<String>()
@@ -17985,6 +18015,11 @@ internal class DefaultKotlinIntrospector(
             kmPackage.typeAliases.forEach { typeAlias ->
                 if (typeAlias.visibility == Visibility.PUBLIC && typeAliasDeprecation(typeAlias)?.isHidden != true) {
                     typeAliases.putIfAbsent(if (packageName.isEmpty()) typeAlias.name else "$packageName.${typeAlias.name}", className)
+                }
+            }
+            kmPackage.functions.filter { it.isInternalIteratorOperator() }.forEach { function ->
+                receiverIndexKeys(function.receiverParameterType!!, function.typeParameters).forEach { key ->
+                    internalIteratorOperators.getOrPut(key) { mutableSetOf() } += function.name
                 }
             }
             val source = packageSourceOf(className, classFile.metadata?.packageName.orEmpty())
@@ -19158,6 +19193,13 @@ private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = tr
 
 // no call of an extension by its name reaches it, see positionalCountOfNamedCall
 private const val NEVER_CALLED = -1
+
+// whether this function is an internal operator extension hasNext or next, taking no parameters, nor context parameters,
+// which a for loop of another module calls anyway, see internalIteratorOperatorIndex
+@OptIn(ExperimentalContextParameters::class)
+private fun KmFunction.isInternalIteratorOperator(): Boolean =
+    visibility == Visibility.INTERNAL && isOperator && (name == "hasNext" || name == "next") && receiverParameterType != null &&
+        valueParameters.isEmpty() && contextParameters.isEmpty()
 
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }

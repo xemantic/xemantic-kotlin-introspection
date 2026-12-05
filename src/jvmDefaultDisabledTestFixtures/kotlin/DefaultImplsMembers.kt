@@ -71,3 +71,9 @@ interface DefaultImplsHiddenGetterVar {
     @get:Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     var deprecatedVar: Int
 }
+
+// a member with a body, whose JVM method stays abstract in the class file of the interface,
+// joined with an abstract Java one by a Java interface, which K2 takes then for no functional interface, see #460
+interface DefaultImplsNullableStringTask {
+    fun run(s: String?) {}
+}

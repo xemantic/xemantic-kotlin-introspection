@@ -132,6 +132,7 @@ com.example.AnnotationTestClass
   and an operator of no such form, like `inc`, a `component2` without an operator `component1`,
   or an `iterator` returning a type whose `hasNext()`, or `next()`, is no operator, or missing,
   unless an operator extension of its name on the type is on the classpath, which kotlinc calls instead, for each of them,
+  also an internal one of another module, which kotlinc calls anyway, but not a private one, failing at runtime,
   is neither listed, nor resolved, when a member of the companion object is called instead for `Foo.inc()`, or `Foo.component2()`,
   nor is one which members called instead take in both forms, like `operator fun plus(x: Number)` with `infix fun plus(x: Int)`,
   unless the class extends the supertype too, so that they are also called on its instance, like `foo.parse()`,

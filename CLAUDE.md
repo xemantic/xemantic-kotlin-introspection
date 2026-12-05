@@ -315,6 +315,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   passes the frontend and crashes the JVM backend (`No override for FUN IR_EXTERNAL_DECLARATION_STUB name:setP visibility:internal`) with no `error:` line —
   a batch of such probes dies whole, so judge by the assignment from outside, and keep subclass probes in batches of their own.
 
+- A for loop through an operator extension `hasNext` taking a context parameter, like `context(c: Ctx) operator fun It.hasNext()`, outside the context,
+  passes the frontend of kotlinc 2.4.21 and crashes the JVM backend (`Exception while generating code`, `No argument for parameter … ExtensionReceiver`) with no `error:` line —
+  a batch of such probes dies whole, so compile them on their own.
+
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
   is an artifact of the receiver: the hint of the class listing stays `val` for the type parameter (#372), see `settersInDeclarationOrder` —
   and javac rejects a private `setValue(T)` next to a public one of the same substituted signature (`weaker access privileges`),

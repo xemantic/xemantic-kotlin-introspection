@@ -18,6 +18,8 @@
 
 package com.xemantic.kotlin.introspection.test
 
+import com.xemantic.kotlin.introspection.othermodule.InternalHasNextIterator
+import com.xemantic.kotlin.introspection.othermodule.PrivateHasNextIterator
 import com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaIntArrayTask
@@ -29,11 +31,15 @@ import com.xemantic.kotlin.introspection.test.other.JavaInvokedKotlinSubTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTaskOf
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedVarargTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedDefaultImplsFirstStringTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedKotlinNullableFirstStringTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullBeforeDefaultImplsStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullFirstStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringGetter
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedPlatformFirstStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedRunTask
 import com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaStringSupplier
@@ -1301,6 +1307,10 @@ class SamMemberShadowing : SamMemberShadowedSupertype {
     fun acceptNotNullFirst(x: JavaJoinedNotNullFirstStringTask): Int = 0
     fun acceptNullableFirst(x: JavaJoinedNullableFirstStringTask): Int = 0
     fun getNullableFirst(x: JavaJoinedNullableFirstStringGetter): Int = 0
+    fun acceptPlatformFirst(x: JavaJoinedPlatformFirstStringTask): Int = 0
+    fun acceptKotlinNullableFirst(x: JavaJoinedKotlinNullableFirstStringTask): Int = 0
+    fun acceptDefaultImplsFirst(x: JavaJoinedDefaultImplsFirstStringTask): Int = 0
+    fun acceptNotNullBeforeDefaultImpls(x: JavaJoinedNotNullBeforeDefaultImplsStringTask): Int = 0
 }
 
 fun SamMemberShadowedSupertype.run(x: () -> Unit): Int = 1
@@ -1324,6 +1334,25 @@ fun SamMemberShadowedSupertype.acceptNotNullFirst(x: (String?) -> Unit): Int = 1
 fun SamMemberShadowedSupertype.acceptNullableFirst(x: (String) -> Unit): Int = 1
 
 fun SamMemberShadowedSupertype.getNullableFirst(x: () -> String): Int = 1
+
+// samMemberShadowing.acceptPlatformFirst(task) of task: (String?) -> Unit calls the member,
+// its run typed by the superinterface telling the nullability, as the one named first tells nothing,
+// and so does samMemberShadowing.acceptKotlinNullableFirst(task), its run typed by the Kotlin interface named first, see #460
+fun SamMemberShadowedSupertype.acceptPlatformFirst(x: (String?) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.acceptKotlinNullableFirst(x: (String?) -> Unit): Int = 1
+
+// an interface whose abstract member a Java interface joins, see JavaJoinedKotlinNullableFirstStringTask
+interface KotlinNullableStringTask {
+    fun run(s: String?)
+}
+
+// next to members taking Java interfaces joining a member with a body of an interface compiled with -jvm-default=disable,
+// which K2 takes for no functional interfaces, samMemberShadowing.acceptDefaultImplsFirst(task) of task: (String?) -> Unit,
+// and samMemberShadowing.acceptNotNullBeforeDefaultImpls(task) of task: (String) -> Unit call the extensions, see #460
+fun SamMemberShadowedSupertype.acceptDefaultImplsFirst(x: (String?) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.acceptNotNullBeforeDefaultImpls(x: (String) -> Unit): Int = 1
 
 // members taking suspend function types nested in a type argument, or given a reference to a suspend function, see #409,
 // like suspendTypeArgumentShadowing.all(tasks) of tasks: List<suspend () -> Unit>, or .run(::suspending), or .run(reference)
@@ -1494,6 +1523,29 @@ class HalfExtendedIteratorCompanionHolder {
 }
 
 operator fun HalfExtendedIteratorCompanionSupertype.iterator(): HalfExtendedIterator = HalfExtendedIterator()
+
+// operator extensions iterator returning types whose hasNext is only an operator extension of another module, see #460:
+// for (x in InternalHasNextIteratorCompanionHolder) calls the extension iterator, through the internal hasNext,
+// while for (x in PrivateHasNextIteratorCompanionHolder), compiling through the private one, fails with NoSuchMethodError
+interface InternalHasNextIteratorCompanionSupertype
+
+class InternalHasNextIteratorCompanionHolder {
+    companion object : InternalHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun InternalHasNextIteratorCompanionSupertype.iterator(): InternalHasNextIterator = InternalHasNextIterator()
+
+interface PrivateHasNextIteratorCompanionSupertype
+
+class PrivateHasNextIteratorCompanionHolder {
+    companion object : PrivateHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun PrivateHasNextIteratorCompanionSupertype.iterator(): PrivateHasNextIterator = PrivateHasNextIterator()
 
 // operator extensions iterator returning types of a member next which is no operator next to an operator extension next,
 // which kotlinc calls instead, or of a member hasNext which is no operator taking a context parameter, which it passes over,
