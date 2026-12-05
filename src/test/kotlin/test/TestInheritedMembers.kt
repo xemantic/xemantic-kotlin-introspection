@@ -2370,6 +2370,37 @@ open class KotlinSyntheticPropertyMarkedGetterInternalSetter<T> : com.xemantic.k
 class SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterInternalSetterGetterOverride<Int?>()
 
+// The same below the getter of a Java class not marked, given Int?, whose setP(p: T) takes the Int of the @NotNull W passer,
+// so that kotlinc reports 'val' cannot be reassigned in another module (#466)
+class SyntheticPropertyInternalOnlySetterThroughNotNullPassingGetterOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullPassingGetterOverride<Int?>()
+
+// through a generic Java class extending the class of the internal setP(p: T) raw, given Int,
+// as kotlinc reports cannot access in another module, also where the Java class overrides the getter,
+// but calls it through a generic Java class extending that one raw in turn (#466)
+class SyntheticPropertyInternalOnlySetterThroughGenericRaw :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRaw<Int>()
+
+class SyntheticPropertyInternalOnlySetterThroughGenericRawGetter :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRawGetter<Int>()
+
+class SyntheticPropertyInternalOnlySetterThroughGenericRawTwice :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRawTwice<Int>()
+
+// also through a generic Java class extending raw a generic Kotlin class between (#466)
+open class KotlinSyntheticPropertyInternalOnlySetterBelowGenericRaw<W> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRaw<W>()
+
+class SyntheticPropertyInternalOnlySetterThroughRawBelowGenericRaw :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterRawBelowGenericRaw<Int>()
+
+// through a generic Java class extending raw a generic Kotlin class giving Int?, overriding the getter to return Int,
+// whose setP(p: T) taking Int? kotlinc calls from another module, the raw class erasing no type it is given (#466)
+class SyntheticPropertyInternalOnlySetterRawBelowNullableGivingOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterRawBelowNullableGiving<Int>() {
+    override fun getP(): Int = 1
+}
+
 // a generic Kotlin subclass giving W & Any, so that the setP(p: T) takes the W & Any the getter returns,
 // which kotlinc calls from another module (#450)
 open class KotlinSyntheticPropertyInternalOnlySetterNotNullMid<W> : KotlinSyntheticPropertyInternalOnlySetter<W & Any>()

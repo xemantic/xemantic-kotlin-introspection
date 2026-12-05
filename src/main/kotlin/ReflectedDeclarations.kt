@@ -689,6 +689,20 @@ internal fun passesNullableBoundedTypeVariable(type: Class<*>, index: Int): Bool
 }
 
 /**
+ * Whether the getter named [getterName] of the Java class [type], of no parameters, returns a type variable of the class,
+ * of a nullable bound, not annotated, in a class marked by `@NullMarked`, also by its package,
+ * like the `T getP()` of a marked `G<T extends @Nullable Object>` (#466).
+ */
+internal fun returnsNullableBoundedTypeVariable(type: Class<*>, getterName: String): Boolean = reflectedValue(default = false) {
+    if (type.isKotlinClass || type.isJdkClass || nullMarking(type) != true) return@reflectedValue false
+    val getter = type.declaredMethods.firstOrNull { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic }
+        ?: return@reflectedValue false
+    val returnType = getter.genericReturnType as? TypeVariable<*> ?: return@reflectedValue false
+    returnType.genericDeclaration == type && type.typeParameters.indexOf(returnType) in javaNullabilities.get(type).nullableBounds &&
+        getter.annotatedReturnType.annotations.isEmpty() && getter.declaredAnnotations.isEmpty()
+}
+
+/**
  * Erases the type arguments of this raw supertype of a Java class, when it is a Kotlin class, declared by the [supertypeClass],
  * to the bounds of its type parameters, as kotlinc erases them, see [rawErasure], like `Any?` of `T`,
  * or `CharSequence` of `T : CharSequence`, like `Box<List<Any?>>` of the raw `ListBox`, where `interface ListBox<T> : Box<List<T>>`,

@@ -3082,10 +3082,13 @@ internal class DefaultKotlinIntrospector(
                 val substitutedType by lazy(LazyThreadSafetyMode.NONE) {
                     inheritedSubstitution(setterDeclarations)?.let { declaredType.substituted(it) } ?: declaredType
                 }
-                // given a nullable type, like Int?, but not as the erasure of a raw supertype, like the Any? of a raw Java class,
-                // whose internal setter kotlinc does not call then (#450)
+                // given a nullable type, like Int?, also as the erasure of a raw supertype, like the Any? of a raw Java class,
+                // whose internal setter kotlinc calls where a class reaching it may call it at all, see isCalledAnyway (#450, #466),
+                // but not below a Kotlin class between overriding the getter as not nullable, like getP(): W & Any,
+                // which kotlinc tells apart by the getter of the root, not modelled (#466)
                 val isGivenNullableType by lazy(LazyThreadSafetyMode.NONE) {
-                    substitutedType.isNullable && !isReachedThroughRawSuperclass(declarations.clazz, setterDeclarations.clazz)
+                    substitutedType.isNullable && (!isReachedThroughRawSuperclass(declarations.clazz, setterDeclarations.clazz) ||
+                        !isGetterOverriddenNotNullBetween(declarations.clazz, setterDeclarations.clazz, function.name))
                 }
                 val type = if (isUncallable && setterDeclarations !== declarations) {
                     // a type parameter of a Kotlin class, not nullable, sets no property of a nullable type,
@@ -3173,6 +3176,23 @@ internal class DefaultKotlinIntrospector(
     }
 
     /**
+     * Whether a Kotlin class between the [inheriting] class, itself left out, and its [superclass] overrides the getter named [getterName]
+     * as not nullable, like `getP(): W & Any`, or `getP(): Int`, or whether the [superclass] is not one of its superclasses (#466).
+     */
+    private fun isGetterOverriddenNotNullBetween(inheriting: Class<*>?, superclass: Class<*>?, getterName: String): Boolean {
+        if (inheriting == null || superclass == null) return true
+        return reflectedValue(default = true) {
+            val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
+            chain.lastOrNull()?.superclass != superclass || chain.drop(1).any { type ->
+                type.isAnnotationPresent(Metadata::class.java) && findClassByBinaryName(type.name)?.kmClass?.functions?.any {
+                    it.name == getterName && it.isAccessorShaped(parameterCount = 0) && !it.returnType.isNullable &&
+                        (it.returnType.isDefinitelyNonNull || it.returnType.classifier !is KmClassifier.TypeParameter)
+                } != false
+            }
+        }
+    }
+
+    /**
      * Whether a generic Java class passes a type variable of its own on to the [superclass], on the way from the [inheriting] class,
      * the classes between passing their type variables too, like `JP<W> extends DN<W>`, unlike `JN extends L0<Integer>`
      * below an `L0<W> : DN<Int>`, as kotlinc reads a type passed on by a Java class as a platform type,
@@ -3181,17 +3201,26 @@ internal class DefaultKotlinIntrospector(
      * which kotlinc reads as no platform type, unless a type variable of a nullable bound, see [passesNullableBoundedTypeVariable],
      * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450),
      * while any Java class passing a type variable on counts, as before, where a class between is extended raw,
-     * or a Java class between overrides the getter named [getterName], which kotlinc may call the setter for anyway (#450).
+     * or a Java class between overrides the getter named [getterName], which kotlinc may call the setter for anyway (#450),
+     * but only below the getter of a marked class returning a type variable of a nullable bound, see [returnsNullableBoundedTypeVariable],
+     * like the `T getP()` of `G<T extends @Nullable Object>`, unlike of a `G<T>` not marked, where the annotated passer decides (#466).
      */
     private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?, getterName: String): Boolean {
         if (inheriting == null || superclass == null) return false
         return reflectedValue(default = true) {
             val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
+            // the getter of the root, the class farthest above declaring it, a marked one of a type variable of a nullable bound
+            val isOfNullableBoundedRoot by lazy(LazyThreadSafetyMode.NONE) {
+                generateSequence(superclass.superclass) { it.superclass }.lastOrNull { type ->
+                    type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic }
+                }?.let { returnsNullableBoundedTypeVariable(it, getterName) } == true
+            }
             val isAnnotationUntold = chain.any { type ->
                 (type.genericSuperclass as? Class<*>)?.typeParameters?.isNotEmpty() == true ||
                     (!type.isAnnotationPresent(Metadata::class.java) &&
-                        type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic })
+                        type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic } &&
+                        isOfNullableBoundedRoot)
             }
             // from the class right below the superclass down, while each passes a type variable of its own on
             var isBelowMarkedPasser = false
@@ -3329,8 +3358,19 @@ internal class DefaultKotlinIntrospector(
         fun KmType.refersToTypeParameter(): Boolean =
             classifier is KmClassifier.TypeParameter || arguments.any { it.type?.refersToTypeParameter() == true } ||
                 outerType?.refersToTypeParameter() == true
+        // whether the generic class is extended raw by a Java class of the superclasses of the class, and no class below that one
+        // extends a generic superclass raw, like J1 extends D below X : J1<Int>, unlike J3 extends L2 below L2<W> : J1<W>,
+        // which kotlinc calls an internal function of D through, as verified with kotlinc 2.4.21 (#466)
+        fun isExtendedRawOnce(clazz: Class<*>): Boolean = root != null && clazz.typeParameters.isNotEmpty() && reflectedValue(default = false) {
+            val chain = generateSequence(root) { it.superclass }.toList()
+            val index = chain.indexOfFirst { it.superclass == clazz }
+            index >= 0 && chain[index].genericSuperclass !is ParameterizedType && chain.subList(0, index).none { type ->
+                type.genericSuperclass !is ParameterizedType && type.superclass?.typeParameters?.isNotEmpty() == true
+            }
+        }
         // whether the class is reached through a generic subclass of it, the class itself, or one of its supertypes,
-        // like KM<W> : KG<W>, or KM<W> : KG<Int>, unlike through a class which is not generic, like KMC : KG<Int>
+        // like KM<W> : KG<W>, or KM<W> : KG<Int>, unlike through a class which is not generic, like KMC : KG<Int>,
+        // nor through a class extending it raw once, see isExtendedRawOnce (#466)
         val reachedThroughGenericSubclass = HashMap<Class<*>, Boolean>()
         fun isReachedThroughGenericSubclass(clazz: Class<*>?): Boolean {
             if (root == null || clazz == null) return false
@@ -3342,7 +3382,7 @@ internal class DefaultKotlinIntrospector(
                         val type = pending.removeFirst()
                         if (!visited.add(type)) continue
                         val supertypes = listOfNotNull(type.superclass) + type.interfaces
-                        if (clazz in supertypes) return@reflectedValue type.typeParameters.isNotEmpty()
+                        if (clazz in supertypes) return@reflectedValue type.typeParameters.isNotEmpty() && !isExtendedRawOnce(clazz)
                         pending += supertypes
                     }
                     false
@@ -3361,9 +3401,10 @@ internal class DefaultKotlinIntrospector(
             if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
             val clazz = classDeclarations.clazz ?: return false
             val getterClass = getterDeclarations.clazz
-            val isBelowGenericGetterClass = getterClass != null && getterClass != clazz &&
-                getterClass.typeParameters.isNotEmpty() && getterClass.isAssignableFrom(clazz)
-            return !isBelowGenericGetterClass || isReachedThroughGenericSubclass(clazz)
+            val isGenericGetterClass = getterClass != null && getterClass != clazz && getterClass.typeParameters.isNotEmpty()
+            val isBelowGenericGetterClass = isGenericGetterClass && getterClass.isAssignableFrom(clazz)
+            // and a generic getter class below D, too, never when D is extended raw once, see isExtendedRawOnce (#466)
+            return if (isBelowGenericGetterClass) isReachedThroughGenericSubclass(clazz) else !(isGenericGetterClass && isExtendedRawOnce(clazz))
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,
         // all of them in the order of their declarations, if told
