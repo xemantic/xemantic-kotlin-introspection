@@ -10557,8 +10557,8 @@ class KotlinIntrospectorTest {
             "com.xemantic.kotlin.introspection.test.JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass.take"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaStringKeyValueTakerNullableJoinSubclassDefaultTakerSubclass.take [page 1/1]
-            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyValueDefaultTaker
-            open fun take(key: String, value: String): String
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringKeyValueTaker
+            override fun take(key: String, value: String): String
         """.trimIndent()
     }
 
@@ -10584,8 +10584,73 @@ class KotlinIntrospectorTest {
             "com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass.take"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinNotNullKeyNullableValueTakerSubclass.take [page 1/1]
-            // inherited from com.xemantic.kotlin.introspection.test.NotNullKeyNullableValueTaker
-            open fun take(key: String, value: String?): String?
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerImplementation
+            override fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of Java subclass of join of annotated Java implementation with nullable interface`() {
+        // kotlinc keeps the annotated Java method apart from the interface given nullable type arguments in the join,
+        // while the Java subclass merges both with the nullable Kotlin member it implements into one member,
+        // of the Java method, the first one of the most specific return type, rejecting take(null, "") (#468)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaNotNullStringKeyValueTakerNullableJoinNullableTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaNotNullStringKeyValueTakerNullableJoinNullableTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNotNullStringKeyValueTaker
+            override fun take(key: String, value: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of Java subclass of platform join implementing Kotlin member of less specific return type`() {
+        // the join of platform types returns a String, more specific than the CharSequence of the Kotlin member,
+        // whose not nullable strings it takes, as the join tells nothing of them (#468)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationPlatformJoinCharSequenceTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationPlatformJoinCharSequenceTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation
+            override fun take(key: String, value: String): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of Java subclass of platform join implementing Kotlin members of other nullabilities`() {
+        // the Kotlin members disagree on the nullability of the strings, which stay platform types, taking null,
+        // and the platform return type is nullable, as of one of them, though the other one returns a CharSequence (#468)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationPlatformJoinCharSequenceNullableTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationPlatformJoinCharSequenceNullableTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation
+            override fun take(key: String?, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of Java subclass of Java subclass of join implementing Kotlin member`() {
+        // two Java classes below the join, the value given nullable by the join, the key of the Kotlin member (#468)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationJoinSubclassCharSequenceTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaKeyValueTakerImplementationJoinSubclassCharSequenceTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation
+            override fun take(key: String, value: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member of Java subclass of join taking String of Java interface implementing Kotlin member`() {
+        // the String the Java interface takes itself is merged with the one of the Kotlin member, unlike the type variable
+        // given nullable by the join, and takes its parameter names (#468)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinCharSequenceTakerSubclass.take"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringKeyTakerJoinCharSequenceTakerSubclass.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerImplementation
+            override fun take(key: String, value: String?): String?
         """.trimIndent()
     }
 

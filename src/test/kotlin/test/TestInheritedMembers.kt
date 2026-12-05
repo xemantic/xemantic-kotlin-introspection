@@ -3543,3 +3543,43 @@ abstract class NotNullKeyNullableValueTakerJavaStringKeyValueTakerJoin :
 abstract class JavaStringKeyValueTakerJoinNotNullKeyValueTaker :
     JavaStringKeyValueTakerJoin(), NotNullKeyValueTaker
 
+interface NullableKeyValueTaker {
+    fun take(key: String?, value: String?): String?
+}
+
+interface NotNullKeyValueCharSequenceTaker {
+    fun take(key: String, value: String): CharSequence
+}
+
+// a join of a Java class annotating its strings not null with its interface given nullable type arguments,
+// kept apart by kotlinc, whose Java subclass implementing NullableKeyValueTaker merges all three members into one,
+// of the types of the Java method, the first one of the most specific return type (#468)
+abstract class JavaNotNullStringKeyValueTakerNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullStringKeyValueTaker(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String?, String?>
+
+abstract class JavaNotNullStringKeyValueTakerNullableJoinNullableTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullStringKeyValueTakerNullableJoinNullableTaker()
+
+// a join of a Java implementation with its interface, both of platform types, whose Java subclass implementing
+// NotNullKeyValueCharSequenceTaker merges them into one member of its types, the join returning a platform type (#468)
+abstract class JavaKeyValueTakerImplementationPlatformJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation<String, String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String>
+
+abstract class JavaKeyValueTakerImplementationPlatformJoinCharSequenceTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementationPlatformJoinCharSequenceTaker()
+
+// the same one implementing NullableKeyValueTaker too, taking null of it, returning the CharSequence (#468)
+abstract class JavaKeyValueTakerImplementationPlatformJoinCharSequenceNullableTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementationPlatformJoinCharSequenceNullableTaker()
+
+// the join of the Java implementation with JavaKeyValueTaker<String, String?> two Java classes below,
+// the one member of the join taking null as its value, returning null (#468)
+abstract class JavaKeyValueTakerImplementationJoinSubclassCharSequenceTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementationJoinSubclassCharSequenceTaker()
+
+// a String of the Java interface itself, next to the type variable given nullable by the join (#468)
+abstract class JavaStringKeyTakerJoinCharSequenceTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerJoinCharSequenceTaker()
+
