@@ -11091,7 +11091,8 @@ internal class DefaultKotlinIntrospector(
      * or `null` unless each type parameter of the class the supertype refers to is pinned so, to one type which is not `Nothing`,
      * the other ones, like the unused `W` of `DeepPair<V, V>`, telling nothing of the match,
      * or when the pins contradict each other, which [isCallableOn] tells otherwise.
-     * A type parameter matched nullable there, like `V?`, a type nested in a platform type, like the `V!` of `(Mutable)List<V!>!`,
+     * A type parameter matched nullable there, like `V?`, against a nullable type, like `String?`, pins it to either type too,
+     * see #462, while against a not nullable one, a type nested in a platform type, like the `V!` of `(Mutable)List<V!>!`,
      * or one of a projected type argument, does not pin it, as another type might match.
      */
     private fun ClassSupertypes.pinnedTypeArguments(receiver: KmType, reached: List<KmType>): List<Map<Int, KmType>>? {
@@ -11104,11 +11105,16 @@ internal class DefaultKotlinIntrospector(
             if (expected.flexibleTypeUpperBound != null || expected.platformMarkers != 0 || actual.platformMarkers != 0) return true
             val actualClassifier = actual.classifier
             if (actualClassifier is KmClassifier.TypeParameter) {
-                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids || actual.isNullable) return true
+                if (variance != KmVariance.INVARIANT || actualClassifier.id !in ids) return true
+                // V? is no type of a not nullable X, which is told otherwise
+                if (actual.isNullable && !expected.isNullable) return true
                 val name = (expected.classifier as? KmClassifier.Class)?.name ?: return true
                 if (name == NOTHING_CLASS_NAME || !expected.refersOnlyTo { false }) return true
                 val isPlatform = actual.flexibleTypeUpperBound != null
-                val types = if (actual.isDefinitelyNonNull || isPlatform) {
+                val types = if (actual.isNullable) {
+                    // V? of X? is V of either X, or X?, see #462
+                    listOf(expected.copy().also { it.isNullable = false }, expected)
+                } else if (actual.isDefinitelyNonNull || isPlatform) {
                     // V & Any is a type, not nullable, for V of either it or its nullable type,
                     // and V! for V of either it, a platform type then, which kotlinc matches like a nullable one too, or its nullable type,
                     // also against a nullable X?, which X! matches as well, like a V & Any given for a type parameter of Java, (V & Any)!,
@@ -12477,7 +12483,7 @@ internal class DefaultKotlinIntrospector(
         private val classTypeParameterTypes get() = matched.classTypeParameterTypes
 
         // the types of the extension, and of the supertypes of the class, matched in invariant positions,
-        // either of them a type parameter, which kotlinc takes as the same type, see isUnifiable
+        // either of them a type parameter, which kotlinc takes as the same type, see unifiedOrNull
         private val equations get() = matched.equations
 
         /**
@@ -12560,10 +12566,14 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 // and, of no type it is a supertype of, fixed as the intersection of the ones it is a subtype of,
-                // without the ones which are supertypes of another one (ResultTypeResolver.findSubType, intersectTypes)
+                // without the ones which are supertypes of another one (ResultTypeResolver.findSubType, intersectTypes),
+                // also of its declared bounds referring to no type parameter, like Comparable<DeepComparable> of T,
+                // for a Sink<DeepComparable> of interface Sink<in A>, see #462
                 if (lower.isEmpty()) {
-                    upper.forEachIndexed { index, type ->
-                        upper.drop(index + 1).forEach { other ->
+                    val closedBounds = if (upper.isEmpty()) emptyList() else typeParameters[id]?.upperBounds.orEmpty().filter { it.refersOnlyTo { false } }
+                    val uppers = (upper + closedBounds).distinctBy { it.structureKey() }
+                    uppers.forEachIndexed { index, type ->
+                        uppers.drop(index + 1).forEach { other ->
                             typeMatcher.isToldSubtype(type, other)
                             typeMatcher.isToldSubtype(other, type)
                         }
@@ -12620,13 +12630,15 @@ internal class DefaultKotlinIntrospector(
          * also of a type parameter bounding it, like of `W`, is not checked in contravariant, and covariant, positions alone,
          * as the type it takes is not told then.
          * Matched against the types referring to type parameters of the extension, in invariant positions,
-         * it takes one type in all of them too, unified with the ones of the extension, see [isUnifiable],
+         * it takes one type in all of them too, unified with the ones of the extension, see [unifiedOrNull],
+         * of the nullability the unification tells, like `String?` for `V` of `P<V, V & Any>` against `P<T?, String>`,
+         * which violates `V : Comparable<V>?`, see #462,
          * and matched against a type parameter of the extension which an invariant position pins to `Nothing`,
          * in a covariant, or an invariant, position, it is only `Nothing`, which does not count, see [isPinnedToNothing],
          * nor does a type nesting `Nothing` which only the reader's choice puts in, see [hasOnlyTypesNestingNothing].
          */
         private fun isClassTypeParameterTyped(): Boolean {
-            if (!isUnifiable()) return false
+            val unified = unifiedOrNull() ?: return false
             if (classTypeParameterTypes.any { it.isPinnedToNothing() }) return false
             if (hasOnlyTypesNestingNothing()) return false
             val told = classTypeParameterTypes.filter { it.isTold }
@@ -12691,7 +12703,8 @@ internal class DefaultKotlinIntrospector(
                     }
                     else -> candidates.any { type ->
                         !type.isNothingClass &&
-                            (!isNotNullable || !type.isNullable) && upper.all { isSubtypeAsTold(type, it) } && lower.all { isSubtypeAsTold(it, type) } &&
+                            (!isNotNullable || !type.isNullable) && type.hasUnifiedNullability(unified.isClassTypeParameterNullable(id)) &&
+                            upper.all { isSubtypeAsTold(type, it) } && lower.all { isSubtypeAsTold(it, type) } &&
                             // and the bounds referring only to itself, like Comparable<V> of V : Comparable<V>, of the type it takes
                             bounds.filter { bound -> !bound.refersOnlyTo { false } && bound.refersOnlyTo { it == id } }
                                 .all { bound -> isSubtypeAsTold(type, bound.substituted(mapOf(id to type))) } &&
@@ -12700,6 +12713,11 @@ internal class DefaultKotlinIntrospector(
                 }
             }
         }
+
+        // whether this type a type parameter of the class can take is of the nullability the unification tells, see unifiedOrNull,
+        // like no String for V of P<V, V & Any> against P<T?, String>, as V is T?, while a platform type is of either, see #462
+        private fun KmType.hasUnifiedNullability(isNullable: Boolean?): Boolean =
+            isNullable == null || flexibleTypeUpperBound != null || this.isNullable == isNullable
 
         // the bounds of classes of a type parameter of the class, also through the ones bounding it,
         // like CharSequence of V : U of U : CharSequence
@@ -12819,22 +12837,24 @@ internal class DefaultKotlinIntrospector(
         }
 
         /**
-         * Whether the types matched in invariant positions, the [equations], can be the same types,
+         * The unification of the types matched in invariant positions, the [equations], see [Unifier],
+         * or `null` when they cannot be the same types,
          * the type parameters of the extension, and of the class, which stands for any type, see [matches],
          * taking one type each, like no `T` of `fun <T> Box<T, W<T>>.f()` for `interface Same<V> : Box<V, V>`,
          * where `V` is both `T` and `W<T>`, see [Unifier], of the same nullability, and satisfying their bounds,
          * as far as their classes tell, see [Unifier.isBoundedConsistently].
          */
-        private fun isUnifiable(): Boolean {
-            if (equations.isEmpty()) return true
+        private fun unifiedOrNull(): Unifier? {
             val unifier = Unifier()
-            return equations.all { (expected, actual) -> unifier.unify(expected, isExtension = true, actual, isOtherExtension = false) } &&
+            if (equations.isEmpty()) return unifier
+            val isUnifiable = equations.all { (expected, actual) -> unifier.unify(expected, isExtension = true, actual, isOtherExtension = false) } &&
                 unifier.isNullabilityConsistent() && unifier.isBoundedConsistently()
+            return unifier.takeIf { isUnifiable }
         }
 
         /**
          * The unification of the types of the extension, and of the supertypes of the class, which kotlinc takes as the same types,
-         * see [isUnifiable], telling only of a contradiction which is certain, any other one leniently unified:
+         * see [unifiedOrNull], telling only of a contradiction which is certain, any other one leniently unified:
          * a type parameter, of the extension, or of the class, taking a type which refers to itself, like `T` of `W<T>`,
          * which no type is, or two types of different classes, like `W<T>`, and `List<T>`, also `MutableList<T>`, and `List<T>`,
          * also `java.util.List<T>`, and `List<T>`, but for a platform type, like `(Mutable)List<T>!`,
@@ -12982,6 +13002,20 @@ internal class DefaultKotlinIntrospector(
 
             // whether no type is both nullable, and not nullable
             fun isNullabilityConsistent(): Boolean = find(UNIFIED_NULLABLE) != find(UNIFIED_NOT_NULLABLE)
+
+            /**
+             * Whether the type parameter of the class of the given [id] is nullable, as unified, like `V` of `T?`,
+             * `false` when it is not nullable, like `V` of `String`, or `null` when the unification does not tell.
+             */
+            fun isClassTypeParameterNullable(id: Int): Boolean? {
+                val key = id.toLong() and 0xffffffffL
+                if (id !in classTypeParametersInScope || key !in nullabilityParents) return null
+                return when (find(key)) {
+                    find(UNIFIED_NULLABLE) -> true
+                    find(UNIFIED_NOT_NULLABLE) -> false
+                    else -> null
+                }
+            }
 
             /**
              * Whether the types the type parameters are, see [unify], can satisfy their bounds, and what they are inferred from,
@@ -13906,7 +13940,7 @@ internal class DefaultKotlinIntrospector(
                 val actualClass = actual.withSuspendFunctionTypeClasses()
                 if (!expectedClass.isSuspend && !actualClass.isSuspend) return matchesAtDepth(expectedClass, actualClass, variance, isStrict)
             }
-            // the same type, of a type parameter of the extension, or of the class, unified later, see isUnifiable,
+            // the same type, of a type parameter of the extension, or of the class, unified later, see unifiedOrNull,
             // not of a bound being checked, whose types of the class take the place of the type parameters of the extension,
             // of the classes of suspend function types, matched above
             if (variance == KmVariance.INVARIANT && typesMatched == null && boundsChecked.isEmpty() &&
