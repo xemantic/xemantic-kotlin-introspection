@@ -11007,8 +11007,7 @@ internal class DefaultKotlinIntrospector(
                 }
                 // first as kotlinc infers the type parameters, from all the types matched, when that is modelled,
                 // and only when it is not, also for a supertype matched, as each of them is inferred while matching
-                val isModelled = isCallInferenceModelled(typeParameters, inferredOtherwise) &&
-                    reached.none { it.refersToNothingClass() }
+                val isModelled = isCallInferenceModelled(typeParameters, inferredOtherwise)
                 // also next to a function type, and with a type parameter which nothing tells, but whose bound refers
                 // to an inferred one, like W of W : U, inferred as well, not given explicitly, see #343
                 var isNotModelled = !isModelled
@@ -13553,6 +13552,8 @@ internal class DefaultKotlinIntrospector(
                 if (!isChecked || !bound.refersOnlyTo { it == id || it in others || it !in fixed }) {
                     return@all true
                 }
+                // a self type, like Comparable<T>, which the type parameter satisfies as Nothing, when the types do not, see isSelfTypeOf
+                if (!isFixedAsBounded && bound.isSelfTypeOf(id)) return@all true
                 val substituted = bound.substituted(others)
                 types.singleOrNull()?.let { return@all satisfiesRecursiveBound(id, substituted, it) }
                 val isContravariant = substituted.isSelfReferringOnlyIn(id, KmVariance.IN)
@@ -13563,6 +13564,23 @@ internal class DefaultKotlinIntrospector(
                     if (isContravariant) types.any(::isSatisfiedFor) else types.all(::isSatisfiedFor)
                 }
             }
+        }
+
+        /**
+         * Whether this type has the type parameter of the given [id] as a type argument of a class its bound referring to it is of,
+         * like `Comparable<T>` of `T : Comparable<T>`, a self type kotlinc fixes the type parameter by when the types
+         * it is inferred from cannot be subtypes of it, as an intersection with its captured star projection,
+         * which it approximates to `Nothing` (InferenceUtils.extractTypeForGivenRecursiveTypeParameter,
+         * ResultTypeResolver.findSuperType of DontIgnoreUpperBoundViolatedOnImplicitArguments), see [CallInference].
+         */
+        private fun KmType.isSelfTypeOf(id: Int): Boolean = arguments.any { argument ->
+            val type = argument.type ?: return@any false
+            val name = (classifier as? KmClassifier.Class)?.name
+            val isSelf = name != null && (type.classifier as? KmClassifier.TypeParameter)?.id == id &&
+                typeParameters[id]?.upperBounds.orEmpty().any { bound ->
+                    (bound.classifier as? KmClassifier.Class)?.name == name && !bound.refersOnlyTo { it != id }
+                }
+            isSelf || type.isSelfTypeOf(id)
         }
 
         // whether something else than a contravariant position constrains the type parameter, see satisfiesRecursiveBounds
@@ -14259,7 +14277,9 @@ internal class DefaultKotlinIntrospector(
          * can satisfy its bounds, like not `T : Number` of `List<T>` for `List<String>`:
          * the [actual] type is a subtype of each of them, when the type parameter is its supertype,
          * in a covariant position, or an invariant one, with the type parameter itself substituted for it,
-         * like `List<String>`, which is no `List<List<String>>`, of `T : List<T>`, see [selfSubstituted], while in a contravariant one,
+         * like `List<String>`, which is no `List<List<String>>`, of `T : List<T>`, but `Nothing?` is a `Comparable<Nothing?>?` of `T : Comparable<T>?`,
+         * as the constraints of the other type parameters do not take the type of a constraint in language version 2.5
+         * (EliminateSecondKindIncorporation), while in a contravariant one,
          * it can be their common subtype, like `T : Number` of `I<T>` for `I<String>`, where `interface I<in T>`,
          * which still infers the other type parameters a bound refers to, if it can, like `E` of `T : List<E>`,
          * also a bound of a type parameter bound, like `E` of `U : List<E>` for `T : U`, see [inferringBounds],
@@ -14289,8 +14309,7 @@ internal class DefaultKotlinIntrospector(
                     true
                 } else {
                     bounds.all { bound ->
-                        val (substituted, inferredType) = bound.selfSubstituted(id, actual, variance)
-                        retrying(Mark()) { matches(substituted, inferredType, KmVariance.OUT, isStrict) } ||
+                        retrying(Mark()) { matches(bound.substituted(mapOf(id to actual)), actual, KmVariance.OUT, isStrict) } ||
                             selfSupertypes(bound, id, actual, variance).any { supertype ->
                                 retrying(Mark()) {
                                     matches(bound.substituted(mapOf(id to supertype)), supertype, KmVariance.OUT, isStrict)
@@ -14345,21 +14364,6 @@ internal class DefaultKotlinIntrospector(
         }
 
         /**
-         * This bound of the type parameter of the given [id] with the type kotlinc infers the type parameter as substituted for it,
-         * paired with that type: the [actual] one it is inferred from in a position of the given [variance],
-         * but `Nothing?` in a covariant one, for which kotlinc infers it as the nullable bound with `Nothing?` substituted,
-         * like `Comparable<Nothing?>?` of `T : Comparable<T>?`, which is no `Comparable<Comparable<Nothing?>?>?`,
-         * unlike `List<Nothing?>?` of `T : List<T>?`.
-         */
-        private fun KmType.selfSubstituted(id: Int, actual: KmType, variance: KmVariance): Pair<KmType, KmType> {
-            if (refersOnlyTo { it != id }) return this to actual
-            val isNullableNothing = actual.isNullable && (actual.classifier as? KmClassifier.Class)?.name == NOTHING_CLASS_NAME
-            val isBoundOfNullableNothing = isNullableNothing && isNullable && variance == KmVariance.OUT
-            val inferredType = if (isBoundOfNullableNothing) substituted(mapOf(id to actual)) else actual
-            return substituted(mapOf(id to inferredType)) to inferredType
-        }
-
-        /**
          * The bounds of the type parameter of the given [id] inferring the other type parameters they refer to,
          * like `List<E>` of `T : List<E>`, also the ones of a type parameter bounding it, like `List<E>` of `U : List<E>`
          * for `T : U`, which kotlinc infers `E` of as well, but not the ones referring to the type parameter they bound,
@@ -14403,24 +14407,25 @@ internal class DefaultKotlinIntrospector(
 
         /**
          * The inference of the type parameters of the extension by kotlinc (K2), for a call without arguments, like `x.ext()`,
-         * a model of its constraint system, as far as the types of this matcher tell it:
+         * a model of its constraint system of language version 2.5 (the compiler sources of tag `v2.5.0`),
+         * as far as the types of this matcher tell it:
          * the constraints of the declared upper bounds, like `T <: Comparable<T>`, then the ones of the receiver,
          * the types each type parameter is inferred from, see [infer], a lower one of a covariant position, an upper one
-         * of a contravariant one, and an equality one of an invariant one, each of them incorporated into the other ones:
-         * a lower one is a subtype of each upper one of the same type parameter, like `B <: Comparable<A>` of `B <: A`,
-         * and `A <: Comparable<A>`, and it is substituted for the type parameter in the constraints referring to it,
-         * approximated, see [approximating], like `T <: List<String>` of `T <: List<T>`, and `T <: String`.
+         * of a contravariant one, and an equality one of an invariant one, each of them incorporated into the other ones
+         * of the same type parameter: a lower one is a subtype of each upper one, like `B <: Comparable<A>` of `B <: A`,
+         * and `A <: Comparable<A>` (ConstraintIncorporator.directWithVariable), while it is not substituted
+         * into the constraints of the other ones referring to it (EliminateSecondKindIncorporation, KT-85879).
          * Then the type parameters are fixed one by one, the readiest one first, see [readinessOf], as the common supertype
-         * of its lower constraints, or else as the intersection of the upper ones, see [resultTypeOf], which is substituted
-         * for it in the constraints of the other ones, and checked against its own ones.
+         * of its lower constraints, or else as the intersection of the upper ones, see [resultTypeOf], which is checked
+         * against its own constraints, and substituted for it in the constraints of the other ones, see [fix].
          * The call compiles unless a type parameter the receiver refers to is not constrained by a type when it is fixed,
          * or a constraint is contradicted, like `Any <: Comparable<Any>`, by the receiver, or else while fixing, unless
          * a type parameter is inferred as an intersection no type can be a subtype of, see [isEmptyIntersection],
          * which kotlinc only warns about, also of the contradiction then, or a reified type parameter is inferred
-         * as an intersection, or as `Nothing`, which kotlinc cannot reify.
+         * as an intersection, or as `Nothing`, which kotlinc cannot reify, or a type inferred violates its bound,
+         * see [satisfiesBoundsAsTypeArguments].
          * A type parameter the receiver does not refer to, nor a bound of one it does, is inferred as well, when its bounds
          * refer to the other ones, like `C` of `C : A`, and else it has to be given explicitly, like `W` of `x.ext<_, _, W>()`,
-         * and then kotlinc checks the types inferred for the other ones against their bounds, see [satisfiesBoundsAsTypeArguments],
          * which is not modelled when a bound of an inferred one refers to one given explicitly, like `T : W`,
          * nor when the return type refers to one, as a call with an expected type infers it.
          * What is not modelled throws [InferenceNotModelled], like a type argument which is a projection matched against
@@ -14487,13 +14492,11 @@ internal class DefaultKotlinIntrospector(
                     typeParameter.upperBounds.forEach { declared ->
                         val bound = declared.inferenceType()
                         if (!bound.isModelled() || bound.isSelfTypeBound()) throw InferenceNotModelled
-                        addSubtype(typeParameterType(typeParameter.id), bound, emptySet(), isFromDeclaredUpperBound = false)
+                        addSubtype(typeParameterType(typeParameter.id), bound, isFromDeclaredUpperBound = false)
                         process()
                     }
                 }
                 position = InferencePosition.RECEIVER
-                // Nothing, or Nothing?, is inferred by kotlinc in a way which is not modelled, see isCallableOn
-                if (constrainedBy.any { (_, type, _) -> type.refersToNothingClass() }) throw InferenceNotModelled
                 constrainedBy.forEach { (id, matched, variance) ->
                     val type = matched.inferenceType()
                     if (!type.isModelled() || !type.refersToNoTypeParameter()) throw InferenceNotModelled
@@ -14503,8 +14506,8 @@ internal class DefaultKotlinIntrospector(
                         KmVariance.INVARIANT -> InferenceConstraintKind.EQUALITY
                     }
                     // an invariant position is a lower, and an upper, constraint, which make an equality one
-                    if (kind != InferenceConstraintKind.UPPER) enqueue(id, InferenceConstraintKind.LOWER, type, emptySet())
-                    if (kind != InferenceConstraintKind.LOWER) enqueue(id, InferenceConstraintKind.UPPER, type, emptySet())
+                    if (kind != InferenceConstraintKind.UPPER) enqueue(id, InferenceConstraintKind.LOWER, type)
+                    if (kind != InferenceConstraintKind.LOWER) enqueue(id, InferenceConstraintKind.UPPER, type)
                 }
                 process()
                 // the upper types no type can be a subtype of, of a type parameter without lower constraints
@@ -14521,19 +14524,35 @@ internal class DefaultKotlinIntrospector(
                     fix(id, resultTypeOf(id))
                 }
                 if (isContradictedByReceiver || isReifiedUnsupported) return false
-                if (hasExplicit && !satisfiesBoundsAsTypeArguments()) return false
+                if (!satisfiesBoundsAsTypeArguments()) return false
                 return !isContradictedByFixing || hasEmptyIntersection
             }
 
             /**
              * Whether the types the type parameters are fixed as, see [fix], satisfy their bounds, the types fixed substituted,
-             * as kotlinc checks them like type arguments when another type parameter is given explicitly, like `W` of `x.ext<_, _, W>()`,
-             * like not `CharSequence`, fixed for `T`, which is no `Comparable<CharSequence>`, of `T : Comparable<T>`,
-             * while a type fixed as an intersection is not checked, like `CharSequence & Int`, no `List<U>`, of `T : List<U>`.
+             * as kotlinc checks them like type arguments, like not `CharSequence`, fixed for `T`, which is no `Comparable<CharSequence>`,
+             * of `T : Comparable<T>`, an error of language version 2.5 also when they are all inferred,
+             * like next to an empty intersection, which hides the contradiction of the constraints (DontIgnoreUpperBoundViolatedOnImplicitArguments,
+             * KTLC-287, FirUpperBoundViolatedHelpers.checkUpperBoundViolated), and so is a type fixed as an intersection,
+             * like `CharSequence & Int`, no `List<U>`, of `T : List<U>`, but only by the classes of its types, see [isNoSubclassOf],
+             * as `String & DeepComparable` is a `Comparable<String & DeepComparable>` through the `Comparable<String>` of `String`.
              */
             private fun satisfiesBoundsAsTypeArguments(): Boolean = results.all { (id, result) ->
-                result.isIntersection ||
-                    typeParameters.getValue(id).upperBounds.all { bound -> isSubtype(result, bound.inferenceType().substituted(results)) }
+                typeParameters.getValue(id).upperBounds.all { bound ->
+                    val substituted = bound.inferenceType().substituted(results)
+                    if (result.isIntersection) !isNoSubclassOf(result, substituted) else isSubtype(result, substituted)
+                }
+            }
+
+            // whether no type of the intersection is of a subclass of the class of the type, like CharSequence & Int of List<U>,
+            // which kotlinc checks it against, while a subtype of an intersection of such types is not modelled
+            private fun isNoSubclassOf(intersection: KmType, type: KmType): Boolean {
+                val name = (type.classifier as? KmClassifier.Class)?.name ?: return false
+                return intersection.components().none { component ->
+                    val componentName = (component.classifier as? KmClassifier.Class)?.name ?: return false
+                    componentName == NOTHING_CLASS_NAME || componentName == name || name == ANY_CLASS_NAME ||
+                        supertypes.isSubclass(componentName, name)
+                }
             }
 
             // whether the constraint is of a type referring to no type parameter, and not of a declared upper bound,
@@ -14549,9 +14568,10 @@ internal class DefaultKotlinIntrospector(
 
             /**
              * How ready the type parameter of the given [id] is to be fixed, the more the readier, the first one declared
-             * of the readiest ones fixed first, like kotlinc: the one constrained by a type, see [isProperArgument],
-             * with no constraint of a type with type arguments referring to another type parameter not fixed yet,
-             * like `Comparable<A>` of `B`, with a constraint other than a lower `Nothing`, and one not derived from a declared
+             * of the readiest ones fixed first, like kotlinc (VariableReadinessCalculator): the one constrained by a type,
+             * see [isProperArgument], with no constraint of a type with type arguments referring to another type parameter
+             * not fixed yet, like `Comparable<A>` of `B`, nor through a constraint referring to itself, see [dependsThroughSelfType],
+             * with a constraint other than a lower `Nothing`, and one not derived from a declared
              * upper bound, a reified one, one without a lower `Nothing`, with an equality constraint,
              * and with a lower one other than `Nothing`, in that order of significance.
              */
@@ -14563,7 +14583,7 @@ internal class DefaultKotlinIntrospector(
                     proper.isNotEmpty(),
                     list.none { constraint ->
                         constraint.type.arguments.isNotEmpty() && constraint.referred.any { it != id }
-                    },
+                    } && !dependsThroughSelfType(id),
                     proper.any { !it.isLowerNothing() },
                     !proper.filter { constraint ->
                         !(constraint.kind == InferenceConstraintKind.LOWER && constraint.type.isNothingClass && !constraint.type.isNullable) &&
@@ -14578,21 +14598,57 @@ internal class DefaultKotlinIntrospector(
             }
 
             /**
-             * The type kotlinc fixes the type parameter of the given [id] as:
+             * Whether the type parameter of the given [id] depends on another one not fixed yet through a constraint referring
+             * to itself in a type argument, like `T <: Comparable<T>`, next to one of the type of the other one itself,
+             * like `S <: T`, so that fixing the other one first may tell more of it (VariableReadinessCalculator
+             * .hasDependencyToOtherTypeVariablesViaSelfTypeAndShallowConstraint, of EliminateSecondKindIncorporation):
+             * always next to an equality one, and else when the type parameter, standing for a captured type
+             * of the other one, `out` of an upper one, like `T <: S`, `in` of a lower one, like `S <: T`,
+             * approximated in the constraint referring to itself, see [approximating], keeps it in an invariant type argument,
+             * like `Comparable<S>` of `Comparable<T>` for `S <: T`, but not `Comparable<Nothing>` for `T <: S`.
+             */
+            private fun dependsThroughSelfType(id: Int): Boolean {
+                val list = constraints.getValue(id)
+                val selfReferring = list.filter { id in it.referred && it.type.arguments.isNotEmpty() }
+                if (selfReferring.isEmpty()) return false
+                var hasUpperNeighbor = false
+                var hasLowerNeighbor = false
+                for (constraint in list) {
+                    val neighbor = (constraint.type.classifier as? KmClassifier.TypeParameter)?.id ?: continue
+                    if (neighbor == id || neighbor !in constraints) continue
+                    when (constraint.kind) {
+                        InferenceConstraintKind.EQUALITY -> return true
+                        InferenceConstraintKind.UPPER -> hasUpperNeighbor = true
+                        InferenceConstraintKind.LOWER -> hasLowerNeighbor = true
+                    }
+                }
+                fun keepsNeighbor(supertype: KmType, subtype: KmType) = selfReferring.any { constraint ->
+                    (constraint.kind != InferenceConstraintKind.LOWER &&
+                        constraint.type.approximating(id, supertype, subtype, toSuper = true).hasUnprojectedNeighbor()) ||
+                        (constraint.kind != InferenceConstraintKind.UPPER &&
+                            constraint.type.approximating(id, supertype, subtype, toSuper = false).hasUnprojectedNeighbor())
+                }
+                return (hasUpperNeighbor && keepsNeighbor(supertype = NEIGHBOR_TYPE, subtype = NOTHING_TYPE)) ||
+                    (hasLowerNeighbor && keepsNeighbor(supertype = NULLABLE_ANY_TYPE, subtype = NEIGHBOR_TYPE))
+            }
+
+            // whether this type has the type standing for another type parameter as an invariant type argument, see dependsThroughSelfType
+            private fun KmType.hasUnprojectedNeighbor(): Boolean = arguments.any { argument ->
+                val type = argument.type ?: return@any false
+                (argument.variance == KmVariance.INVARIANT && type.classifier == NEIGHBOR_TYPE.classifier) || type.hasUnprojectedNeighbor()
+            }
+
+            /**
+             * The type kotlinc fixes the type parameter of the given [id] as (ResultTypeResolver.findResultTypeOrNull):
              * the one of an equality constraint, or else the common supertype of the lower constraints, see [commonSupertype],
-             * when it satisfies all the constraints, or else the intersection of the upper ones, see [intersection],
-             * not nullable, when an upper one referring to a type parameter is not.
+             * when it satisfies all the constraints, or else the intersection of the upper ones, see [upperResultTypeOf].
              */
             private fun resultTypeOf(id: Int): KmType {
                 val proper = constraints.getValue(id).filter { it.isProper }
                 proper.firstOrNull { it.kind == InferenceConstraintKind.EQUALITY }?.let { return it.type }
                 val lower = proper.filter { it.kind == InferenceConstraintKind.LOWER }.map { it.type }
-                val upper = proper.filter { it.kind == InferenceConstraintKind.UPPER }.map { it.type }
                 val subtype = if (lower.isEmpty()) null else commonSupertype(lower, depth = -lower.maxOf { it.depth() })
-                val supertype = if (upper.isEmpty()) null else intersection(upper).let { type ->
-                    val others = constraints.getValue(id).filter { it.kind == InferenceConstraintKind.UPPER && !it.isProper }
-                    if (others.isEmpty()) type else intersectionOf(type.components().map { if (it.isNullable) it.notNullable() else it })
-                }
+                val supertype = upperResultTypeOf(id, proper)
                 if (subtype == null || supertype == null) return subtype ?: supertype ?: throw InferenceNotModelled
                 fun isSuitable(result: KmType) = proper.all { constraint ->
                     (constraint.kind == InferenceConstraintKind.LOWER || isSubtype(result, constraint.type)) &&
@@ -14604,6 +14660,46 @@ internal class DefaultKotlinIntrospector(
                 return if (isSuitable(subtype) || !isSuitable(supertype)) subtype else supertype
             }
 
+            /**
+             * The intersection of the [proper] upper constraints of the type parameter of the given [id], see [intersection],
+             * not nullable, when an upper one referring to a type parameter is not (ResultTypeResolver.findSuperType),
+             * or `null` when it has none, and no constraint referring to itself, like `Comparable<T>` of `T : Comparable<T>`.
+             * When the intersection cannot be a subtype of the type parameter, like `List<String>` no `Comparable<List<String>>`,
+             * or there is none, kotlinc intersects it with a captured star projection of the type parameter, a subtype
+             * of the constraints referring to itself, like `Comparable<*>` (DontIgnoreUpperBoundViolatedOnImplicitArguments),
+             * and approximates the captured type to `Nothing` (ResultTypeResolver.prepareSubAndSuperTypes), unless the type
+             * parameter cannot be `Nothing`, which makes the type unsuitable, so that it is fixed as the lower one,
+             * and which is not modelled without one.
+             */
+            private fun upperResultTypeOf(id: Int, proper: List<InferenceConstraint>): KmType? {
+                val upper = proper.filter { it.kind == InferenceConstraintKind.UPPER }.map { it.type }
+                val supertype = if (upper.isEmpty()) null else intersection(upper).let { type ->
+                    val others = constraints.getValue(id).filter { it.kind == InferenceConstraintKind.UPPER && !it.isProper }
+                    if (others.isEmpty()) type else intersectionOf(type.components().map { if (it.isNullable) it.notNullable() else it })
+                }
+                val hasSelfType = constraints.getValue(id).any { it.kind != InferenceConstraintKind.LOWER && it.type.isSelfTypeOf(id) }
+                if (!hasSelfType || (supertype != null && isCompatible(id, InferenceConstraintKind.LOWER, supertype))) return supertype
+                // kept when a type of the intersection is of a class with a type parameter bounded by the class itself,
+                // like Enum<E : Enum<E>> (ResultTypeResolver.prepareSubAndSuperTypes)
+                if (supertype != null && supertype.components().any { it.isSelfTypeBound() }) throw InferenceNotModelled
+                if (isContradicted || isCompatible(id, InferenceConstraintKind.EQUALITY, NOTHING_TYPE)) return NOTHING_TYPE
+                if (constraints.getValue(id).none { it.isProper && it.kind == InferenceConstraintKind.LOWER }) throw InferenceNotModelled
+                return null
+            }
+
+            /**
+             * Whether the constraint of the given [kind], and [type], of the type parameter of the given [id] contradicts
+             * none of the constraints, and none is contradicted already (ConstraintSystemBuilder.isConstraintCompatible),
+             * the constraints added to tell it taken back.
+             */
+            private fun isCompatible(id: Int, kind: InferenceConstraintKind, type: KmType): Boolean {
+                if (isContradicted) return false
+                val saved = Saved()
+                if (kind == InferenceConstraintKind.LOWER) addSubtype(type, typeParameterType(id), isFromDeclaredUpperBound = false) else enqueue(id, kind, type)
+                process()
+                return !isContradicted.also { saved.restore() }
+            }
+
             // whether the constraint is a declared upper bound, or is derived from one
             private val InferenceConstraint.isOfDeclaredUpperBound: Boolean
                 get() = isFromDeclaredUpperBound || position == InferencePosition.DECLARED_UPPER_BOUND
@@ -14611,17 +14707,27 @@ internal class DefaultKotlinIntrospector(
             /**
              * Fixes the type parameter of the given [id] as the [result] type, see [resultTypeOf],
              * incorporating it as an equality constraint, like kotlinc, each lower constraint being its subtype,
-             * and it being a subtype of each upper one, and substituting it for the type parameter in the constraints
-             * of the other ones.
+             * and it being a subtype of each upper one, then substituting it for the type parameter in the constraints
+             * of the other ones, each of them incorporated in turn
+             * (NewConstraintSystemImpl.substituteConstraintsReferringTypeVariableBeingFixed).
              */
             private fun fix(id: Int, result: KmType) {
                 if (result.isIntersection && isEmptyIntersection(result.components())) hasEmptyIntersection = true
                 if (typeParameters.getValue(id).isReified && (result.isIntersection || result.isNothingClass)) isReifiedUnsupported = true
                 results[id] = result
-                enqueue(id, InferenceConstraintKind.EQUALITY, result, emptySet())
+                enqueue(id, InferenceConstraintKind.EQUALITY, result)
                 process()
+                val substituted = ArrayList<Pair<Int, InferenceConstraint>>()
+                constraints.forEach { (other, list) ->
+                    if (other == id) return@forEach
+                    list.filterTo(ArrayList()) { id in it.referred }.mapTo(substituted) { other to it }
+                    list.removeAll { id in it.referred }
+                }
+                substituted.forEach { (other, constraint) ->
+                    enqueue(other, constraint.kind, constraint.type.substituted(mapOf(id to result)))
+                    process()
+                }
                 constraints.remove(id)
-                constraints.values.forEach { list -> list.removeAll { id in it.referred } }
             }
 
             // the state of the inference, to go back to, see constrainsSubtypeOfIntersection
@@ -14645,14 +14751,8 @@ internal class DefaultKotlinIntrospector(
             private val isContradicted: Boolean
                 get() = isContradictedByReceiver || isContradictedByFixing
 
-            private fun enqueue(
-                id: Int,
-                kind: InferenceConstraintKind,
-                type: KmType,
-                derivedFrom: Set<Int>,
-                isFromDeclaredUpperBound: Boolean = false
-            ) {
-                pending += id to InferenceConstraint(kind, type, position, isFromDeclaredUpperBound, derivedFrom, referredBy(type))
+            private fun enqueue(id: Int, kind: InferenceConstraintKind, type: KmType, isFromDeclaredUpperBound: Boolean = false) {
+                pending += id to InferenceConstraint(kind, type, position, isFromDeclaredUpperBound, referredBy(type))
             }
 
             // the ids of the type parameters of the extension the type refers to, see InferenceConstraint.referred
@@ -14708,7 +14808,6 @@ internal class DefaultKotlinIntrospector(
                                 constraint.type,
                                 if (constraint.position == InferencePosition.DECLARED_UPPER_BOUND) previous.position else constraint.position,
                                 constraint.isFromDeclaredUpperBound,
-                                constraint.derivedFrom,
                                 constraint.referred
                             )
                         }
@@ -14723,10 +14822,11 @@ internal class DefaultKotlinIntrospector(
             }
 
             /**
-             * Incorporates the [constraint] of the type parameter of the given [id] into the other ones, like kotlinc:
-             * each lower constraint of the type parameter is a subtype of each upper one,
-             * and the type of the constraint is substituted for the type parameter in the constraints referring to it,
-             * see [incorporateInto], unless it refers to the type parameter itself, like `T <: Comparable<T>`.
+             * Incorporates the [constraint] of the type parameter of the given [id] into its other ones, like kotlinc
+             * (ConstraintIncorporator.directWithVariable): each lower constraint of the type parameter is a subtype of each upper one,
+             * unless it refers to the type parameter itself, like `T <: Comparable<T>`.
+             * The constraints of the other type parameters referring to it are left as they are,
+             * until it is fixed, see [fix] (EliminateSecondKindIncorporation).
              */
             private fun incorporate(id: Int, constraint: InferenceConstraint) {
                 if (id in constraint.referred) return
@@ -14734,7 +14834,7 @@ internal class DefaultKotlinIntrospector(
                 if (constraint.kind != InferenceConstraintKind.LOWER) {
                     list.forEach { other ->
                         if (other !== constraint && other.kind != InferenceConstraintKind.UPPER) {
-                            addInitial(other.type, constraint.type, constraint.derivedFrom + other.derivedFrom, isFromDeclaredUpperBound = false)
+                            addInitial(other.type, constraint.type, isFromDeclaredUpperBound = false)
                         }
                     }
                 }
@@ -14743,57 +14843,10 @@ internal class DefaultKotlinIntrospector(
                         if (other !== constraint && other.kind != InferenceConstraintKind.LOWER) {
                             val isFromDeclaredUpperBound = other.position == InferencePosition.DECLARED_UPPER_BOUND &&
                                 other.type.classifier !is KmClassifier.TypeParameter
-                            addInitial(constraint.type, other.type, constraint.derivedFrom + other.derivedFrom, isFromDeclaredUpperBound)
+                            addInitial(constraint.type, other.type, isFromDeclaredUpperBound)
                         }
                     }
                 }
-                if (id in constraint.derivedFrom) return
-                constraints.entries.toList().forEach { (other, otherList) ->
-                    otherList.toList().forEach { otherConstraint ->
-                        if (id in otherConstraint.referred) incorporateInto(id, constraint, other, otherConstraint)
-                    }
-                }
-            }
-
-            /**
-             * Substitutes the type of the [constraint] of the type parameter of the given [id] for it in the [otherConstraint]
-             * of the type parameter [other], which refers to it, like kotlinc: the very type of an equality constraint,
-             * and else the type approximated, see [approximating], kept only when it still tells the type of the constraint,
-             * as a type argument which is not projected, like `Comparable<B>` of `A <: Comparable<A>` for `B <: A`,
-             * or when it is derived by fixing a type parameter, and unless it tells nothing, like `Comparable<Nothing>`.
-             */
-            private fun incorporateInto(id: Int, constraint: InferenceConstraint, other: Int, otherConstraint: InferenceConstraint) {
-                if (id in otherConstraint.derivedFrom) return
-                val isGeneric = otherConstraint.type.arguments.isNotEmpty()
-                val isEquality = constraint.kind == InferenceConstraintKind.EQUALITY
-                val isUpper = constraint.kind == InferenceConstraintKind.UPPER
-                // the supertype, and the subtype, the type parameter stands for
-                val supertype = if (isEquality || isUpper) constraint.type else NULLABLE_ANY_TYPE
-                val subtype = if (isEquality || !isUpper) constraint.type else NOTHING_TYPE
-                fun add(kind: InferenceConstraintKind) {
-                    val toSuper = kind == InferenceConstraintKind.UPPER
-                    val type = when {
-                        isEquality -> otherConstraint.type.substituted(mapOf(id to constraint.type))
-                        isGeneric -> otherConstraint.type.approximating(id, supertype, subtype, toSuper)
-                        // of the other kind, it tells nothing
-                        (otherConstraint.kind == InferenceConstraintKind.UPPER) != isUpper -> if (toSuper) NULLABLE_ANY_TYPE else NOTHING_TYPE
-                        else -> constraint.type
-                    }
-                    if (!type.refersOnlyTo { it != other }) return
-                    val isFixing = otherConstraint.position == InferencePosition.FIXATION || constraint.position == InferencePosition.FIXATION
-                    if (!isEquality && !isFixing && !type.tellsInvariantly(constraint.type.classifier)) return
-                    if (!toSuper && type.isNothingClass && !type.isNullable) return
-                    if (toSuper && type.isNullableAny()) return
-                    val isOfNothing = otherConstraint.type.refersToNothing(onlyNotNullable = false) ||
-                        constraint.type.refersToNothing(onlyNotNullable = false)
-                    if (!isOfNothing && type.refersToNothing(onlyNotNullable = true)) return
-                    enqueue(other, kind, type, otherConstraint.derivedFrom + constraint.derivedFrom + id)
-                }
-                // an equality constraint referring to a type parameter is not derived
-                if (otherConstraint.kind == InferenceConstraintKind.EQUALITY || (isGeneric && otherConstraint.kind == InferenceConstraintKind.LOWER)) {
-                    throw InferenceNotModelled
-                }
-                add(otherConstraint.kind)
             }
 
             /**
@@ -14832,27 +14885,14 @@ internal class DefaultKotlinIntrospector(
                 return copy(arguments = approximated)
             }
 
-            // whether this type is of the classifier, or has a type argument of it, which is not projected
-            private fun KmType.tellsInvariantly(classifier: KmClassifier): Boolean {
-                fun KmType.hasArgument(): Boolean = arguments.any { argument ->
-                    val type = argument.type ?: return@any false
-                    (argument.variance == KmVariance.INVARIANT && type.classifier == classifier) || type.hasArgument()
-                }
-                return this.classifier == classifier || hasArgument()
-            }
-
-            private fun KmType.refersToNothing(onlyNotNullable: Boolean): Boolean =
-                (isNothingClass && !(onlyNotNullable && isNullable)) ||
-                    arguments.any { it.type?.refersToNothing(onlyNotNullable) == true }
-
             // a constraint derived by incorporation, unless its types are the same
-            private fun addInitial(subtype: KmType, supertype: KmType, derivedFrom: Set<Int>, isFromDeclaredUpperBound: Boolean) {
+            private fun addInitial(subtype: KmType, supertype: KmType, isFromDeclaredUpperBound: Boolean) {
                 if (subtype.hasSameStructure(supertype)) return
-                addSubtype(subtype, supertype, derivedFrom, isFromDeclaredUpperBound)
+                addSubtype(subtype, supertype, isFromDeclaredUpperBound)
             }
 
-            private fun addSubtype(subtype: KmType, supertype: KmType, derivedFrom: Set<Int>, isFromDeclaredUpperBound: Boolean) {
-                if (constrainsSubtype(subtype, supertype, derivedFrom, isFromDeclaredUpperBound)) return
+            private fun addSubtype(subtype: KmType, supertype: KmType, isFromDeclaredUpperBound: Boolean) {
+                if (constrainsSubtype(subtype, supertype, isFromDeclaredUpperBound)) return
                 when (position) {
                     InferencePosition.DECLARED_UPPER_BOUND -> throw InferenceNotModelled
                     InferencePosition.RECEIVER -> isContradictedByReceiver = true
@@ -14867,20 +14907,22 @@ internal class DefaultKotlinIntrospector(
             private fun constrainsSubtype(
                 subtype: KmType,
                 supertype: KmType,
-                derivedFrom: Set<Int>,
                 isFromDeclaredUpperBound: Boolean
             ): Boolean {
                 val subtypeId = (subtype.classifier as? KmClassifier.TypeParameter)?.id
                 val supertypeId = (supertype.classifier as? KmClassifier.TypeParameter)?.id
                 if (subtypeId != null || supertypeId != null) {
-                    if (supertypeId != null) enqueue(supertypeId, InferenceConstraintKind.LOWER, subtype, derivedFrom, isFromDeclaredUpperBound)
-                    if (subtypeId != null) enqueue(subtypeId, InferenceConstraintKind.UPPER, supertype, derivedFrom, isFromDeclaredUpperBound)
+                    if (supertypeId != null) enqueue(supertypeId, InferenceConstraintKind.LOWER, subtype, isFromDeclaredUpperBound)
+                    if (subtypeId != null) enqueue(subtypeId, InferenceConstraintKind.UPPER, supertype, isFromDeclaredUpperBound)
                     return true
                 }
                 if (supertype.isIntersection) {
-                    return supertype.components().all { constrainsSubtype(subtype, it, derivedFrom, isFromDeclaredUpperBound) }
+                    // a nullable intersection, (A & B)?, is the intersection of the nullable types, A? & B?
+                    return supertype.components().all { component ->
+                        constrainsSubtype(subtype, if (supertype.isNullable) component.nullable() else component, isFromDeclaredUpperBound)
+                    }
                 }
-                if (subtype.isIntersection) return constrainsSubtypeOfIntersection(subtype, supertype, derivedFrom, isFromDeclaredUpperBound)
+                if (subtype.isIntersection) return constrainsSubtypeOfIntersection(subtype, supertype, isFromDeclaredUpperBound)
                 val isSimple = subtype.refersToNoTypeParameter() && supertype.refersToNoTypeParameter() &&
                     !subtype.refersToIntersection() && !supertype.refersToIntersection()
                 if (isSimple) return isSubtype(subtype, supertype)
@@ -14913,10 +14955,10 @@ internal class DefaultKotlinIntrospector(
                         throw InferenceNotModelled
                     }
                     when (variances[index]) {
-                        KmVariance.OUT -> constrainsSubtype(type, expectedType, derivedFrom, isFromDeclaredUpperBound)
-                        KmVariance.IN -> constrainsSubtype(expectedType, type, derivedFrom, isFromDeclaredUpperBound)
-                        KmVariance.INVARIANT -> constrainsSubtype(type, expectedType, derivedFrom, isFromDeclaredUpperBound) &&
-                            constrainsSubtype(expectedType, type, derivedFrom, isFromDeclaredUpperBound)
+                        KmVariance.OUT -> constrainsSubtype(type, expectedType, isFromDeclaredUpperBound)
+                        KmVariance.IN -> constrainsSubtype(expectedType, type, isFromDeclaredUpperBound)
+                        KmVariance.INVARIANT -> constrainsSubtype(type, expectedType, isFromDeclaredUpperBound) &&
+                            constrainsSubtype(expectedType, type, isFromDeclaredUpperBound)
                     }
                 }
             }
@@ -14930,47 +14972,46 @@ internal class DefaultKotlinIntrospector(
             private fun constrainsSubtypeOfIntersection(
                 subtype: KmType,
                 supertype: KmType,
-                derivedFrom: Set<Int>,
                 isFromDeclaredUpperBound: Boolean
             ): Boolean {
                 val supertypeName = (supertype.classifier as? KmClassifier.Class)?.name ?: throw InferenceNotModelled
-                val candidates = subtype.components().filter { component ->
+                val candidates = subtype.components().map { if (subtype.isNullable) it.nullable() else it }.filter { component ->
                     val name = (component.classifier as? KmClassifier.Class)?.name ?: throw InferenceNotModelled
                     (!component.isNullable || supertype.isNullable) &&
                         (name == supertypeName || supertypeName == ANY_CLASS_NAME || supertypes.isSubclass(name, supertypeName))
                 }
                 if (candidates.size < 2 || supertype.arguments.isEmpty()) {
-                    return candidates.any { constrainsSubtype(it, supertype, derivedFrom, isFromDeclaredUpperBound) }
+                    return candidates.any { constrainsSubtype(it, supertype, isFromDeclaredUpperBound) }
                 }
                 if (supertype.refersToNoTypeParameter()) {
                     // any of its types, which constrains nothing, and tells the same when it is a subtype,
                     // each of them told, like kotlinc tells each fork of the constraint system, see #376,
                     // failing on any of them, see TypeArgumentsTooDeep, like on String & DeepComparable for Comparable<String & DeepComparable>
-                    val subtypeIndex = candidates.indexOfFirst { constrainsSubtype(it, supertype, derivedFrom, isFromDeclaredUpperBound) }
+                    val subtypeIndex = candidates.indexOfFirst { constrainsSubtype(it, supertype, isFromDeclaredUpperBound) }
                     if (subtypeIndex >= 0) {
                         // the other ones told only for kotlinc to fail on them, constraining nothing
                         candidates.drop(subtypeIndex + 1).forEach { candidate ->
                             val saved = Saved()
-                            constrainsSubtype(candidate, supertype, derivedFrom, isFromDeclaredUpperBound)
+                            constrainsSubtype(candidate, supertype, isFromDeclaredUpperBound)
                             saved.restore()
                         }
                         return true
                     }
                     val intersected = intersectedCovariantly(candidates, supertypeName, isTold = false) ?: return false
-                    return constrainsSubtype(intersected, supertype, derivedFrom, isFromDeclaredUpperBound)
+                    return constrainsSubtype(intersected, supertype, isFromDeclaredUpperBound)
                 }
                 val intersected = intersectedCovariantly(candidates, supertypeName, isTold = true)
-                if (intersected != null && constrainsSubtype(intersected, supertype, derivedFrom, isFromDeclaredUpperBound)) return true
+                if (intersected != null && constrainsSubtype(intersected, supertype, isFromDeclaredUpperBound)) return true
                 if (position != InferencePosition.FIXATION) throw InferenceNotModelled
                 val wasContradicted = isContradicted
                 candidates.forEach { candidate ->
                     val saved = Saved()
-                    val isSubtype = constrainsSubtype(candidate, supertype, derivedFrom, isFromDeclaredUpperBound)
+                    val isSubtype = constrainsSubtype(candidate, supertype, isFromDeclaredUpperBound)
                     process()
                     if (wasContradicted || (isSubtype && !isContradicted)) return isSubtype
                     saved.restore()
                 }
-                return constrainsSubtype(candidates.first(), supertype, derivedFrom, isFromDeclaredUpperBound)
+                return constrainsSubtype(candidates.first(), supertype, isFromDeclaredUpperBound)
             }
 
             /**
@@ -15006,7 +15047,7 @@ internal class DefaultKotlinIntrospector(
             // whether the subtype, referring to no type parameter, is a subtype of the supertype, as far as told
             private fun isSubtype(subtype: KmType, supertype: KmType): Boolean {
                 if (subtype.refersToIntersection() || supertype.refersToIntersection()) {
-                    return constrainsSubtype(subtype, supertype, emptySet(), isFromDeclaredUpperBound = false)
+                    return constrainsSubtype(subtype, supertype, isFromDeclaredUpperBound = false)
                 }
                 typeMatcher.isUntold = false
                 return typeMatcher.matches(supertype, subtype, KmVariance.OUT, isStrict = false)
@@ -15171,8 +15212,7 @@ internal class DefaultKotlinIntrospector(
     /**
      * A constraint of a type parameter of an extension, see [ReceiverMatcher.CallInference]: the [type] it is a supertype of,
      * a subtype of, or the same as, by its [kind], with the [position] it is derived from,
-     * whether it is derived from a declared upper bound of another type parameter, the type parameters
-     * whose constraints it is [derivedFrom], which it is not incorporated into again, and the ones of the extension
+     * whether it is derived from a declared upper bound of another type parameter, and the type parameters of the extension
      * its type is [referred] to, told once, as incorporating each constraint asks every other one for them.
      */
     private class InferenceConstraint(
@@ -15180,7 +15220,6 @@ internal class DefaultKotlinIntrospector(
         val type: KmType,
         val position: InferencePosition,
         val isFromDeclaredUpperBound: Boolean,
-        val derivedFrom: Set<Int>,
         val referred: Set<Int>
     ) {
         val key: String = type.structureKey()
@@ -19014,6 +19053,9 @@ private fun KmType.depth(): Int {
 
 // the classifier of the type of an intersection, of its types as the type arguments, see CallInference
 private val INTERSECTION_CLASSIFIER = KmClassifier.TypeAlias("&")
+
+// the type standing for another type parameter, of a classifier no type has, see CallInference.dependsThroughSelfType
+private val NEIGHBOR_TYPE = KmType().also { it.classifier = KmClassifier.TypeAlias("neighbor") }
 
 private const val FUNCTION_METADATA_NAME = "kotlin/Function"
 

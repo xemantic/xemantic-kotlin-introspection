@@ -19031,26 +19031,27 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve interface of contravariant type without extension on definitely not nullable type parameter of nullable comparable bound`() {
-        // T & Any is a subtype of String for T of String?, no Comparable<String?>, while no String? contradicts T : List<T>?
+    fun `should resolve interface of contravariant type with extension on definitely not nullable type parameter of nullable comparable bound`() {
+        // T & Any is a subtype of String for T of String?, no Comparable<String?>, which kotlinc 2.5 fixes by its self type, as Nothing?,
+        // while no String? contradicts T : List<T>? (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.nullable.TypedStringSink",
             pageSize = 10000
         ) should {
-            have(lines().none { ".sinkOfNotNullComparable()" in it })
+            have(lines().any { ".sinkOfNotNullComparable()" in it })
             have(lines().any { ".sinkOfNotNullSelfList()" in it })
             have(lines().any { ".sinkOfNotNull()" in it })
         }
     }
 
     @Test
-    fun `should resolve interface of contravariant platform type without extension on definitely not nullable type parameter of nullable comparable bound`() {
-        // and so of the platform type String! given through Java, unless U : T, given explicitly, as String, makes T a String
+    fun `should resolve interface of contravariant platform type with extension on definitely not nullable type parameter of nullable comparable bound`() {
+        // and so of the platform type String! given through Java, also when U : T, given explicitly, as String, makes T a String (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.nullable.TypedJavaStringSink",
             pageSize = 10000
         ) should {
-            have(lines().none { ".sinkOfNotNullComparable()" in it })
+            have(lines().any { ".sinkOfNotNullComparable()" in it })
             have(lines().any { ".sinkOfNotNullComparableAndBounded()" in it })
             have(lines().any { ".sinkOfNotNullSelfList()" in it })
             have(lines().any { ".sinkOfNotNull()" in it })
@@ -19391,14 +19392,15 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve class without extension on contravariant type parameter of recursive bound unsatisfied by type argument`() {
+    fun `should resolve class with extension on contravariant type parameter of recursive bound unsatisfied by type argument`() {
         // T : Comparable<T> of a contravariant position is inferred as List<String>, which is not a Comparable<List<String>>,
         // unless the value parameter tells T, while T : CharSequence, or T : U, is a subtype of both,
         // E of T : List<E> is inferred from List<String>, also through T : U of U : List<E>, and T of BoundedReceiverConsumer<List<T>> from String,
         // while consumeComparableOf, and consumeListsOf, can be called with a value of a type satisfying both, like Nothing,
         // and neither is CharSequence & List<String> a Comparable, nor the type T : U, or U : T, is inferred as, of U : Comparable<U>
         resolver.resolve(
-            "com.xemantic.kotlin.introspection.test.BoundedReceiverListConsumer"
+            "com.xemantic.kotlin.introspection.test.BoundedReceiverListConsumer",
+            pageSize = 20
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverListConsumer [page 1/1]
             class BoundedReceiverListConsumer : BoundedReceiverConsumer<List<String>>
@@ -19407,11 +19409,15 @@ class KotlinIntrospectorTest {
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequences()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequencesOf(value: T)
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElements()
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
             fun <E, U : List<E>, T : U> BoundedReceiverConsumer<T>.consumeElementsThroughBound()
             fun <E, T : List<E>> BoundedReceiverConsumer<List<T>>.consumeListsOf(value: T)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
     }
 
@@ -19448,8 +19454,10 @@ class KotlinIntrospectorTest {
         // while E of T : List<E> is a supertype of it, inferred as Any?, and List<*> is no Comparable<List<*>>, nor List<List<*>>,
         // unless the value parameter tells T, nor is T of MutableList<in T>, whose supertype List<*> is the same type,
         // nor is CharSequence & List<*> a Comparable
+        // at language version 2.5, x.consumeComparable(), x.consumeComparableCharSequence(), x.consumeComparableNumber() compile, see CallInference (#486)
         resolver.resolve(
-            "com.xemantic.kotlin.introspection.test.BoundedReceiverStarListConsumer"
+            "com.xemantic.kotlin.introspection.test.BoundedReceiverStarListConsumer",
+            pageSize = 20
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverStarListConsumer [page 1/1]
             class BoundedReceiverStarListConsumer : BoundedReceiverConsumer<List<*>>
@@ -19457,11 +19465,15 @@ class KotlinIntrospectorTest {
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequencesOf(value: T)
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElements()
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
             fun <E, U : List<E>, T : U> BoundedReceiverConsumer<T>.consumeElementsThroughBound()
             fun <E, T : List<E>> BoundedReceiverConsumer<List<T>>.consumeListsOf(value: T)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
     }
 
@@ -19469,8 +19481,11 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extensions on type parameters of Java raw list or list of wildcard in contravariant position`() {
         // List<T>, and MutableList<in T>, are subtypes of the raw List, and of the List of a wildcard, of any T,
         // which kotlinc cannot infer T from, unless the value parameter tells it, while E of T : List<E> is inferred as Any?
+        // at language version 2.5, x.consumeComparable(), x.consumeComparableCharSequence(), x.consumeComparableNumber(),
+        // and x.consumeSelfList() compile on both, see CallInference (#486)
         resolver.resolve(
-            "com.xemantic.kotlin.introspection.test.BoundedReceiverRawListConsumer"
+            "com.xemantic.kotlin.introspection.test.BoundedReceiverRawListConsumer",
+            pageSize = 20
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverRawListConsumer [page 1/1]
             class BoundedReceiverRawListConsumer : com.xemantic.kotlin.introspection.test.other.JavaRawListConsumer
@@ -19478,14 +19493,19 @@ class KotlinIntrospectorTest {
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequencesOf(value: T)
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElements()
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
             fun <E, U : List<E>, T : U> BoundedReceiverConsumer<T>.consumeElementsThroughBound()
             fun <E, T : List<E>> BoundedReceiverConsumer<List<T>>.consumeListsOf(value: T)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
         resolver.resolve(
-            "com.xemantic.kotlin.introspection.test.BoundedReceiverWildcardListConsumer"
+            "com.xemantic.kotlin.introspection.test.BoundedReceiverWildcardListConsumer",
+            pageSize = 20
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverWildcardListConsumer [page 1/1]
             class BoundedReceiverWildcardListConsumer : com.xemantic.kotlin.introspection.test.other.JavaWildcardListConsumer
@@ -19493,11 +19513,15 @@ class KotlinIntrospectorTest {
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequencesOf(value: T)
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElements()
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
             fun <E, U : List<E>, T : U> BoundedReceiverConsumer<T>.consumeElementsThroughBound()
             fun <E, T : List<E>> BoundedReceiverConsumer<List<T>>.consumeListsOf(value: T)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
     }
 
@@ -19519,7 +19543,8 @@ class KotlinIntrospectorTest {
     fun `should resolve class with extension on type parameter in contravariant projection of supertype`() {
         // T of MutableList<in T>, a List<Any?>, is not told, as its supertype is List<*>, while kotlinc infers it
         resolver.resolve(
-            "com.xemantic.kotlin.introspection.test.BoundedReceiverNullableAnyListConsumer"
+            "com.xemantic.kotlin.introspection.test.BoundedReceiverNullableAnyListConsumer",
+            pageSize = 20
         ) should {
             have("fun <T> BoundedReceiverConsumer<MutableList<in T>>.consumeIntoMutable()" in lines())
         }
@@ -19530,6 +19555,7 @@ class KotlinIntrospectorTest {
         // Any is neither a Comparable<Any>, nor a List<List<Any>>, unless the value parameter tells T,
         // while T : U is a subtype of Any, and of U : CharSequence, and E is told by the value parameter, also through T : List<E>,
         // but T of multiple bounds is inferred as CharSequence, the intersection of Any and CharSequence, no Comparable<CharSequence>
+        // at language version 2.5, x.consumeComparable(), x.consumeSelfList(), x.consumeComparableCharSequence(), x.consumeComparableNumber() compile, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverAnyConsumer"
         ) sameAsKotlin """
@@ -19539,9 +19565,13 @@ class KotlinIntrospectorTest {
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
             fun <T : CharSequence> BoundedReceiverConsumer<List<T>>.consumeCharSequencesOf(value: T)
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
             fun <E, T : List<E>> BoundedReceiverConsumer<List<T>>.consumeListsOf(value: T)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
     }
 
@@ -19600,6 +19630,7 @@ class KotlinIntrospectorTest {
         // a final class, which is neither a Comparable, nor a CharSequence, satisfies both bounds by Nothing, like for kotlinc,
         // unlike T : Comparable<T> alone, unless the value parameter tells T, also through T : U of U : Comparable<U>,
         // and so it does T : List<T>
+        // at language version 2.5, x.consumeComparable() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverPlainConsumer"
         ) sameAsKotlin """
@@ -19608,6 +19639,7 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
             fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
             fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
@@ -19620,6 +19652,7 @@ class KotlinIntrospectorTest {
     fun `should resolve class with extension on contravariant type parameter of multiple bounds of classes unrelated`() {
         // BoundedReceiverOpenPlain and Number are classes, neither of them a subclass of the other one, which no class extends both,
         // satisfying both bounds by Nothing, like for kotlinc, unlike CharSequence, an interface, which an open class can implement
+        // at language version 2.5, x.consumeComparable(), x.consumeSelfList(), x.consumeComparableCharSequence() compile, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverOpenPlainConsumer"
         ) sameAsKotlin """
@@ -19628,9 +19661,12 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test
             fun <T : U, U : CharSequence> BoundedReceiverConsumer<T>.consumeBoundedByTypeParameter()
             fun <T : CharSequence> BoundedReceiverConsumer<T>.consumeCharSequence()
+            fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparable()
+            fun <T> BoundedReceiverConsumer<T>.consumeComparableCharSequence() where T : Comparable<T>, T : CharSequence
             fun <T> BoundedReceiverConsumer<T>.consumeComparableNumber() where T : Comparable<T>, T : Number
             fun <T : Comparable<T>> BoundedReceiverConsumer<T>.consumeComparableOf(value: T)
             fun <E, T : List<E>> BoundedReceiverConsumer<T>.consumeElementsOf(element: E)
+            fun <T : List<T>> BoundedReceiverConsumer<T>.consumeSelfList()
         """.trimIndent()
     }
 
@@ -19639,12 +19675,14 @@ class KotlinIntrospectorTest {
         // T is inferred as String, the intersection of String and CharSequence, a Comparable<String>,
         // while A bounding B is inferred as CharSequence, no Comparable<CharSequence>,
         // unless it is fixed after B, as String, like A bounding B, and C, which is inferred as String then
+        // at language version 2.5, x.biConsumeBounded() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverStringBiConsumer"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverStringBiConsumer [page 1/1]
             class BoundedReceiverStringBiConsumer : BoundedReceiverBiConsumer<String, CharSequence>
             // from com.xemantic.kotlin.introspection.test
+            fun <A : Comparable<A>, B : A> BoundedReceiverBiConsumer<B, A>.biConsumeBounded()
             fun <T : Comparable<T>> BoundedReceiverBiConsumer<T, T>.biConsumeComparable()
             fun <A : Comparable<A>, B : A, C : A> BoundedReceiverBiConsumer<B, C>.biConsumeUnder()
         """.trimIndent()
@@ -19671,11 +19709,15 @@ class KotlinIntrospectorTest {
         // T is inferred as List<String>, the intersection of List<String> and Collection<String>, no Comparable<List<String>>,
         // and A bounding B as Collection<String>, no Comparable<Collection<String>>,
         // also A bounding both B and C, fixed after B as List<String>, like by kotlinc
+        // at language version 2.5, x.biConsumeBounded(), x.biConsumeComparable() compile, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverListCollectionBiConsumer"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverListCollectionBiConsumer [page 1/1]
             class BoundedReceiverListCollectionBiConsumer : BoundedReceiverBiConsumer<List<String>, Collection<String>>
+            // from com.xemantic.kotlin.introspection.test
+            fun <A : Comparable<A>, B : A> BoundedReceiverBiConsumer<B, A>.biConsumeBounded()
+            fun <T : Comparable<T>> BoundedReceiverBiConsumer<T, T>.biConsumeComparable()
         """.trimIndent()
     }
 
@@ -19684,6 +19726,7 @@ class KotlinIntrospectorTest {
         // B is a subtype of the final BoundedReceiverPlain, and of A : Comparable<A>, inferred as Nothing,
         // which kotlinc accepts, although A is inferred as Any, while T is inferred as BoundedReceiverPlain, no Comparable,
         // and so is A of biConsumeUnder, fixed after B, C inferred as Nothing, the intersection of Any, of A, and of Comparable<A>
+        // at language version 2.5, x.biConsumeComparable() compiles, while x.biConsumeUnder() fails, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverPlainAnyBiConsumer"
         ) sameAsKotlin """
@@ -19691,7 +19734,7 @@ class KotlinIntrospectorTest {
             class BoundedReceiverPlainAnyBiConsumer : BoundedReceiverBiConsumer<BoundedReceiverPlain, Any>
             // from com.xemantic.kotlin.introspection.test
             fun <A : Comparable<A>, B : A> BoundedReceiverBiConsumer<B, A>.biConsumeBounded()
-            fun <A : Comparable<A>, B : A, C : A> BoundedReceiverBiConsumer<B, C>.biConsumeUnder()
+            fun <T : Comparable<T>> BoundedReceiverBiConsumer<T, T>.biConsumeComparable()
         """.trimIndent()
     }
 
@@ -19717,12 +19760,14 @@ class KotlinIntrospectorTest {
         // and U, which only the bound of T constrains, by its bound, Comparable<T>,
         // while A, bounding B and C, is inferred as String, of B declared first, fixed first, but as CharSequence,
         // no Comparable<CharSequence>, of C declared first, like by kotlinc
+        // at language version 2.5, x.sinkBounded() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverStringCharSequencePairSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverStringCharSequencePairSink [page 1/1]
             class BoundedReceiverStringCharSequencePairSink : BoundedReceiverPairSink<String, CharSequence>
             // from com.xemantic.kotlin.introspection.test
+            fun <A : Comparable<A>, B : A> BoundedReceiverPairSink<B, A>.sinkBounded()
             fun <U, T : List<U>> BoundedReceiverPairSink<T, U>.sinkListOf()
             fun <T : Comparable<U>, U : Comparable<T>> BoundedReceiverPairSink<T, Nothing>.sinkMutuallyComparable()
             fun <B : A, C : A, A : Comparable<A>> BoundedReceiverPairSink<B, C>.sinkUnderLast()
@@ -19731,13 +19776,14 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve class with extensions on type parameter bounded by type of another one inferred as intersection`() {
-        // T of T : List<U> is inferred as CharSequence & List<Int>, and A, bounding B and C, as CharSequence,
-        // or Int, both making the other one Nothing, which kotlinc accepts
+        // T of T : List<U> is inferred as CharSequence & List<Int>, and A, bounding B and C, as Int, making B Nothing,
+        // while A of sinkUnderLast, inferred as CharSequence, which is no Comparable<CharSequence>,
+        // is an error of kotlinc 2.5 next to the empty intersection too (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverCharSequenceIntPairSink"
         ) should {
             have("fun <U, T : List<U>> BoundedReceiverPairSink<T, U>.sinkListOf()" in lines())
-            have("fun <B : A, C : A, A : Comparable<A>> BoundedReceiverPairSink<B, C>.sinkUnderLast()" in lines())
+            have("fun <B : A, C : A, A : Comparable<A>> BoundedReceiverPairSink<B, C>.sinkUnderLast()" !in lines())
             have("fun <C : A, B : A, A : Comparable<A>> BoundedReceiverPairSink<B, C>.sinkUnderLastMirrored()" in lines())
             have("fun <A : Comparable<A>, B : A> BoundedReceiverPairSink<B, A>.sinkBounded()" in lines())
         }
@@ -19835,12 +19881,13 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve class with extension on type parameter bounding multiple ones declared after one of them`() {
-        // A bounds both B and C, fixed after B, declared before it, like by kotlinc, which accepts the call
+    fun `should resolve class without extension on type parameter bounding multiple ones declared after one of them`() {
+        // A bounds both B and C, fixed after B, declared before it, like by kotlinc, as Comparable<String>, no Comparable<Comparable<String>>,
+        // an error of kotlinc 2.5 next to the empty intersection of C too (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverComparableIntAnyTripleSink"
         ) should {
-            have("fun <B : A, A : Comparable<A>, C : A> BoundedReceiverTripleSink<B, C, A>.tripleUnderMiddle()" in lines())
+            have("fun <B : A, A : Comparable<A>, C : A> BoundedReceiverTripleSink<B, C, A>.tripleUnderMiddle()" !in lines())
         }
     }
 
@@ -19860,6 +19907,7 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extension on type parameter bounding multiple ones declared first`() {
         // A, declared first, is fixed first, as Any of its own position, no Comparable<Any>, like by kotlinc,
         // while declared after B, or bounding it through a chain, it is fixed after B, as String
+        // at language version 2.5, x.tripleFanFirst() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverStringStringAnyTripleSink"
         ) sameAsKotlin """
@@ -19868,6 +19916,7 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test
             fun <C : B, B : A, A : Comparable<A>> InferredReceiverTripleSink<A, B, C>.tripleChain()
             fun <A : Comparable<A>, T : Comparable<B>, B : A> InferredReceiverTripleSink<T, A, B>.tripleComparableOfLater()
+            fun <A : Comparable<A>, B : A, C : A> InferredReceiverTripleSink<B, C, A>.tripleFanFirst()
             fun <B : A, A : Comparable<A>, C : A> InferredReceiverTripleSink<B, C, A>.tripleFanMiddle()
         """.trimIndent()
     }
@@ -19875,11 +19924,15 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve class without extensions on type parameter bounding multiple ones inferred as unsatisfying type`() {
         // A is inferred as CharSequence, no Comparable<CharSequence>, whatever the order kotlinc fixes the type parameters in
+        // at language version 2.5, x.tripleFanFirst(), x.tripleComparableOfLater() compile, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverCharSequenceTripleSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InferredReceiverCharSequenceTripleSink [page 1/1]
             class InferredReceiverCharSequenceTripleSink : InferredReceiverTripleSink<CharSequence, CharSequence, CharSequence>
+            // from com.xemantic.kotlin.introspection.test
+            fun <A : Comparable<A>, T : Comparable<B>, B : A> InferredReceiverTripleSink<T, A, B>.tripleComparableOfLater()
+            fun <A : Comparable<A>, B : A, C : A> InferredReceiverTripleSink<B, C, A>.tripleFanFirst()
         """.trimIndent()
     }
 
@@ -20047,12 +20100,14 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve class with extension on mutually bounded type parameters for nullable Nothing`() {
-        // which kotlinc accepts without a warning
+    fun `should resolve class without extension on mutually bounded type parameters for nullable Nothing`() {
+        // kotlinc 2.5 infers T as Any, no List<Nothing>, not taking the type of U into the constraints of T,
+        // with no second-kind incorporation (#486), while U of biSinkUnderBoundedLast, fixed as Nothing?, makes T Nothing? too
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverAnyNullableNothingBiSink"
         ) should {
-            have("fun <T : List<U>, U : List<T>> InferredReceiverBiSink<T, U>.biSinkMutualLists()" in lines())
+            have("fun <T : List<U>, U : List<T>> InferredReceiverBiSink<T, U>.biSinkMutualLists()" !in lines())
+            have("fun <T : Comparable<T>, U : T, W : U> InferredReceiverBiSink<U, U>.biSinkUnderBoundedLast()" in lines())
         }
     }
 
@@ -20077,12 +20132,12 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve class with extension on mutually bounded type parameters for nullable Nothing type arguments`() {
-        // which kotlinc accepts without a warning
+    fun `should resolve class without extension on mutually bounded type parameters for nullable Nothing type arguments`() {
+        // kotlinc 2.5 infers U as Nothing?, no List<List<Nothing?>>, with no second-kind incorporation (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverNullableNothingListsBiSink"
         ) should {
-            have("fun <T : List<U>, U : List<T>> InferredReceiverBiSink<T, U>.biSinkMutualLists()" in lines())
+            have("fun <T : List<U>, U : List<T>> InferredReceiverBiSink<T, U>.biSinkMutualLists()" !in lines())
         }
     }
 
@@ -20112,24 +20167,24 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve class without extension of violated recursive bound next to type parameter given explicitly`() {
-        // W is given explicitly, which makes String, no Map<String, String>, an error, unlike when all the type parameters are inferred
+    fun `should resolve class with extension of recursive bound next to type parameter given explicitly`() {
+        // x.biSinkExplicit<String, _, _>() compiles with kotlinc 2.5, which fixes T, of upper types no Map<T, V>, by its self type (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverStringStringBiSink"
         ) should {
-            have("fun <W, V, T : Map<T, V>> InferredReceiverBiSink<V, T>.biSinkExplicit()" !in lines())
+            have("fun <W, V, T : Map<T, V>> InferredReceiverBiSink<V, T>.biSinkExplicit()" in lines())
         }
     }
 
     @Test
-    fun `should resolve class without extension of inferred type violating bound next to type parameter given explicitly`() {
-        // x.biSinkComparableExplicit<_, _, String>() infers T as CharSequence, which kotlinc checks against Comparable<CharSequence>,
-        // while T of biSinkSameListExplicit, inferred as CharSequence & Int, an intersection, is not checked against List<U>
+    fun `should resolve class without extension of inferred intersection violating bound next to type parameter given explicitly`() {
+        // x.biSinkComparableExplicit<_, _, String>() compiles with kotlinc 2.5, T fixed by its self type,
+        // while T of biSinkSameListExplicit, inferred as CharSequence & Int, an intersection, is no List<U>, an error (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredReceiverCharSequenceIntBiSink"
         ) should {
-            have("fun <T : Comparable<T>, U : T, W> InferredReceiverBiSink<T, U>.biSinkComparableExplicit()" !in lines())
-            have("fun <T : List<U>, U : T, W> InferredReceiverBiSink<T, T>.biSinkSameListExplicit()" in lines())
+            have("fun <T : Comparable<T>, U : T, W> InferredReceiverBiSink<T, U>.biSinkComparableExplicit()" in lines())
+            have("fun <T : List<U>, U : T, W> InferredReceiverBiSink<T, T>.biSinkSameListExplicit()" !in lines())
         }
     }
 
@@ -20177,22 +20232,22 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve function type class with extension on type parameter bounded by function type of bounded one`() {
-        // kotlinc infers T as (() -> Unit) & (() -> CharSequence)
+    fun `should resolve function type class without extension on type parameter bounded by function type of bounded one`() {
+        // kotlinc infers T as (() -> Unit) & (() -> CharSequence), and U as Unit, no CharSequence, an error of kotlinc 2.5 (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredFunctionSupplierSink"
         ) should {
-            have("fun <T : () -> U, U : CharSequence> InferredFunctionSink<T>.sinkOfSupplier()" in lines())
+            have("fun <T : () -> U, U : CharSequence> InferredFunctionSink<T>.sinkOfSupplier()" !in lines())
         }
     }
 
     @Test
-    fun `should resolve class with extension on type parameter bounded by function type of bounded one`() {
-        // kotlinc infers T as String & (() -> CharSequence), only warning about the final class next to the function type
+    fun `should resolve class without extension on type parameter bounded by function type of bounded one`() {
+        // kotlinc infers T as String, no () -> U, and cannot infer U, the violated bound an error of kotlinc 2.5 (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredFunctionStringSink"
         ) should {
-            have("fun <T : () -> U, U : CharSequence> InferredFunctionSink<T>.sinkOfSupplier()" in lines())
+            have("fun <T : () -> U, U : CharSequence> InferredFunctionSink<T>.sinkOfSupplier()" !in lines())
         }
     }
 
@@ -20230,12 +20285,13 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve function type class with extension inferring intersection of function types`() {
-        // kotlinc infers S as (() -> () -> String) & (() -> CharSequence), and U as (() -> String) & CharSequence
+    fun `should resolve function type class without extension inferring intersection of function types`() {
+        // kotlinc infers S as (() -> () -> String) & (() -> CharSequence), and U as () -> String, no CharSequence,
+        // an error of kotlinc 2.5 (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredFunctionSupplierOfSupplierSink"
         ) should {
-            have("fun <S : T, T : () -> U, U : CharSequence> InferredFunctionSink<S>.sinkUnderSupplier()" in lines())
+            have("fun <S : T, T : () -> U, U : CharSequence> InferredFunctionSink<S>.sinkUnderSupplier()" !in lines())
         }
     }
 
@@ -20273,6 +20329,7 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve class without extension inferring intersection of class comparable to what is comparable to it`() {
         // kotlinc fails on x.deepSinkOfComparable() with: Arguments depth is too high
+        // at language version 2.5, x.deepSinkOfComparable() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.deep.DeepStringSink"
         ) sameAsKotlin """
@@ -20282,6 +20339,7 @@ class KotlinIntrospectorTest {
             fun <T> T.deepAny()
             fun <T> DeepSink<T, T>.deepSinkOfAny()
             fun <T : CharSequence> DeepSink<T, T>.deepSinkOfChars()
+            fun <T : Comparable<T>> DeepSink<T, T>.deepSinkOfComparable()
         """.trimIndent()
     }
 
@@ -20534,14 +20592,13 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve class with extension of type parameter given explicitly next to function type bound`() {
         // x.biSinkOfSupplierGiven<_, _, String>() compiles, T inferred as String & (() -> CharSequence)
+        // at language version 2.5, x.biSinkOfSupplierGiven<_, _, String>(), x.biSinkOfListOfBounded() fail, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenFunctionStringBiSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenFunctionStringBiSink [page 1/1]
             class GivenFunctionStringBiSink : GivenFunctionBiSink<String, String>
             // from com.xemantic.kotlin.introspection.test
-            fun <T : List<U>, U : T> GivenFunctionBiSink<T, U>.biSinkOfListOfBounded()
-            fun <T : () -> U, U : CharSequence, W> GivenFunctionBiSink<T, T>.biSinkOfSupplierGiven()
             fun <A : Comparable<A>, B : A, W> GivenFunctionBiSink<B, A>.biSinkUnderComparableGiven()
         """.trimIndent()
     }
@@ -20549,6 +20606,7 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve function type class without extension inferring comparable next to type parameter given explicitly`() {
         // a function type is no Comparable, whatever W is given as, nor a List<U> of U : T
+        // at language version 2.5, x.biSinkUnderComparableGiven<_, _, String>() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenFunctionSupplierBiSink"
         ) sameAsKotlin """
@@ -20556,6 +20614,7 @@ class KotlinIntrospectorTest {
             class GivenFunctionSupplierBiSink : GivenFunctionBiSink<() -> String, () -> String>
             // from com.xemantic.kotlin.introspection.test
             fun <T : () -> U, U : CharSequence, W> GivenFunctionBiSink<T, T>.biSinkOfSupplierGiven()
+            fun <A : Comparable<A>, B : A, W> GivenFunctionBiSink<B, A>.biSinkUnderComparableGiven()
         """.trimIndent()
     }
 
@@ -20563,13 +20622,14 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extension inferring type parameter as intersection which is no subtype of its bound`() {
         // U is inferred as List<String> & List<List<String>>, which is no List<U>: kotlinc reports
         // inferred type is 'String & List<String>', but 'List<List<String>>' was expected
+        // at language version 2.5, x.biSinkUnderComparableGiven<_, _, String>() compiles, while x.biSinkOfSupplierGiven<_, _, String>() fails, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenFunctionListBiSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenFunctionListBiSink [page 1/1]
             class GivenFunctionListBiSink : GivenFunctionBiSink<List<String>, Any>
             // from com.xemantic.kotlin.introspection.test
-            fun <T : () -> U, U : CharSequence, W> GivenFunctionBiSink<T, T>.biSinkOfSupplierGiven()
+            fun <A : Comparable<A>, B : A, W> GivenFunctionBiSink<B, A>.biSinkUnderComparableGiven()
         """.trimIndent()
     }
 
@@ -20644,11 +20704,14 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve suspend function type class without extension on type parameter under recursively bounded one`() {
         // A is told only by the bound of B, and a suspend function type is no Comparable
+        // at language version 2.5, x.sinkOfSelfList() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenFunctionSuspendRunSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenFunctionSuspendRunSink [page 1/1]
             class GivenFunctionSuspendRunSink : GivenFunctionSink<suspend () -> Unit>
+            // from com.xemantic.kotlin.introspection.test
+            fun <A : List<A>> GivenFunctionSink<A>.sinkOfSelfList()
         """.trimIndent()
     }
 
@@ -20697,12 +20760,14 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve suspend function type class with extension of type parameter given explicitly next to suspend function type bound`() {
         // x.biSinkOfSuspendSupplierGiven<_, _, String>() compiles, U inferred as String, a CharSequence
+        // at language version 2.5, x.biSinkOfSelfList() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenSuspendSupplierBiSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenSuspendSupplierBiSink [page 1/1]
             class GivenSuspendSupplierBiSink : GivenBiSink<suspend () -> String, Comparable<String>>
             // from com.xemantic.kotlin.introspection.test
+            fun <T : List<T>> GivenBiSink<T, T>.biSinkOfSelfList()
             fun <T : suspend () -> U, U : CharSequence, W> GivenBiSink<T, U>.biSinkOfSuspendSupplierGiven()
         """.trimIndent()
     }
@@ -20711,12 +20776,14 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extension inferring self bounded type parameter from function type and deeply recursive class`() {
         // kotlinc: inferred type is 'List<NestedSelfList> & () -> Unit & NestedSelfList', but 'List<() -> Unit>' was expected,
         // for W of W : B inferred as well, see #343
+        // at language version 2.5, x.biSinkOfSelfList() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenNestedSelfListBiSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenNestedSelfListBiSink [page 1/1]
             class GivenNestedSelfListBiSink : GivenBiSink<() -> Unit, NestedSelfList>
             // from com.xemantic.kotlin.introspection.test
+            fun <T : List<T>> GivenBiSink<T, T>.biSinkOfSelfList()
             fun <T : suspend () -> U, U : CharSequence, W> GivenBiSink<T, U>.biSinkOfSuspendSupplierGiven()
         """.trimIndent()
     }
@@ -20726,12 +20793,14 @@ class KotlinIntrospectorTest {
         // kotlinc: inferred type is 'String & List<String>', but 'List<List<String>>' was expected,
         // W of W : B being inferred as well, see #343, while x.biSinkOfListUnderGiven<_, _, Nothing>() compiles,
         // which Nothing does not count for
+        // at language version 2.5, x.biSinkOfSelfList() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenListBiSink"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.GivenListBiSink [page 1/1]
             class GivenListBiSink : GivenBiSink<List<String>, Any>
             // from com.xemantic.kotlin.introspection.test
+            fun <T : List<T>> GivenBiSink<T, T>.biSinkOfSelfList()
             fun <T : suspend () -> U, U : CharSequence, W> GivenBiSink<T, U>.biSinkOfSuspendSupplierGiven()
         """.trimIndent()
     }
@@ -20828,12 +20897,13 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve class of function type supertype without extension of reified type parameter under inferred one`() {
         // kotlinc: inferred type is 'Any', but 'Comparable<Any>' was expected, W of W : B being inferred as well, see #343,
-        // while x.reifiedSinkOfFunctionUnder<_, _, String>() compiles
+        // while x.reifiedSinkOfFunctionUnder<_, _, String>() compiles,
+        // and x.reifiedSinkOfFunctionUnderComparable() compiles with kotlinc 2.5, B fixed by its self type (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.GivenReifiedTaskAnyBiSink"
         ) should {
             have(lines().none { ".reifiedSinkOfFunctionUnder()" in it })
-            have(lines().none { ".reifiedSinkOfFunctionUnderComparable()" in it })
+            have(lines().any { ".reifiedSinkOfFunctionUnderComparable()" in it })
         }
     }
 
@@ -20851,12 +20921,12 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should resolve function type class with extension on type parameter under one bounded by function type of bounded one`() {
-        // x.sinkUnderSupplier() compiles, T inferred as (() -> Unit) & (() -> CharSequence), a () -> U of their return types intersected
+    fun `should resolve function type class without extension on type parameter under one bounded by function type of bounded one`() {
+        // T inferred as (() -> Unit) & (() -> CharSequence), and U as Unit, no CharSequence, an error of kotlinc 2.5 (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.InferredFunctionSupplierSink"
         ) should {
-            have("fun <S : T, T : () -> U, U : CharSequence> InferredFunctionSink<S>.sinkUnderSupplier()" in lines())
+            have("fun <S : T, T : () -> U, U : CharSequence> InferredFunctionSink<S>.sinkUnderSupplier()" !in lines())
         }
     }
 
@@ -20979,11 +21049,14 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extensions on contravariant type parameter told only by return type`() {
         // a call without an expected type tells nothing of T, inferred as Any, which is no Comparable<Any>,
         // nor can kotlinc infer T of List<T> from Any
+        // at language version 2.5, x.takeComparable() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverAnyTaker"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.BoundedReceiverAnyTaker [page 1/1]
             class BoundedReceiverAnyTaker : BoundedReceiverTaker<Any>
+            // from com.xemantic.kotlin.introspection.test
+            fun <T : Comparable<T>> BoundedReceiverTaker<T>.takeComparable(): T?
         """.trimIndent()
     }
 
@@ -20991,6 +21064,7 @@ class KotlinIntrospectorTest {
     fun `should resolve class with extension on contravariant type parameter told by receiver`() {
         // T of List<T> is inferred as String from List<String>, while List<String> is no Comparable<List<String>>,
         // nor a Comparable<Comparable<List<String>>>, of U fixed as Comparable<T>
+        // at language version 2.5, x.takeComparable() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverStringListTaker"
         ) sameAsKotlin """
@@ -20998,6 +21072,7 @@ class KotlinIntrospectorTest {
             class BoundedReceiverStringListTaker : BoundedReceiverTaker<List<String>>
             // from com.xemantic.kotlin.introspection.test
             val <T> BoundedReceiverTaker<List<T>>.firstTaken: T?
+            fun <T : Comparable<T>> BoundedReceiverTaker<T>.takeComparable(): T?
             fun <T> BoundedReceiverTaker<List<T>>.takeFirst(): T?
         """.trimIndent()
     }
@@ -21044,6 +21119,7 @@ class KotlinIntrospectorTest {
     fun `should resolve class without extension on covariant type parameter of nullable recursive bound for nullable Nothing`() {
         // T : Comparable<T>? is inferred by kotlinc as Comparable<Nothing?>? from Nothing?, no Comparable<Comparable<Nothing?>?>?,
         // while Nothing? is neither a List<T>, nor a List<E>
+        // at language version 2.5, x.produceNullableComparable() compiles, see CallInference (#486)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.BoundedReceiverNullableNothingProducer"
         ) sameAsKotlin """
@@ -21051,6 +21127,7 @@ class KotlinIntrospectorTest {
             class BoundedReceiverNullableNothingProducer : BoundedReceiverProducer<Nothing?>
             // from com.xemantic.kotlin.introspection.test
             fun <T> BoundedReceiverProducer<T>.produce()
+            fun <T : Comparable<T>?> BoundedReceiverProducer<T>.produceNullableComparable()
         """.trimIndent()
     }
 

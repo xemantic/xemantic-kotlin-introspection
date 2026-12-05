@@ -127,26 +127,20 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   so the entry shadowing the `entries` property can be neither probed, nor compiled as a fixture.
 
 - `CallInference` models the constraint system of K2 after the compiler sources
-  (`VariableReadinessCalculator`, `ConstraintIncorporator`, `ResultTypeResolver`, `NewCommonSuperTypeCalculator`, tag `v2.4.21`),
+  (`VariableReadinessCalculator`, `ConstraintIncorporator`, `ResultTypeResolver`, `NewCommonSuperTypeCalculator`, tag `v2.5.0`),
   not after probes: the rules of the order the type parameters are fixed in, derived from probes, regressed in every round (#268, #292).
   Change it only against a sweep of extension shapes × receivers judged by kotlinc, comparing the listings before and after.
-  It models language version 2.4: kotlinc 2.5.0 judges as 2.4.21 with `-language-version 2.4`, but not at its default 2.5,
-  where `EliminateSecondKindIncorporation` and `DontIgnoreUpperBoundViolatedOnImplicitArguments` (tag `v2.5.0`) change verdicts:
-  a type parameter fixed by its upper types violating a self-referring bound is inferred with a captured self type,
-  so `fun <T : Comparable<T>> Consumer<T>.f()` compiles on a `Consumer<List<String>>` of `Consumer<in T>`,
-  while a violated bound of an inferred type parameter is an error, like of `<A : Comparable<A>, B : A, C : A> BiConsumer<B, C>`
-  on a `BiConsumer<Plain, Any>` — not modelled yet.
+  It models language version 2.5, the default of kotlinc 2.5.0, which judges some calls unlike `-language-version 2.4` (#486):
+  with no second-kind incorporation (`EliminateSecondKindIncorporation`), a type parameter whose upper types cannot satisfy a self-referring bound
+  is fixed as `Nothing`, through a captured self type (`DontIgnoreUpperBoundViolatedOnImplicitArguments`),
+  so `fun <T : Comparable<T>> Consumer<T>.f()` compiles on a `Consumer<List<String>>` of `Consumer<in T>` —
+  judge a sweep at the default language version, never with `-language-version 2.4`.
 
-- kotlinc reports a violated bound of an inferred type parameter only as a warning,
-  when a type parameter of the same call is inferred as an empty intersection, like `Int & String`, itself only a warning —
-  so `x.ext()` compiles with `A` inferred as `Any` for `A : Comparable<A>`.
-  A probe compiled with `-nowarn` does not tell the two apart.
-  This, and the next three entries, hold for kotlinc 2.4.21, and 2.5.0 with `-language-version 2.4`, see the `CallInference` entry for 2.5:
-  there `fun <V, T : Map<T, V>> BiSink<V, T>.f()` on a `BiSink<String, String>` compiles with no warning.
-
-- With a type argument given explicitly, like `x.ext<_, Nothing, _>()`, kotlinc reports the violated bound of an inferred type parameter
-  as an error also next to an empty intersection, unlike when all of them are inferred, see `CallInference` —
-  at language version 2.5, `x.g<Int, _, _>()` of `fun <W, V, T : Map<T, V>> BiSink<V, T>.g()` compiles on a `BiSink<String, String>`.
+- kotlinc 2.5.0 reports a violated bound of an inferred type parameter as an error (KTLC-287), also next to an empty intersection, like `Int & String`,
+  itself only a warning, while language version 2.4 reported it only as a warning there, unless a type argument was given explicitly:
+  `x.f()` of `fun <A : Comparable<A>, B : A, C : A> BiConsumer<B, C>.f()` fails on a `BiConsumer<Plain, Any>`, but compiles on a `BiConsumer<Int, String>`,
+  and so of a type inferred as an intersection, like `CharSequence & Int` of `T : List<U>`, see `satisfiesBoundsAsTypeArguments`.
+  A probe compiled with `-nowarn` does not tell an empty intersection from a call of no warning.
 
 - When judging a sweep by calls with explicit type arguments, give explicitly only what the README convention takes as given:
   a `W` of `W : U`, or an `E` of `T : List<E>`, is judged by `x.ext()` alone (#343),
@@ -157,7 +151,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 
 - A plain `x.ext()` rejected by kotlinc does not tell that the extension cannot be called:
   a type parameter which neither the receiver nor a bound refers to, like `U` of `fun <T : Comparable<T>?, U : T> Ct<T & Any>.ext()`,
-  given explicitly, changes what the ones its bound refers to are inferred as — `x.ext()` fails on a `Ct<String>` with `inferred type is 'String?'`, while `x.ext<_, String>()` compiles.
+  given explicitly, changes what the ones its bound refers to are inferred as — at language version 2.4 `x.ext()` fails on a `Ct<String>` with `inferred type is 'String?'`, while `x.ext<_, String>()` compiles.
   A probe judging an extension not callable must give such type parameters explicitly too, with declarable types, but not the ones the receiver refers to —
   so #334 lists this platform-type shape, `x.ext<_, String>()` on a `TypedJavaStringSink`, as the `W` of `W : U` above is inferred (#423).
   At language version 2.5, a contravariant `Ct<in T>` of `Ct<String>` compiles `x.ext()` itself, also without `U`.

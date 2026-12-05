@@ -830,10 +830,10 @@ com.example.AnnotationTestClass
   keep 2.4.21 there for the listings to stay right,
   like by `implementation("org.jetbrains.kotlin:kotlin-reflect") { version { strictly("2.4.21") } }`,
   which downgrades also the `kotlin-reflect` another library requires, so that a library needing 2.5 may break.
-* Which extensions a class lists as callable on it is judged after the rules of the type inference of Kotlin language version 2.4:
-  Kotlin 2.5 at its default language version 2.5 infers some calls differently,
-  accepting some extensions of a self-referring bound, like `fun <T : Comparable<T>> Consumer<T>.f()` of a declared `interface Consumer<in T>` on a `Consumer<List<String>>`,
-  which the listing leaves out, and rejecting a few it lists.
+* Which extensions a class lists as callable on it is judged after the rules of the type inference of Kotlin language version 2.5, the default of Kotlin 2.5:
+  a build compiling with `-language-version 2.4`, or with Kotlin 2.4, infers some calls differently,
+  rejecting some extensions of a self-referring bound which the listing shows, like `fun <T : Comparable<T>> Consumer<T>.f()` of a declared `interface Consumer<in T>` on a `Consumer<List<String>>`,
+  and accepting a few the listing leaves out.
 
 ## License
 

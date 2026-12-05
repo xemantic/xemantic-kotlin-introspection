@@ -1495,15 +1495,14 @@ fun <T, U : T> InferredReceiverTriple<T, U, U>.tripleUnder() {}
 
 class InferredReceiverNullableNothingTriple : InferredReceiverTriple<Nothing?, CharSequence, Comparable<String>>
 
-// a type parameter which has to be given explicitly, like W, makes the violated bound of an inferred one an error,
-// like String, no Map<String, String>, of T, which is only a warning when all of them are inferred
+// a type parameter which has to be given explicitly, like W, next to an inferred one of upper types violating a self-referring bound,
+// like String, no Map<String, String>, of T, which kotlinc 2.5 fixes by its self type, as Nothing (#486)
 fun <W, V, T : Map<T, V>> InferredReceiverBiSink<V, T>.biSinkExplicit() {}
 
 class InferredReceiverStringStringBiSink : InferredReceiverBiSink<String, String>
 
-// a type parameter given explicitly, like W of x.f<_, _, String>(), makes kotlinc check the types inferred for the other ones
-// against their bounds, see #319, like CharSequence, inferred for T, no Comparable<CharSequence>,
-// but not a type inferred as an intersection, like CharSequence & Int, for T of T : List<U>
+// kotlinc checks the types inferred for the type parameters against their bounds, see #319, also next to one given explicitly,
+// like W of x.f<_, _, String>(), and a type inferred as an intersection, like CharSequence & Int, no List<U>, for T of T : List<U> (#486)
 fun <T : Comparable<T>, U : T, W> InferredReceiverBiSink<T, U>.biSinkComparableExplicit() {}
 
 fun <T : List<U>, U : T, W> InferredReceiverBiSink<T, T>.biSinkSameListExplicit() {}
@@ -1543,7 +1542,8 @@ class InferredReceiverFunctionCharSequenceBiSink : InferredReceiverBiSink<() -> 
 
 // a function type next to a type parameter which only a bound tells, like A of B : A, or U of T : () -> U, see #343,
 // is inferred like kotlinc does: no Comparable, nor String, while T is inferred as the intersection of its upper bounds,
-// like (() -> Unit) & (() -> CharSequence), or String & (() -> CharSequence), which kotlinc only warns about
+// like (() -> Unit) & (() -> CharSequence), or String & (() -> CharSequence), whose violated bound kotlinc rejects,
+// while only warning about the empty intersection itself
 interface InferredFunctionSink<in T>
 
 fun <A : Comparable<A>, B : A> InferredFunctionSink<B>.sinkUnderComparable() {}
@@ -1587,8 +1587,9 @@ fun <T> NestedSelfComparableSource<T>.anyComparable() {}
 class NestedSelfComparableHolder : NestedSelfComparableSource<NestedSelfComparable>
 
 // a type parameter nothing refers to, like W, is given explicitly, see #343, also next to a function type,
-// where the other ones are inferred like kotlinc does, as x.biSinkOfSupplierGiven<_, _, String>() compiles on any class,
-// T inferred as the intersection of its upper bounds, like String & (() -> CharSequence), while a function type is no Comparable,
+// where the other ones are inferred like kotlinc does, T inferred as the intersection of its upper bounds,
+// like String & (() -> CharSequence), whose violated bound is an error of language version 2.5 (KTLC-287),
+// while A : Comparable<A> of upper types no Comparable, like a function type, is inferred as Nothing,
 // and U of T : List<U>, U : T, inferred as List<String> & List<List<String>> for List<String>, is no List<U>
 interface GivenFunctionBiSink<in A, in B>
 
