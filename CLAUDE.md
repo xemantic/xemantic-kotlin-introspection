@@ -225,6 +225,15 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 
 - A probe declaring a type of both `CharSequence` and a `Collection`, like `interface Y : L, Set<Y>, CharSequence`, fails with `must override 'isEmpty'`,
   as `isEmpty()` is a member of both — declare it, `{ override fun isEmpty(): Boolean }`, or the sweep judges the row as rejected (#411).
+  Likewise a type of both a `List` and a `Set`, like `interface W : MutableList<Any>, Set<Any>`, or `abstract class W : ArrayList<Any>(), Set<Any>`,
+  must override `spliterator` (#464).
+
+- A not-nullable type argument a Java class passes on to its supertypes is of either nullability for the consistency of the supertypes of a declared class,
+  while a nullable one stays nullable, see `exactnessOf` —
+  so a witness sweep of such bounds needs declared classes, not only the bound itself (#464).
+
+- A raw Java supertype does not make a type of any type arguments: `interface JRawBx extends Bx {}` is no `Bx<String>` for kotlinc,
+  so an erased type argument is still taken exactly when telling the types only `Nothing` satisfies, see `exactnessOf` (#464).
 
 - kotlinc running out of memory on a large probe file, like 39000 lines, prints `exception: java.lang.OutOfMemoryError` and no `error:` line,
   so a judge taking the probes with no error as compiling takes all of them — keep the batches to a few thousand probes, and stop on `exception:`.

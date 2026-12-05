@@ -16654,6 +16654,88 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve producer of mutable list of Any without extensions callable only with Nothing`() {
+        // a MutableList<Any> takes Any as the type argument of its supertypes, like of Collection<Any>, which is no String, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.AnyMutableListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".anyListsAsStringSets()" in it })
+            have(lines().none { ".anyListsAsTextLists()" in it })
+            have(lines().none { ".anyListsAsStringMutableLists()" in it })
+            have(lines().none { ".anyListsAsNullableConsumers()" in it })
+            have(lines().none { ".anyListsAsStringArrayLists()" in it })
+            have(lines().none { ".anyListsAsNullableArrayLists()" in it })
+            have(lines().none { ".anyListsAsComparableMutableLists()" in it })
+            have(lines().any { ".anyListsAsAnyArrayLists()" in it })
+            have(lines().any { ".anyListsAsIntConsumers()" in it })
+            have(lines().any { ".anyListsAsAnyCollections()" in it })
+            have(lines().any { ".anyListsAsSets()" in it })
+            have(lines().any { ".notNullLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of nullable mutable list of Any without extension callable only with Nothing`() {
+        // V? is a Set<String>? only when V is a Set<String>, which only Nothing is of the MutableList<Any>, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.AnyMutableListNullableProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".anyListsAsNullableStringSets()" in it })
+            have(lines().any { ".anyListsAsNullableAnyCollections()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of array list of Any without extension callable only with Nothing`() {
+        // the Any a generic Java class passes on to its supertypes is of either nullability, Any!, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.AnyArrayListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".anyArrayListsAsStringSets()" in it })
+            have(lines().any { ".anyArrayListsAsNullableMutableLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of Kotlin list through Java class without extension callable only with Nothing`() {
+        // the Any passed on through java.util.AbstractList is of either nullability, so JavaBackedList<Any> is a MutableList<Any?>, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.AnyJavaBackedListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".anyArrayListsAsStringSets()" in it })
+            have(lines().any { ".anyArrayListsAsNullableMutableLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of array list of nullable Any without extension on lists of Any`() {
+        // the Any? a generic Java class passes on stays nullable, so only Nothing is also a List<Any>, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.NullableAnyArrayListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".nullableArrayListsAsAnyLists()" in it })
+            have(lines().any { ".anyLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of mutable list of nullable Int without extension on lists of not nullable type`() {
+        // a MutableList<Int?> is a List<Int?>, and Int? is no T : Any, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.NullableIntMutableListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".notNullLists()" in it })
+            have(lines().any { ".anyLists()" in it })
+        }
+    }
+
+    @Test
     fun `should resolve pair of list of Nothing with extension making list of Int a list of Nothing`() {
         // the MutableList<Nothing> of the class makes T Nothing, so V a List<Nothing>, which counts, see #427, #435
         resolver.resolve(
