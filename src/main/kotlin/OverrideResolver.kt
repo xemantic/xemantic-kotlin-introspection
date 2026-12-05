@@ -2760,6 +2760,11 @@ internal class OverrideResolver(
      * a JVM method of no member naming it, like one a bytecode tool adds, or the overload of a function whose descriptor is malformed,
      * leaves the relocation unconfirmed, and the classes are then told as if no `apartCandidates` were relocated alone, as before #380,
      * while the direct supertypes relocated apart from their packages still are.
+     * A class which only the static methods of the `@JvmStatic` functions of the companion object name is told relocated alone
+     * only when the relocation then explains every other JVM method too, see `explainsAll`,
+     * and when they name it where a signature of the companion object takes it, see `isExplainedWhereNaming`,
+     * while the classes a JVM package two packages are relocated to, like p/lib/ and p/ext/ to s/lib/, contains,
+     * are told one by one next to a class told relocated alone, see `mergedDependencies` of `toldRelocation`.
      * This is a fallback, not a rule telling how the class is relocated: the classpath tells no relocation which explains
      * every JVM method, and the class is still listed, by the relocation told without the classes relocated alone,
      * though the listing then might miss an override, or take one for a shrunk override, unexplained,
@@ -2925,7 +2930,15 @@ internal class OverrideResolver(
             isAnotherClass && transientFailures.count() == failureCount
         }.toList()
 
-        fun told(apartCandidates: List<Pair<String, String>>): OwnerRelocation {
+        val signatureSet = signatures.toHashSet()
+        val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloads() }
+        // whether every JVM method of the class, but for a compiler helper and a static one, is the one of a signature
+        fun Relocation?.explainsAll() = declared.orEmpty().asSequence().filter { !it.isCompilerHelper && !it.isStatic }
+            .map { it.name + it.descriptor }
+            .all { jvmMethod -> this?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures } }
+        fun OwnerRelocation.explainsAll() = relocation.explainsAll()
+
+        fun toldRelocation(apartCandidates: List<Pair<String, String>>): OwnerRelocation {
             val apartDependencies = apartCandidates + directApartDependencies
             val signatureDependencies = signatureClassNames.filterKeys { it !in subpackageNamed } - apartCandidates.map { it.first }.toSet()
             // nor is a class which a Kotlin supertype reached tells relocated from a package which the JVM methods of the class itself
@@ -3022,9 +3035,26 @@ internal class OverrideResolver(
                     else toldPackageOf(metadataPackage) ?: return@filter false
                 metadataPackage.isNotEmpty() && toldPackage != packageOf(jvmName) && packageOf(jvmName).isNotEmpty()
             }
-            val classes = (rootDependencies + splitDependencies.toList()).map { (metadataName, jvmName) ->
+            // a JVM package two packages are told relocated to, like p/lib/ and p/ext/ to s/lib/, which translates neither back,
+            // has the classes the JVM methods pair in it told one by one, like s/lib/Other of p/lib/Other next to s/lib/Event of p/ext/Event,
+            // when a class is told relocated alone, like p/lib/Event to p/lib/zz/Event, which the merged package would leave unexplained,
+            // and only when the relocation then explains every JVM method, see explainsAll,
+            // and no JVM method names a class of a package told relocated elsewhere, like p/ext/Event next to p/ext/ relocated to s/lib/,
+            // which might be another class relocated onto its name, like p/lib/Event, so that the JVM methods might be paired wrong
+            val mergedDependencies = if (apartCandidates.isEmpty() ||
+                declared.orEmpty().any { method ->
+                    methodClassNames(method.name + method.descriptor).any { packages[packageOf(it)].let { told -> told != null && told != packageOf(it) } }
+                }
+            ) emptyList() else {
+                val merged = packages.entries.groupBy({ it.value }, { it.key }).filterValues { it.size > 1 }.keys
+                dependencies.filter { (metadataName, jvmName) ->
+                    packageOf(jvmName) in merged && packages[packageOf(metadataName)] == packageOf(jvmName)
+                }.toList()
+            }
+            fun classesOf(dependencies: List<Pair<String, String>>) = dependencies.map { (metadataName, jvmName) ->
                 Relocation.topLevelClassOf(metadataName) to Relocation.topLevelClassOf(jvmName)
             }.uniquePairs()
+            val classes = classesOf(rootDependencies + splitDependencies.toList())
             // a supertype the class file does not tell is not looked up in a relocated package enclosing its own, where another class is,
             // but where the relocation of the owner alone tells, or guesses, like by its prefix, relocated class by class then,
             // or else by its metadata name, while the class declared there, which the class might inherit from otherwise,
@@ -3044,10 +3074,20 @@ internal class OverrideResolver(
             // nor does the relocation tell where the classes nested in such a supertype are, which the relocation of its package
             // only guesses, like s1/sub/Listener${'$'}Callback of lib/sub/Listener.Callback, inherited from the class declared there,
             // so that a Java class naming one by another name, like shaded/lib/sub/Listener${'$'}Callback, is taken by its word
-            val relocation = own?.withDependencies(
+            fun relocationOf(classes: Map<String, String>) = own?.withDependencies(
                 packages, notRelocated, classes + misplacedClasses, rootPackages, declaredTopLevelClasses, untoldOuters = notLocated
             ) ?: Relocation.ofDependencies(packages, notRelocated, classes, rootPackages, declaredTopLevelClasses, untoldOuters = notLocated)
+            val relocation = if (mergedDependencies.isEmpty()) relocationOf(classes) else {
+                relocationOf(classesOf(rootDependencies + splitDependencies.toList() + mergedDependencies)).takeIf { it.explainsAll() }
+                    ?: relocationOf(classes)
+            }
             return OwnerRelocation(relocation, classFile(declared), hasDependencies = true)
+        }
+
+        // each told once, as the steps below may ask for the same apartCandidates again, see toldApart
+        val toldRelocations = HashMap<List<Pair<String, String>>, OwnerRelocation>()
+        fun told(apartCandidates: List<Pair<String, String>>): OwnerRelocation = toldRelocations.getOrPut(apartCandidates) {
+            toldRelocation(apartCandidates)
         }
 
         if (apartCandidates.isEmpty()) return told(apartCandidates)
@@ -3058,12 +3098,24 @@ internal class OverrideResolver(
         // unless the relocation told so leaves a JVM method of the class unexplained, see explainsAll below
         val delegateClassNames = delegates.flatMapTo(HashSet()) { methodClassNames(it.name + it.descriptor) }
         val notDelegateNamed = apartCandidates.filter { it.second !in delegateClassNames }
-        val signatureSet = signatures.toHashSet()
-        val overloadSignatures by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.jvmOverloads() }
         val companion by lazy(LazyThreadSafetyMode.NONE) { owner.kmClass.companionObject?.let { declaration("${owner.name}.$it").kotlin } }
         val companionSignatures by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmSignatures().orEmpty().toHashSet() }
         val companionOverloads by lazy(LazyThreadSafetyMode.NONE) { companion?.jvmOverloads() }
-        fun toldApart(candidates: List<Pair<String, String>>): OwnerRelocation {
+        // a static method of a @JvmStatic function explains the classes relocated alone it names where they stand
+        // as in a signature of the companion object, of its name and arity, while a class of another position is not told,
+        // like p/lib/sub/Event of a(Ls/lib/sub/Event;Lp/lib/zz/Event;)V of a(s: p.lib.sub.Event, e: p.lib.Event)
+        fun isExplainedWhereNaming(jvmMethod: String, unlocated: String, apartNames: Set<String>): Boolean {
+            val name = jvmMethod.substringBefore('(')
+            val jvmTypes = descriptorTypes(jvmMethod) ?: return false
+            val unlocatedTypes = descriptorTypes(unlocated) ?: return false
+            val apartPositions = jvmTypes.indices.filter { index -> methodClassNames("(${jvmTypes[index]}").any { it in apartNames } }
+            return companionSignatures.any { signature ->
+                signature.substringBefore('(') == name && descriptorTypes(signature)?.let { types ->
+                    types.size == jvmTypes.size && apartPositions.all { types[it] == unlocatedTypes[it] }
+                } == true
+            }
+        }
+        fun toldApart(candidates: List<Pair<String, String>>): OwnerRelocation? {
             val relocatedApart = told(candidates)
             // only when every JVM method naming such a class is the one of a signature then: when the relocation tells too little
             // of its other classes, like of on(Ls/ext/Event;Ls/lib/ev/Event;)V, with nothing telling p/ext/ relocated to s/ext/,
@@ -3075,34 +3127,32 @@ internal class OverrideResolver(
                 .all { jvmMethod ->
                     relocatedApart.relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures }
                 }
-            // a fallback, not a rule, see relocation: no apartCandidates are then told relocated alone, not even the ones no such JVM method names
-            if (!isExplaining) return told(emptyList())
+            // a fallback, not a rule, see relocation: no apartCandidates are then told relocated alone, not even the ones no such JVM method names,
+            // and null is returned, so that a step telling more of them never falls back on dropping the ones an earlier step told
+            if (!isExplaining) return null
             // and every static method of a @JvmStatic function of the companion object naming it is the one of its signature,
             // or else the classes such a static method names are not told relocated alone, like next to any other static method,
             // see staticClassNames, while the other ones still are
             val unexplainedNames = delegates.asSequence().map { it.name + it.descriptor }
                 .filter { jvmMethod -> methodClassNames(jvmMethod).any { it in apartNames } }
                 .filter { jvmMethod ->
-                    relocatedApart.relocation?.unlocatedDescriptor(jvmMethod)
-                        .let { it !in companionSignatures && companionOverloads?.contains(it) != true }
+                    val unlocated = relocatedApart.relocation?.unlocatedDescriptor(jvmMethod)
+                    unlocated !in companionSignatures && companionOverloads?.contains(unlocated) != true &&
+                        (unlocated == null || !isExplainedWhereNaming(jvmMethod, unlocated, apartNames))
                 }
                 .flatMapTo(HashSet()) { methodClassNames(it) }
             if (unexplainedNames.isEmpty()) return relocatedApart
             return toldApart(candidates.filter { it.second !in unexplainedNames })
         }
-        val notDelegateApart = toldApart(notDelegateNamed.ifEmpty { apartCandidates })
+        val notDelegateApart = toldApart(notDelegateNamed.ifEmpty { apartCandidates }) ?: told(emptyList())
         if (notDelegateNamed.isEmpty() || notDelegateNamed.size == apartCandidates.size) return notDelegateApart
-        // whether every JVM method of the class, but for a compiler helper and a static one, is the one of a signature
-        fun OwnerRelocation.explainsAll() = declared.orEmpty().asSequence().filter { !it.isCompilerHelper && !it.isStatic }
-            .map { it.name + it.descriptor }
-            .all { jvmMethod -> relocation?.unlocatedDescriptor(jvmMethod).let { it in signatureSet || it in overloadSignatures } }
         if (notDelegateApart.explainsAll()) return notDelegateApart
         // a class a static method names, left out, might be the one an override takes, like p/lib/Event missing,
         // left in p/lib/zz/ next to @JvmStatic fun js(e: p.lib.Event), with p/lib/ and p/ext/ relocated to s/lib/:
         // it is told relocated alone too only when the relocation then explains every JVM method, which telling it does not always,
         // like of p/lib/ relocated to p/ext/, the name of the package not relocated, told by the supertype alone then,
         // translating p/ext/Event back to p/lib/Event
-        return toldApart(apartCandidates).takeIf { it.explainsAll() } ?: notDelegateApart
+        return toldApart(apartCandidates)?.takeIf { it.explainsAll() } ?: notDelegateApart
     }
 
     /**
@@ -4262,6 +4312,16 @@ internal class OverrideResolver(
                 javaKey = javaClass?.let { javaMemberKey(it.name, method.name, method.descriptor) }
             )
         }
+    }
+
+    /**
+     * The descriptors of the parameter types of a JVM [method], a name followed by a descriptor, and of its return type, the last one,
+     * or `null` if its descriptor is malformed, see [argumentTypes].
+     */
+    private fun descriptorTypes(method: String): List<String>? {
+        val descriptor = method.substring(method.indexOf('(').takeIf { it >= 0 } ?: return null)
+        val arguments = argumentTypes(descriptor) ?: return null
+        return arguments.map { it.descriptor } + descriptor.substringAfterLast(')')
     }
 
     /**
