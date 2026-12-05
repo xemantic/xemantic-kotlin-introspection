@@ -347,10 +347,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   a member missing from a listing may be a conversion failing, not a rule of the listing.
 
 - `Class.getDeclaredMethods` returns the methods of the same name in an order which differs with what the JVM loaded before,
-  even with the path of the class directory, so a rule taking the first method of a name and parameter types,
-  like the abstract `getP()String` of a hidden `val p` declared abstract again next to its bridge `getP()Object`,
+  even with the path of the class directory, so a rule taking the first method of a name and parameter types
   made listings depend on what was listed before, and differ between runs of the same order (#454) — see `methodOfParameters`.
   Still compare two builds in the same listing order, and list a row right on one and wrong on the other alone before counting it as a regression.
+
+- A Java getter declaring the getter of a hidden generic property abstract again, like `N extends M { public abstract String getP(); }`,
+  makes the property visible to kotlinc: `c.p` compiles on an instance of a subclass, and `override val p: String` compiles with and without the hidden deprecation —
+  so such a class wants a listed abstract member, not a `// must implement hidden` note, and the notes do not tell it (#474).
 
 - A test of a class which cannot be loaded while all its supertypes are on the classpath makes its class file too new (`tooNew`),
   as leaving a supertype out ends `mustImplementNotes` before the metadata rules of a class which cannot be loaded run, see `introspectorWithUnloadableClassesTooNew`.

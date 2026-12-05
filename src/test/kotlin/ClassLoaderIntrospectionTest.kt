@@ -1688,10 +1688,6 @@ class ClassLoaderIntrospectionTest {
     }
 
     /**
-     * An introspector of the isolated test fixtures without the class `Absent`,
-     * which they refer to, without the nested classes named `Gone`, and without the other [absentClassFiles].
-     */
-    /**
      * An introspector of the isolated test fixtures, whose classes named `Unloadable…` cannot be loaded,
      * as their class files are too new for the JVM, like of a library compiled for a newer JVM,
      * while all their supertypes are on the classpath, and their class files are read all the same, see `classReader`.
@@ -1703,6 +1699,10 @@ class ClassLoaderIntrospectionTest {
         return KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
     }
 
+    /**
+     * An introspector of the isolated test fixtures without the class `Absent`,
+     * which they refer to, without the nested classes named `Gone`, and without the other [absentClassFiles].
+     */
     private fun introspectorWithoutAbsentClass(vararg absentClassFiles: String): KotlinIntrospector {
         val root = isolatedTestFixturesCopy(
             "withoutAbsent",

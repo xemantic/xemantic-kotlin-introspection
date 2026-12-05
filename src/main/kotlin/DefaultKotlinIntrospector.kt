@@ -5393,7 +5393,7 @@ internal class DefaultKotlinIntrospector(
         val inheriting = inheritingTypeParameters.names.keys.associateWith { typeParameterType(inheritingTypeParameterId(it)) }
         // the abstract members found, hidden, or internal, rendered, with their JVM signatures, and their signatures as rendered,
         // the class declaring them, by its name, and its JVM class, if loaded, whether hidden,
-        // and its parameters, see javaMatch
+        // and its parameters, with the positions of the ones of a type parameter whose type argument a Java class gives, see javaMatch
         class Found(
             val name: String,
             val line: String,
@@ -5402,7 +5402,8 @@ internal class DefaultKotlinIntrospector(
             val declaringName: String,
             val declaring: Class<*>?,
             val isHidden: Boolean,
-            val parameters: List<Pair<Boolean, KmType>>?
+            val parameters: List<Pair<Boolean, KmType>>?,
+            val javaGivenPositions: Set<Int>
         )
         val found = ArrayList<Found>()
         // the JVM signatures of the members of a body of the Kotlin classes walked, by the names of the classes declaring them,
@@ -5425,6 +5426,8 @@ internal class DefaultKotlinIntrospector(
         // and the other ones, implementing a hidden member, see isImplementedByJavaDefault
         val javaClassAbstracts = ArrayList<JavaDeclaration>()
         val javaClassBodies = ArrayList<JavaDeclaration>()
+        // the names of the loadable Java classes walked, joining the bodies of their superclasses with interfaces, see isBelowJavaBody
+        val javaClassNames = HashSet<String>()
         // whether the classpath cannot tell the members of a supertype a member might be implemented by,
         // like a Java class which cannot be loaded, or a missing JVM superclass of a Kotlin class which cannot be loaded,
         // so that a class which cannot be loaded is given no note, as kotlinc cannot tell it either, see isSuperclassMissing
@@ -5437,6 +5440,8 @@ internal class DefaultKotlinIntrospector(
         var isScanningJavaGiven = false
         // the names of the Kotlin interfaces walked, and of the classes and interfaces of type parameters
         val interfaceNames = HashSet<String>()
+        // and of the Kotlin classes walked, the inheriting one too, see isBelowJavaBody
+        val kotlinClassNames = HashSet<String>()
         val genericNames = HashSet<String>()
         // the names of the direct supertypes of the classes walked, by their names, telling a body below a member, see isImplemented
         val supertypeNames = HashMap<String, List<String>>()
@@ -5454,10 +5459,19 @@ internal class DefaultKotlinIntrospector(
             is Member.Property ->
                 (listOfNotNull(property.receiverParameterType) + property.contextParameters.map { it.type }).none { it.namesTypeParameter() }
         }
-        fun scan(superKmClass: KmClass, superDeclarations: ClassDeclarations, member: (Member) -> Member, typeParameters: TypeParameterScope) {
+        // the type parameters of the class scanned whose type arguments a Java class gives, or passes on as its own type parameters,
+        // like the T of `A<T>` of a Java `L extends A<Integer>`, or of `JL<T> extends A<T>` given Int by a Kotlin `G : JL<Int>`,
+        // by their indexes, see javaMatch
+        fun scan(
+            superKmClass: KmClass,
+            superDeclarations: ClassDeclarations,
+            member: (Member) -> Member,
+            typeParameters: TypeParameterScope,
+            javaGivenIndexes: Set<Int> = emptySet()
+        ) {
             supertypeNames[superKmClass.name] = superKmClass.supertypes.classNames()
             if (superDeclarations is JavaClass || superDeclarations is BuiltinClass) return
-            if (superKmClass.kind == ClassKind.INTERFACE) interfaceNames += superKmClass.name
+            if (superKmClass.kind == ClassKind.INTERFACE) interfaceNames += superKmClass.name else kotlinClassNames += superKmClass.name
             if (superKmClass.typeParameters.isNotEmpty()) genericNames += superKmClass.name
             val isUnloaded = superDeclarations.clazz == null
             if (isUnloaded) (if (superKmClass.kind == ClassKind.INTERFACE) unloadedInterfaces else unloaded) += superKmClass.name
@@ -5506,8 +5520,12 @@ internal class DefaultKotlinIntrospector(
                             declaredParameter.type.namesTypeParameter() to parameter.type
                         }
                     }
+                val javaGivenIds = javaGivenIndexes.mapNotNullTo(HashSet()) { superKmClass.typeParameters.getOrNull(it)?.id }
+                val javaGivenPositions = (declared as? Member.Function)?.function?.valueParameters.orEmpty().withIndex()
+                    .filter { (_, parameter) -> (parameter.type.classifier as? KmClassifier.TypeParameter)?.id in javaGivenIds }
+                    .mapTo(HashSet()) { (index, _) -> index }
                 found += Found(
-                    name, rendered, signature, renderedSignature, superKmClass.name, declaring, isHidden, parameters
+                    name, rendered, signature, renderedSignature, superKmClass.name, declaring, isHidden, parameters, javaGivenPositions
                 )
             }
             superKmClass.functions.forEach { function ->
@@ -5531,6 +5549,9 @@ internal class DefaultKotlinIntrospector(
         scan(kmClass, declarations, { it.withTypes { type -> type.substituted(inheriting) } }, inheritingScope)
         val visited = hashSetOf(kmClass.name)
         val pending = ArrayDeque(kmClass.supertypes.map { it.substituted(inheriting) })
+        // the indexes of the type arguments of the supertypes pending which a Java class gives, see scan
+        val javaGivenArguments = java.util.IdentityHashMap<KmType, Set<Int>>()
+        fun givenByJava(supertypes: List<KmType>) = supertypes.forEach { javaGivenArguments[it] = it.arguments.indices.toSet() }
         // the JVM classes of the supertypes walked which can be loaded, see clazz
         val loaded = ArrayList<Class<*>>()
         while (pending.isNotEmpty()) {
@@ -5562,7 +5583,10 @@ internal class DefaultKotlinIntrospector(
                 // or the abstract methods of a loadable one
                 if (file != null && !file.isInterface) {
                     if (superDeclarations == null) isUntold = true
-                    else file.methods.forEach { (if (it.isAbstract) javaClassAbstracts else javaClassBodies) += it.declaration() }
+                    else {
+                        javaClassNames += name
+                        file.methods.forEach { (if (it.isAbstract) javaClassAbstracts else javaClassBodies) += it.declaration() }
+                    }
                 } else if (file != null) {
                     val supertypes = file.supertypes.mapNotNull { it.toKmType(::javaBuiltinName, typeArguments) }
                     if (superDeclarations == null) supertypeNames[name] = supertypes.classNames()
@@ -5570,6 +5594,7 @@ internal class DefaultKotlinIntrospector(
                     if (superDeclarations == null) {
                         pending += supertypes
                         javaGiven += supertypes
+                        givenByJava(supertypes)
                         continue
                     }
                 }
@@ -5583,9 +5608,18 @@ internal class DefaultKotlinIntrospector(
             val substitution = supertypeSubstitution(superKmClass, supertype, declarations)
             val typeParameters = typeParameterScopeOf(superKmClass, superDeclarations) + inheritingScope
             isScanningJavaGiven = supertype in javaGiven
-            scan(superKmClass, superDeclarations, { it.substituted(substitution, inheritingNames) }, typeParameters)
+            val javaGivenIndexes = javaGivenArguments[supertype].orEmpty()
+            scan(superKmClass, superDeclarations, { it.substituted(substitution, inheritingNames) }, typeParameters, javaGivenIndexes)
             val supertypes = superKmClass.supertypes.map { it.substituted(substitution) }
             pending += supertypes
+            if (superDeclarations is JavaClass) givenByJava(supertypes)
+            else superKmClass.supertypes.zip(supertypes) { declared, substituted ->
+                val indexes = declared.arguments.indices.filterTo(HashSet()) { index ->
+                    val id = (declared.arguments[index].type?.classifier as? KmClassifier.TypeParameter)?.id
+                    superKmClass.typeParameters.indexOfFirst { it.id == id }.let { it >= 0 && it in javaGivenIndexes }
+                }
+                if (indexes.isNotEmpty()) javaGivenArguments[substituted] = indexes
+            }
             if (isScanningJavaGiven || superDeclarations is JavaClass) javaGiven += supertypes
         }
         if (found.isEmpty()) return emptyList()
@@ -5595,11 +5629,26 @@ internal class DefaultKotlinIntrospector(
             val classes = loaded.filter { !it.isInterface }
             classes.firstOrNull { type -> classes.none { it != type && type.isAssignableFrom(it) } }
         }
-        // whether the method of a Java interface overrides the hidden member, by its parameters: one declared of a type
+        // the JVM descriptor of the primitive type the parameter at the index, of a type parameter, is given by Kotlin,
+        // like `I` of an h(t: T) given Int by `G : A<Int>`, which only a Java method of that primitive type overrides, like `h(int)`,
+        // not `h(Integer)`, as kotlinc 2.4.21 tells, unlike of one given Integer by a Java class, see Found.javaGivenPositions, or null
+        fun Found.kotlinPrimitiveDescriptor(index: Int): String? = parameters?.getOrNull(index)
+            ?.takeIf { (namesTypeParameter, type) ->
+                namesTypeParameter && !type.isNullable && type.flexibleTypeUpperBound == null && index !in javaGivenPositions
+            }
+            ?.let { (_, type) -> (type.classifier as? KmClassifier.Class)?.name }
+            ?.let { PRIMITIVE_DESCRIPTORS[it] }
+        // whether the parameters of type parameters of the member are all given primitive types by Kotlin, at least one
+        fun isKotlinPrimitive(member: Found): Boolean = member.parameters.orEmpty().withIndex()
+            .filter { (_, parameter) -> parameter.first }
+            .let { parameters -> parameters.isNotEmpty() && parameters.all { (index, _) -> member.kotlinPrimitiveDescriptor(index) != null } }
+        // whether the method of a Java interface, or a Java class, overrides the hidden member, by its parameters: one declared of a type
         // naming no type parameter by its JVM type, as a boxed one never overrides a primitive one, like `h(Integer)` an h(t: Int),
         // see javaGivenPositions, and one of a type parameter by its Kotlin type, given the type arguments, like a platform type,
         // of any mutability and nullability, like `h(java.util.List<String>)` an h(t: T) given MutableList<String>,
-        // but never by a primitive one, or unknown, when the Java type is not told, or of the JVM type but of another Kotlin one,
+        // but by a primitive one only when Kotlin gives the type parameter a primitive type, which a boxed one never overrides then,
+        // like `h(int)`, not `h(Integer)`, an h(t: T) given Int by `G : A<Int>`, while given Integer by a Java class, see kotlinPrimitiveDescriptor,
+        // or unknown, when the Java type is not told, or of the JVM type but of another Kotlin one,
         // like `h(Object)` of a raw supertype, and never of an internal member, of a JVM method of its own, like `h$module(String)`
         fun javaMatch(java: JavaDeclaration, member: Found): JavaMatch {
             if (!member.isHidden || java.signature.name != member.signature.name) return JavaMatch.NO
@@ -5610,8 +5659,10 @@ internal class DefaultKotlinIntrospector(
             var match = JavaMatch.MATCH
             parameters.forEachIndexed { index, (namesTypeParameter, type) ->
                 val javaArgument = javaArguments[index]
+                val primitive = member.kotlinPrimitiveDescriptor(index)
                 when {
                     !namesTypeParameter -> if (javaArgument != memberArguments[index]) return JavaMatch.NO
+                    primitive != null -> if (javaArgument.descriptor != primitive) return JavaMatch.NO
                     javaArgument.sort != AsmType.OBJECT && javaArgument.sort != AsmType.ARRAY -> return JavaMatch.NO
                     java.parameterTypes.getOrNull(index)?.isFlexiblyOf(type) != true -> match = JavaMatch.UNKNOWN
                 }
@@ -5726,37 +5777,74 @@ internal class DefaultKotlinIntrospector(
                 name !in interfaceNames && supertypes.count { type -> type in names || names.any { isSupertype(it, of = type) } } > 1
             }
         }
+        // whether the method of the class named javaName, of a Java class, or a Java interface, overrides a member of the class named declaring:
+        // one below it, or a Java class joining a body of its superclass with the interface declaring it,
+        // like `JK extends J implements A<String>` joining the h(String) of J with the h(t: T) of A, as kotlinc 2.4.21 tells,
+        // and a Kotlin class joining them only where the type parameters are given primitive types by Kotlin, see isKotlinPrimitive,
+        // like `JK : J(), A<Int>` joining the h(int) of J, as kotlinc 2.4.21 tells it by the Kotlin types,
+        // and so the h(@NotNull Integer) of J not with an h(t: T) given Int?, though it overrides it below `G : A<Int?>`
+        fun isBelowJavaBody(declaring: String, javaName: String, member: Found): Boolean = isSupertype(declaring, of = javaName) ||
+            (declaring in interfaceNames && javaName in javaClassNames &&
+                (javaClassNames + kotlinClassNames.takeIf { isKotlinPrimitive(member) }.orEmpty()).any { joining ->
+                    isSupertype(javaName, of = joining) && isSupertype(declaring, of = joining)
+                })
         // a hidden member implemented by a default of a Java interface below the class declaring it, of its signature as rendered,
         // like the h(List) of `JP extends M<java.util.List<String>>` overriding the h(t: T) of `M<T>`, which javac does not bridge,
         // as the JVM method of a hidden member is synthetic, unless a class, or an interface not above it, declares the member abstract,
         // or a Java interface, or a Java class, below it declares the method abstract again,
         // as kotlinc 2.4.21 tells, and so by a method of a Java class, like the h(List) of `L extends A<java.util.List<String>>`,
-        // but not of a type parameter given a primitive type, like the `h(Integer)` of a Java class below an h(t: T) given Int,
-        // which kotlinc 2.4.21 keeps apart when Kotlin gives Int, "does not implement abstract member"
+        // but not of a type parameter given a primitive type by Kotlin, like the `h(Integer)` of a Java class below an h(t: T) given Int,
+        // which kotlinc 2.4.21 keeps apart, "does not implement abstract member", see javaMatch,
+        // a Java class joining it too, and a package-private method, which kotlinc 2.4.21 takes as overriding, see isBelowJavaBody
         fun isImplementedByJavaDefault(member: Found): Boolean = (
-            javaDeclarations + javaClassBodies.takeIf {
-                member.parameters?.none { (namesTypeParameter, type) ->
-                    namesTypeParameter && !type.isNullable && (type.classifier as? KmClassifier.Class)?.name in PRIMITIVE_CLASS_NAMES
-                } == true
-            }.orEmpty()
+            javaDeclarations + javaClassBodies
         ).any { java ->
-            java.isBody && javaMatch(java, member) == JavaMatch.MATCH && isSupertype(member.declaringName, of = java.name) &&
+            java.isBody && javaMatch(java, member) == JavaMatch.MATCH && isBelowJavaBody(member.declaringName, java.name, member) &&
                 (javaDeclarations + javaClassAbstracts).none { other ->
                     !other.isBody && other.name != java.name && isSupertype(java.name, of = other.name) && javaMatch(other, member) != JavaMatch.NO
                 } &&
-                found.all { other -> other.renderedSignature != member.renderedSignature || isSupertype(other.declaringName, of = java.name) }
+                found.all { other -> other.renderedSignature != member.renderedSignature || isBelowJavaBody(other.declaringName, java.name, member) }
         }
         // of a class which cannot be loaded, a member a Java method might override, as far as its class file tells,
         // is taken as implemented, giving no note, as kotlinc cannot tell it on this classpath either
         // and so a member of a type parameter given by a Java class, or of the name of one, see javaGiven
         fun isUndetermined(member: Found): Boolean = clazz == null &&
             (member.name in javaGivenNames || javaDeclarations.any { javaMatch(it, member) == JavaMatch.UNKNOWN })
+        // whether the body of a Java superclass a bridge of a Kotlin class joining it with the interface declaring the member calls
+        // overrides the member, like the bridge `h(Object)` of `JK : J(), A<Int>` calling the `h(Integer)` of J,
+        // which kotlinc 2.4.21 compiles, though it demands the h(t: T) given Int of a concrete subclass, see javaMatch,
+        // or null when no such body tells
+        fun bridgedJavaBody(member: Found, type: Class<*>): Boolean? {
+            val joining = reflectedValue(default = null) { readKmClass(type) } ?: return null
+            val name = joining.name
+            // not of a class declaring a member of the name itself, which the bridge may call,
+            // nor of one inheriting a body of the member from a Kotlin supertype, like a default of an interface overriding it,
+            // `h(I)` of an h(t: Int), which the bridge calls, the class compiling a concrete subclass, as kotlinc 2.4.21 tells
+            if (name !in kotlinClassNames || member.declaringName !in interfaceNames || member.parameters == null ||
+                joining.functions.any { it.name == member.name } ||
+                bodies.any { body ->
+                    body.renderedSignature == member.renderedSignature && (body.name == name || isSupertype(body.name, of = name))
+                }
+            ) {
+                return null
+            }
+            val matches = javaClassBodies
+                .filter { java -> java.signature.name == member.signature.name && isSupertype(java.name, of = name) }
+                .map { java -> javaMatch(java, member) }
+            return when {
+                JavaMatch.MATCH in matches -> true
+                matches.isNotEmpty() && matches.all { it == JavaMatch.NO } -> false
+                else -> null
+            }
+        }
         fun isImplemented(member: Found): Boolean = isUndetermined(member) || isImplementedByJavaDefault(member) ||
             isImplementedByMergedDefault(member) ||
             isImplementedByUnloaded(member) ?: reflectedValue(default = true) {
             generateSequence(superclass) { it.superclass }.forEach { type ->
-                methodOfParameters(type.declaredMethods.asList(), member.signature.name, member.signature.descriptor)
-                    ?.let { return@reflectedValue !Modifier.isAbstract(it.modifiers) }
+                methodOfParameters(type.declaredMethods.asList(), member.signature.name, member.signature.descriptor)?.let { method ->
+                    if (method.isBridge) bridgedJavaBody(member, type)?.let { return@reflectedValue it }
+                    return@reflectedValue !Modifier.isAbstract(method.modifiers)
+                }
                 declaresByRendered(member, type)?.let { return@reflectedValue it }
             }
             // of the most specific interfaces declaring it, as one declaring it abstract again wins over the default it overrides,
@@ -5776,6 +5864,27 @@ internal class DefaultKotlinIntrospector(
                 isBody && declaringFaces.none { (other, _) -> other != type && type.isAssignableFrom(other) }
             } || bodies.any { body ->
                 body.signature.isOf(member.signature.name, member.signature.descriptor) && isSupertype(member.declaringName, of = body.name)
+            }
+        }
+        // whether the abstract methods of the loadable Java classes below the class declaring the hidden member, declaring a body abstract again,
+        // override it, like `N extends L { abstract String h(java.util.List<String> t); }` the h(t: T) given List<String>, so that
+        // the visible abstract member stands for it, or none of them does, like the h(int) of a type parameter given Integer by Java,
+        // or the h(@NotNull Integer) of an h(t: Int), see javaMatch, as kotlinc 2.4.21 demands the hidden one of a concrete subclass then,
+        // next to the visible one, "does not implement abstract base class members", or null when they do not tell,
+        // like when one overrides a member of no type parameters, which kotlinc 2.4.21 demands all the same,
+        // like the h(t: MutableList<String>) of a default `h(java.util.List<String>)` declared abstract again
+        fun isStoodForByJavaAbstract(member: Found): Boolean? {
+            val isGeneric = member.parameters?.any { (namesTypeParameter, _) -> namesTypeParameter } == true
+            val matches = javaClassAbstracts
+                .filter { java ->
+                    java.signature.name == member.signature.name && isSupertype(member.declaringName, of = java.name) &&
+                        AsmType.getArgumentTypes(java.signature.descriptor).size == AsmType.getArgumentTypes(member.signature.descriptor).size
+                }
+                .map { java -> javaMatch(java, member) }
+            return when {
+                isGeneric && JavaMatch.MATCH in matches -> true
+                matches.isNotEmpty() && matches.all { it == JavaMatch.NO } -> false
+                else -> null
             }
         }
         // a hidden one is stood for by a visible member of its signature, as rendered, which the compiler picks in its place,
@@ -5806,7 +5915,7 @@ internal class DefaultKotlinIntrospector(
                 isStoodForBySignature(member, listed)
         }
         return found
-            .filter { member -> !isImplemented(member) && (!member.isHidden || !isStoodForByVisible(member)) }
+            .filter { member -> !isImplemented(member) && (!member.isHidden || !(isStoodForByJavaAbstract(member) ?: isStoodForByVisible(member))) }
             .distinctBy { it.signature.name + it.signature.descriptor.substringBefore(')') }
             // and by the signature as rendered, like the ia(t: String) of `B : A<String>()` declaring the ia(t: T) of A abstract again,
             // of another JVM signature, which B bridges, unseen when B cannot be loaded
@@ -19086,6 +19195,11 @@ private class TypeProjections(val projections: Map<Int, KmTypeProjection>) {
 
 // a property invoked through an infix invoke, called by an infix call too, see membersCalledByName
 private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = true }
+
+// the JVM descriptors of the primitive types, by the names of their Kotlin classes, like `I` of kotlin/Int, see mustImplementNotes
+private val PRIMITIVE_DESCRIPTORS: Map<String, String> = mapOf(
+    "Boolean" to "Z", "Byte" to "B", "Short" to "S", "Char" to "C", "Int" to "I", "Long" to "J", "Float" to "F", "Double" to "D"
+).mapKeys { (name, _) -> "kotlin/$name" }
 
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }

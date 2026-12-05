@@ -28107,6 +28107,68 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should tell generic hidden member given Int by Kotlin next to default of Java interface taking boxed type`() {
+        // kotlinc 2.4.21: "does not implement abstract member: fun h(t: T): String", `h(Integer)` overriding only one given Integer by Java (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericIntBoxedDefaultSub") should {
+            have("// must implement hidden: fun h(t: Int): String" in toString())
+        }
+    }
+
+    @Test
+    fun `should not tell generic hidden member implemented by package-private method of Java class giving its type argument`() {
+        // the package-private `h(Integer)` of `extends HiddenGenericAbstractClass<Integer>` overrides h(t: T), as kotlinc 2.4.21 tells (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericPackagePrivateBodySub") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
+    fun `should not tell generic hidden member joined with method of Java superclass by Java class`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaJoinSub") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
+    fun `should tell generic hidden member given Int joined with Java method taking boxed type by Kotlin class`() {
+        // the bridge `h(Object)` of the joining class calls `h(Integer)`, while kotlinc 2.4.21 demands h(t: T) all the same (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericKotlinJoinedBoxed") should {
+            have("// must implement hidden: fun h(t: Int): String" in toString())
+        }
+    }
+
+    @Test
+    fun `should not tell generic hidden member given Int implemented by default of Kotlin interface joined with Java method taking boxed type`() {
+        // the bridge `h(Object)` of the joining class calls its own `h(I)`, the default, as kotlinc 2.4.21 compiles a concrete subclass (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericKotlinJoinedBoxedDefault") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
+    fun `should not tell generic hidden member given Int joined with Java method taking primitive type by Kotlin class`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericKotlinJoinedPrimitive") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
+    fun `should not tell generic hidden member overridden by Java method declared abstract again`() {
+        // the abstract `h(java.util.List)` stands for h(t: T) given List<String>, kotlinc 2.4.21 demanding only the visible member (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericJavaListReabstractedSub") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
+    fun `should tell generic hidden member given Int next to Java method taking boxed type declared abstract again`() {
+        // kotlinc 2.4.21: "does not implement abstract base class members: fun h(p0: Int): String!, fun h(t: T): String" (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericNotNullIntegerReabstractedSub") should {
+            have("// must implement hidden: fun h(t: Int): String" in toString())
+        }
+    }
+
+    @Test
     fun `should tell hidden member of default of Java interface declared abstract again by Java class`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") should {
             have("// must implement hidden: fun h(t: MutableList<String>): String" in toString())
