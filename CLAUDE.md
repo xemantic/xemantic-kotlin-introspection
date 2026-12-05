@@ -141,7 +141,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   when a type parameter of the same call is inferred as an empty intersection, like `Int & String`, itself only a warning —
   so `x.ext()` compiles with `A` inferred as `Any` for `A : Comparable<A>`.
   A probe compiled with `-nowarn` does not tell the two apart.
-  This, and the next two entries, hold for kotlinc 2.4.21, and 2.5.0 with `-language-version 2.4`, see the `CallInference` entry for 2.5:
+  This, and the next three entries, hold for kotlinc 2.4.21, and 2.5.0 with `-language-version 2.4`, see the `CallInference` entry for 2.5:
   there `fun <V, T : Map<T, V>> BiSink<V, T>.f()` on a `BiSink<String, String>` compiles with no warning.
 
 - With a type argument given explicitly, like `x.ext<_, Nothing, _>()`, kotlinc reports the violated bound of an inferred type parameter
@@ -186,7 +186,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - kotlinc 2.4.21 rejects `rec<String>(null)` of a Java `<T extends Comparable<T>> void rec(T t)` with `actual type is 'Nothing?', but 'String!' was expected`,
   though the message names a platform type, but accepts `rec<BigDecimal>(null)`, or a Java `JCS implements Comparable<JCS>`:
   the verdict depends on who declares the type argument, not on the bound, so probe such a shape with Java-declared type arguments too —
-  see `givenTypeVariableNames`. kotlinc 2.5.0 accepts `rec<String>(null)` too, as the listing, taking `T` as a platform type, renders it.
+  see `givenTypeVariableNames`.
+  kotlinc 2.5.0 accepts `rec<String>(null)` too, as the listing, taking `T` as a platform type, renders it —
+  at its default language version 2.5 only, with `-language-version 2.4` it still rejects it.
 
 - Telling the relocation right is not enough where a package is relocated onto the name of another relocated one,
   like `p/lib/sub/` to `p/lib/` next to `p/lib/` to `p/lib/old/`, so that a JVM method equals another signature by identity:

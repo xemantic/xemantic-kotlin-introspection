@@ -136,7 +136,7 @@ com.example.AnnotationTestClass
   except the ones of the standard library, like for the supertypes of the class,
   while the ones of a protected companion object, called so only within the subclasses,
   follow the line `// protected: from subclasses only`,
-  as kotlinc 2.4.21 compiles `Foo.parse()` anywhere, failing elsewhere with an `IllegalAccessError`,
+  as kotlinc 2.4.21 and 2.5.0 compile `Foo.parse()` anywhere, failing elsewhere with an `IllegalAccessError`,
   while the ones of a companion object within a protected class are told by the comment of the protected class,
   like its members,
   and neither the extensions on the companion object, nor the ones on its supertypes,
@@ -822,6 +822,16 @@ com.example.AnnotationTestClass
   so the instance should be created once and reused.
   The scan can be disabled with `KotlinIntrospector(scanEntireClasspath = false)`,
   at the cost of losing the extensions defined in other classes, and the search.
+* The library depends on `kotlin-reflect` 2.4.21, also next to Kotlin 2.5:
+  the new implementation of `kotlin-reflect` 2.5 describes the members of Java classes differently,
+  like a Java override of a Kotlin member taking `T` where kotlinc sees `T!`,
+  so some listings of Java classes are wrong with it.
+  A build depending on `kotlin-reflect` 2.5 itself, or through another library, resolves it instead of 2.4.21 —
+  keep 2.4.21 there for the listings to stay right.
+* Which extensions a class lists as callable on it is judged after the rules of the type inference of Kotlin language version 2.4:
+  Kotlin 2.5 at its default language version 2.5 infers some calls differently,
+  accepting some extensions of a self-referring bound, like `fun <T : Comparable<T>> Consumer<T>.f()` on a `Consumer<List<String>>`,
+  which the listing leaves out, and rejecting a few it lists.
 
 ## License
 

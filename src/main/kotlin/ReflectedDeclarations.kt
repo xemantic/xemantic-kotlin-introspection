@@ -469,9 +469,19 @@ internal fun readKmClass(clazz: Class<*>): KmClass? =
 
 /**
  * The Kotlin metadata of the [metadata] annotation, or `null` if it cannot be read.
+ *
+ * The members of a `companion { }` block of a class, since Kotlin 2.5, like `of(vararg elements: T)` of `Sequence`,
+ * are left out: they are JVM statics, called only on the class name, like `Sequence.of(1, 2)`,
+ * and only with the experimental `-Xcompanion-blocks`, while the metadata lists them with the members of the instances.
  */
+@OptIn(ExperimentalCompanionBlocks::class)
 internal fun parseKotlinMetadata(metadata: Metadata): KotlinClassMetadata? = try {
-    KotlinClassMetadata.readLenient(metadata)
+    KotlinClassMetadata.readLenient(metadata).also { classMetadata ->
+        if (classMetadata is KotlinClassMetadata.Class) {
+            classMetadata.kmClass.functions.removeAll { it.isCompanionBlockMember }
+            classMetadata.kmClass.properties.removeAll { it.isCompanionBlockMember }
+        }
+    }
 } catch (_: IllegalArgumentException) {
     null
 }
@@ -2387,7 +2397,8 @@ internal fun isNotNullClassTypeParameter(method: Method, position: Int, isConver
  * whatever the mark of the method itself, and the number of the bounds, whoever declares the type argument,
  * while a mark of the method alone keeps them platform types, like the `T` of `@NullMarked <T> void take(T t)`, see [javaNullabilityOf].
  * A type parameter in a contravariant position of its bound, like the `T` of `<T extends Comparable<T>>`, stays a platform type,
- * though kotlinc 2.4.21 rejects `sort<String>(null)`, which kotlinc 2.5.0 accepts, as both accept `null` for a type argument
+ * though kotlinc 2.4.21 rejects `sort<String>(null)`, which kotlinc 2.5.0 accepts at language version 2.5, not at 2.4,
+ * as both accept `null` for a type argument
  * declared by Java, like `sort<BigDecimal>(null)`, whose own supertype names it as a platform type, which no signature tells.
  */
 private fun givenTypeVariableNames(method: Method): Set<String> {

@@ -1083,6 +1083,22 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface without the members of its companion block`() {
+        // the of() functions of the companion { } block of Sequence, since Kotlin 2.5, are JVM statics,
+        // called only as Sequence.of(…) with the experimental -Xcompanion-blocks, never on an instance
+        resolver.resolve("kotlin.sequences.Sequence") should {
+            have(startsWith("""
+                // kotlin.sequences.Sequence [page 1/22]
+                interface Sequence<out T> {
+                    operator fun iterator(): Iterator<T>
+                }
+                // from kotlin.collections
+            """.trimIndent()))
+            have(lines().none { "fun <T> of(" in it })
+        }
+    }
+
+    @Test
     fun `should resolve class with companion object`() {
         // an LLM needs to see companion object members to access static-like functionality,
         // but not the private ones
