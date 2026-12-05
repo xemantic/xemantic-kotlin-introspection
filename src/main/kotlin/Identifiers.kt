@@ -96,7 +96,7 @@ internal fun unescapeQualifiedName(name: String): String =
 /**
  * The name of the synthetic property which Kotlin reads a Java getter named [getterName] as, like `name` of `getName()`,
  * or `null` if it is not named like a getter: `get`, or `is`, followed by a character which is not a lowercase ASCII letter,
- * like of `getaB()`, nor, after `get`, a digit, like of `get1()`, unlike `is1()`, as verified with kotlinc 2.4.21.
+ * like of `getaB()`, nor, after `get`, a digit, like of `get1()`, unlike `is1()`, as verified with kotlinc 2.4.21 and 2.5.0.
  * The one of an `is` getter is named like the getter, like `isActive`, or `is1`, of any return type,
  * the one of a `get` getter without the prefix, its leading ASCII uppercase letters lowercased,
  * but the last one of several followed by a lowercase letter, like `url` of `getURL()`, or `foObar` of `getFOObar()`,

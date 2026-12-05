@@ -240,7 +240,7 @@ com.example.AnnotationTestClass
   like `override fun apply(c: String?): String // apply(Object) on the JVM`, where `apply(c = null)` compiles.
   The members merged, of a Kotlin parameter named differently by some of them, like `put(t: T)` and `put(q: T)`,
   are listed as the one picked, of its names, followed by `// named arguments prohibited: ambiguous parameter names`,
-  as kotlinc 2.4.21 lets no call name the parameter, "named argument is prohibited for parameter with an ambiguous name",
+  as kotlinc 2.4.21 and 2.5.0 let no call name the parameter, "named argument is prohibited for parameter with an ambiguous name",
   also a hidden member, an internal one, though not listed, or one of a supertype which is not part of the API, merged with them,
   or the method of a Java class overriding them,
   and, when the member is joined through several direct supertypes, the ones they override,
@@ -302,7 +302,7 @@ com.example.AnnotationTestClass
   like `setNick(@NonNull String)` of a `@Nullable String getNick()`, for which kotlinc reports `'val' cannot be reassigned`,
   unless the getter overrides one returning a supertype, which the setter sets,
   like `setWide(Object)` of a `String getWide()` overriding `Object getWide()`.
-  An internal setter of a generic Kotlin class `D<T>` is an exception, as kotlinc 2.4.21 calls it from another module anyway in some shapes,
+  An internal setter of a generic Kotlin class `D<T>` is an exception, as kotlinc 2.4.21 and 2.5.0 call it from another module anyway in some shapes,
   whatever type it takes, which leaves the property a `var` with no setter listed:
   on any class when the class of the getter is not a generic class above `D`, like a Java `Integer getP()` above `D`, or a Java class below `D`,
   and, below a generic class of the getter, like the `T getP()` of a `G<T>` above `D<T> : G<T>`, whatever `G` is given,
@@ -628,7 +628,7 @@ com.example.AnnotationTestClass
   and never the ones deprecated with the `HIDDEN` level,
   or with `@DeprecatedSinceKotlin(hiddenSince = …)` not newer than the standard library of the class loader.
   But an abstract one, hidden, or internal, which a concrete subclass still has to implement,
-  as kotlinc 2.4.21 tells, "does not implement abstract base class member", or "inherits invisible abstract member",
+  as kotlinc 2.4.21 and 2.5.0 tell, "does not implement abstract base class member", or "inherits invisible abstract member",
   declared, or inherited, also through a Java class, and not implemented,
   is noted on top of the body of a class which the user code can subclass,
   like `// must implement hidden: fun hid(x: Int): Int`,

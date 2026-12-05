@@ -2387,8 +2387,8 @@ internal fun isNotNullClassTypeParameter(method: Method, position: Int, isConver
  * whatever the mark of the method itself, and the number of the bounds, whoever declares the type argument,
  * while a mark of the method alone keeps them platform types, like the `T` of `@NullMarked <T> void take(T t)`, see [javaNullabilityOf].
  * A type parameter in a contravariant position of its bound, like the `T` of `<T extends Comparable<T>>`, stays a platform type,
- * though the compiler rejects `sort<String>(null)`, as it accepts `null` for a type argument declared by Java,
- * like `sort<BigDecimal>(null)`, whose own supertype names it as a platform type, which no signature tells.
+ * though kotlinc 2.4.21 rejects `sort<String>(null)`, which kotlinc 2.5.0 accepts, as both accept `null` for a type argument
+ * declared by Java, like `sort<BigDecimal>(null)`, whose own supertype names it as a platform type, which no signature tells.
  */
 private fun givenTypeVariableNames(method: Method): Set<String> {
     val typeParameters = method.typeParameters

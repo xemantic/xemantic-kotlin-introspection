@@ -5,7 +5,9 @@ import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import org.jetbrains.kotlin.powerassert.gradle.PowerAssertCompilationFilter
 import org.jreleaser.model.Active
 
 plugins {
@@ -214,8 +216,10 @@ powerAssert {
         "com.xemantic.kotlin.test.assert",
         "com.xemantic.kotlin.test.have"
     )
-    // only the test source set is included by default
-    includedSourceSets = listOf("test", "parseTest")
+    // only the test compilation is included by default
+    compilationFilter = object : PowerAssertCompilationFilter {
+        override fun check(compilation: KotlinCompilation<*>) = compilation.name in setOf("test", "parseTest")
+    }
 }
 
 // https://kotlinlang.org/docs/dokka-migration.html#adjust-configuration-options
