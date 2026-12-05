@@ -22,12 +22,14 @@ package com.xemantic.kotlin.introspection.isolated
 interface Copied {
     fun first()
     fun fourth()
+    fun named(a: Int)
 }
 
 // another version of Copied, which tests copy, like relocated alone, to a package of its own, its metadata naming it Copied
 interface CopiedOtherVersion {
     fun first()
     fun third()
+    fun named(b: Int)
 }
 
 interface CopiedKotlinMid : Copied

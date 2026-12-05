@@ -35,6 +35,25 @@ interface AbsentGreetingMarker
 // cannot be loaded, while its public Java superclass, inheriting the members of a package-private one, can
 class UnloadableGreeterLeaf : PublicGreeterJavaMid(), AbsentGreetingMarker
 
+// a class whose instance kotlinc calls nothing on, "cannot access 'AbsentGreetingMarker' which is a supertype of …",
+// also through its subclass, but what is called on its name, its constructor and its companion object,
+// and toString() and hashCode(), as each class of the path to the missing one has a single supertype (#476)
+abstract class UnloadableCalledOnName(val size: Int) : AbsentGreetingMarker {
+    fun own(): Int = size
+    companion object {
+        fun create(): Int = 1
+    }
+}
+
+abstract class UnloadableCalledOnNameSub : UnloadableCalledOnName(1)
+
+// a data class, which overrides toString() and hashCode(), so that kotlinc calls neither on its instance (#476)
+data class UnloadableDataCalledOnName(val size: Int) : AbsentGreetingMarker
+
+// a class of two supertypes, whose toString() and hashCode() kotlinc does not call either,
+// "cannot access 'AbsentGreetingMarker' which is a supertype of …" (#476)
+abstract class UnloadableTwoSupertypesCalledOnName : AbsentGreetingMarker, java.io.Serializable
+
 // An abstract internal member, which a concrete subclass has to implement, of a class which cannot be loaded,
 // and of its subclass, which cannot be loaded either, told by the metadata (#390)
 abstract class UnloadableInternalAbstractBase : AbsentGreetingMarker {
