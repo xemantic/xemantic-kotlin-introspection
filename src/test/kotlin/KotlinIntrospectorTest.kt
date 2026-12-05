@@ -1532,7 +1532,7 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve extension of supertype of companion object next to vararg member`() {
-        // UnshadowingCompanionHolder.varargMember(x = 1) calls the extension
+        // UnshadowingCompanionHolder.varargMember(x = 1) calls the extension, while UnshadowingCompanionHolder.varargMember(1) the member, see #460
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.UnshadowingCompanionHolder.varargMember"
         ) sameAsKotlin """
@@ -1541,7 +1541,7 @@ class KotlinIntrospectorTest {
                 fun varargMember(vararg x: Int): Int
             }
             // from com.xemantic.kotlin.introspection.test
-            /* called as UnshadowingCompanionHolder.varargMember(…) */ fun UnshadowedSupertype.varargMember(x: Int): Int
+            /* called as UnshadowingCompanionHolder.varargMember(x = …) */ fun UnshadowedSupertype.varargMember(x: Int): Int
         """.trimIndent()
     }
 
@@ -2864,14 +2864,15 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should hint infix extension on supertype of companion object as called on class name next to member taking vararg`() {
-        // InfixMembersCompanionHolder.variadic(other = 1) calls the extension too, as a vararg takes no single named argument
+        // InfixMembersCompanionHolder.variadic(other = 1) calls the extension too, as a vararg takes no single named argument,
+        // while InfixMembersCompanionHolder.variadic(1) calls the member, see #460
         resolver.resolve("com.xemantic.kotlin.introspection.test.InfixMembersCompanionHolder.variadic") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InfixMembersCompanionHolder.variadic [page 1/1]
             companion object : InfixCompanionSupertype {
                 fun variadic(vararg other: Int): Int
             }
             // from com.xemantic.kotlin.introspection.test
-            /* called as InfixMembersCompanionHolder.variadic(…) */ infix fun InfixCompanionSupertype.variadic(other: Int): Int
+            /* called as InfixMembersCompanionHolder variadic … */ infix fun InfixCompanionSupertype.variadic(other: Int): Int
         """.trimIndent()
     }
 
@@ -2908,14 +2909,15 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should hint infix extension on supertype of companion object as called on class name next to property of function type`() {
-        // InfixMembersCompanionHolder.functionTyped(other = 1) calls the extension too, as a function type takes no named argument
+        // InfixMembersCompanionHolder.functionTyped(other = 1) calls the extension too, as a function type takes no named argument,
+        // while InfixMembersCompanionHolder.functionTyped(1) invokes the property, see #460
         resolver.resolve("com.xemantic.kotlin.introspection.test.InfixMembersCompanionHolder.functionTyped") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.InfixMembersCompanionHolder.functionTyped [page 1/1]
             companion object : InfixCompanionSupertype {
                 val functionTyped: (Int) -> Int
             }
             // from com.xemantic.kotlin.introspection.test
-            /* called as InfixMembersCompanionHolder.functionTyped(…) */ infix fun InfixCompanionSupertype.functionTyped(other: Int): Int
+            /* called as InfixMembersCompanionHolder functionTyped … */ infix fun InfixCompanionSupertype.functionTyped(other: Int): Int
         """.trimIndent()
     }
 
@@ -3079,6 +3081,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has no hasNext`() {
+        // for (x in MissingHasNextIteratorCompanionHolder) does not compile, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.MissingHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.MissingHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : MissingHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has operator extension of only one of hasNext and next`() {
+        // for (x in HalfExtendedIteratorCompanionHolder) calls the member next, which is no operator, failing to compile, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HalfExtendedIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HalfExtendedIteratorCompanionHolder.iterator [page 1/1]
+            companion object : HalfExtendedIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should hint operator extension iterator whose iterator has member next which is no operator next to operator extension next as called by for loop`() {
         // for (x in ExtensionNextIteratorCompanionHolder) calls the operator extension next, not the member, see #443
         resolver.resolve("com.xemantic.kotlin.introspection.test.ExtensionNextIteratorCompanionHolder.iterator") sameAsKotlin """
@@ -3124,6 +3148,50 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test
             /* called as RenamedParameterCompanionHolder.f(x = …) */ fun RenamedParameterCompanionSupertype.f(x: Int): String
         """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension on supertype of companion object as called by arguments by position and by name next to member of swapped parameter names`() {
+        // SwappedParameterCompanionHolder.swapped(x = 1, y = 2) calls the member, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SwappedParameterCompanionHolder.swapped") should {
+            have(
+                lines().last() == "/* called as SwappedParameterCompanionHolder.swapped(…, y = …) */ " +
+                    "fun SwappedParameterCompanionSupertype.swapped(x: Int, y: Int): String"
+            )
+        }
+    }
+
+    @Test
+    fun `should resolve companion object members without extension on its supertype whose every call by name they take`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SwappedParameterCompanionHolder.both") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SwappedParameterCompanionHolder.both [page 1/1]
+            companion object : SwappedParameterCompanionSupertype {
+                fun both(y: Int, x: Int): Int
+                fun both(x: Number, z: Int = …, y: Number = …): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint extension on supertype of companion object as called by named arguments next to vararg member`() {
+        // SwappedParameterCompanionHolder.spread(1) calls the member, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SwappedParameterCompanionHolder.spread") should {
+            have(
+                lines().last() == "/* called as SwappedParameterCompanionHolder.spread(x = …) */ " +
+                    "fun SwappedParameterCompanionSupertype.spread(x: Int): String"
+            )
+        }
+    }
+
+    @Test
+    fun `should hint extension on supertype of companion object as called by named arguments next to member property of function type`() {
+        // SwappedParameterCompanionHolder.invoked(1) invokes the property, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SwappedParameterCompanionHolder.invoked") should {
+            have(
+                lines().last() == "/* called as SwappedParameterCompanionHolder.invoked(x = …) */ " +
+                    "fun SwappedParameterCompanionSupertype.invoked(x: Int): String"
+            )
+        }
     }
 
     @Test
@@ -3501,6 +3569,37 @@ class KotlinIntrospectorTest {
             fun acceptJoined(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask): Int
             // from com.xemantic.kotlin.introspection.test
             fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining not null and nullable parameter types without extension taking nullable parameter`() {
+        // samMemberShadowing.acceptNotNullFirst(task) of task: (String?) -> Unit calls the member,
+        // as K2 types the joined run(String) by the superinterface named first, (String) -> Unit, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNotNullFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNotNullFirst [page 1/1]
+            fun acceptNotNullFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullFirstStringTask): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining nullable and not null parameter types with extension taking not null parameter`() {
+        // samMemberShadowing.acceptNullableFirst(task) of task: (String) -> Unit calls the extension,
+        // as K2 types the joined run(String) by the superinterface named first, (String?) -> Unit, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNullableFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.acceptNullableFirst [page 1/1]
+            fun acceptNullableFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringTask): Int
+            // from com.xemantic.kotlin.introspection.test
+            fun SamMemberShadowedSupertype.acceptNullableFirst(x: (String) -> Unit): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve member taking Java functional interface joining nullable and not null return types without extension taking not null return type`() {
+        // samMemberShadowing.getNullableFirst(task) of task: () -> String calls the member, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SamMemberShadowing.getNullableFirst") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SamMemberShadowing.getNullableFirst [page 1/1]
+            fun getNullableFirst(x: com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringGetter): Int
         """.trimIndent()
     }
 

@@ -360,6 +360,8 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - kotlinc compiling many probe files in one run reports the errors of the backend, like `inherited platform declarations clash`,
   only when no file of the run has an error of the frontend —
   compile the files which passed again, without the failing ones, until none of them fails.
+  The same holds for warnings: while any file of the run has an error, kotlinc prints no warning at all,
+  so a probe judged by a deprecation marker, like `@Deprecated("EXT")`, reads as not reaching the extension (#460).
 
 - A call missing an argument names the parameter of the member kotlinc picks, like the `p0` of a Java method,
   while a named call still takes the name of a Kotlin member merged with it, like `m13(a = arrayOf(""))` —

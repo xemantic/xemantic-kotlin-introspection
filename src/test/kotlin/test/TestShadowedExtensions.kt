@@ -29,7 +29,10 @@ import com.xemantic.kotlin.introspection.test.other.JavaInvokedKotlinSubTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTask
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedTaskOf
 import com.xemantic.kotlin.introspection.test.other.JavaInvokedVarargTask
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullFirstStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNotNullStringGetter
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringGetter
+import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableFirstStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedNullableStringTask
 import com.xemantic.kotlin.introspection.test.other.JavaJoinedRunTask
 import com.xemantic.kotlin.introspection.test.other.JavaNoAbstractMethodTask
@@ -1295,6 +1298,9 @@ class SamMemberShadowing : SamMemberShadowedSupertype {
     fun supply(x: Runnable): Int = 0
     fun getJoined(x: JavaJoinedNotNullStringGetter): Int = 0
     fun acceptJoined(x: JavaJoinedNullableStringTask): Int = 0
+    fun acceptNotNullFirst(x: JavaJoinedNotNullFirstStringTask): Int = 0
+    fun acceptNullableFirst(x: JavaJoinedNullableFirstStringTask): Int = 0
+    fun getNullableFirst(x: JavaJoinedNullableFirstStringGetter): Int = 0
 }
 
 fun SamMemberShadowedSupertype.run(x: () -> Unit): Int = 1
@@ -1308,6 +1314,16 @@ fun SamMemberShadowedSupertype.supply(x: () -> String): Int = 1
 fun SamMemberShadowedSupertype.getJoined(x: () -> String?): Int = 1
 
 fun SamMemberShadowedSupertype.acceptJoined(x: (String) -> Unit): Int = 1
+
+// next to members taking Java functional interfaces joining methods which disagree on nullability, see #460:
+// samMemberShadowing.acceptNotNullFirst(task) of task: (String?) -> Unit calls the member, its run typed as (String) -> Unit,
+// while samMemberShadowing.acceptNullableFirst(task) of task: (String) -> Unit calls the extension, its run typed as (String?) -> Unit,
+// and samMemberShadowing.getNullableFirst(task) of task: () -> String calls the member
+fun SamMemberShadowedSupertype.acceptNotNullFirst(x: (String?) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.acceptNullableFirst(x: (String) -> Unit): Int = 1
+
+fun SamMemberShadowedSupertype.getNullableFirst(x: () -> String): Int = 1
 
 // members taking suspend function types nested in a type argument, or given a reference to a suspend function, see #409,
 // like suspendTypeArgumentShadowing.all(tasks) of tasks: List<suspend () -> Unit>, or .run(::suspending), or .run(reference)
@@ -1444,6 +1460,41 @@ class NoOperatorIteratorLoneHolder {
 
 operator fun NoOperatorIteratorCompanionSupertype.iterator(): NoOperatorIterator = NoOperatorIterator()
 
+// operator extensions iterator returning types of no hasNext, or of a hasNext and a next which are no operators,
+// next to an operator extension of only one of them, so that for (x in MissingHasNextIteratorCompanionHolder),
+// and for (x in HalfExtendedIteratorCompanionHolder) do not compile, see #460:
+// next to a member iterator no call reaches the extensions
+interface MissingHasNextIteratorCompanionSupertype
+
+class MissingHasNextIterator {
+    operator fun next(): Int = 0
+}
+
+class MissingHasNextIteratorCompanionHolder {
+    companion object : MissingHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun MissingHasNextIteratorCompanionSupertype.iterator(): MissingHasNextIterator = MissingHasNextIterator()
+
+interface HalfExtendedIteratorCompanionSupertype
+
+class HalfExtendedIterator {
+    fun hasNext(): Boolean = false
+    fun next(): Int = 0
+}
+
+operator fun HalfExtendedIterator.hasNext(): Boolean = false
+
+class HalfExtendedIteratorCompanionHolder {
+    companion object : HalfExtendedIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun HalfExtendedIteratorCompanionSupertype.iterator(): HalfExtendedIterator = HalfExtendedIterator()
+
 // operator extensions iterator returning types of a member next which is no operator next to an operator extension next,
 // which kotlinc calls instead, or of a member hasNext which is no operator taking a context parameter, which it passes over,
 // so that for (x in ExtensionNextIteratorCompanionHolder) and for (x in ContextHasNextIteratorCompanionHolder) compile, see #443
@@ -1501,6 +1552,32 @@ fun RenamedParameterCompanionSupertype.f(x: Int): String = ""
 operator fun RenamedParameterCompanionSupertype.plus(x: Int): String = ""
 
 operator fun RenamedParameterCompanionSupertype.getValue(thisRef: Any?, property: KProperty<*>): String = ""
+
+// extensions on the supertype of a companion object next to its members which take the arguments also given all by name, see #460:
+// next to swapped parameters SwappedParameterCompanionHolder.swapped(x = 1, y = 2) calls the member,
+// but SwappedParameterCompanionHolder.swapped(1, y = 2) the extension, as the member is given y twice,
+// while next to a member taking them swapped, and one taking y by name only, no call reaches the extension both,
+// and next to a vararg, or a property of a function type, SwappedParameterCompanionHolder.spread(1) calls the member,
+// but SwappedParameterCompanionHolder.spread(x = 1) the extension
+interface SwappedParameterCompanionSupertype
+
+class SwappedParameterCompanionHolder {
+    companion object : SwappedParameterCompanionSupertype {
+        fun swapped(y: Int, x: Int): Int = 0
+        fun both(y: Int, x: Int): Int = 0
+        fun both(x: Number, z: Int = 0, y: Number = 0): Int = 0
+        fun spread(vararg other: Int): Int = 0
+        val invoked: (Int) -> Int get() = { it }
+    }
+}
+
+fun SwappedParameterCompanionSupertype.swapped(x: Int, y: Int): String = ""
+
+fun SwappedParameterCompanionSupertype.both(x: Int, y: Int): String = ""
+
+fun SwappedParameterCompanionSupertype.spread(x: Int): String = ""
+
+fun SwappedParameterCompanionSupertype.invoked(x: Int): String = ""
 
 // infix operator extensions on the supertype of a companion object, next to its members of their names:
 // next to an operator which is not infix, also an inherited one, only InfixOperatorNextToOperatorHolder plus 1 calls the extension,

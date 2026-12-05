@@ -2231,13 +2231,28 @@ internal class DefaultKotlinIntrospector(
         }
         // the functions of the companion object called instead of the function by its name only when its arguments are given by position,
         // like fun f(other: Int) for Foo.f(1), unlike for Foo.f(x = 1), of fun Bar.f(x: Int), see formatCalledOnClassName, see #443
-        fun membersCalledByPosition(function: KmFunction): List<KmFunction> {
+        // also into a vararg, like fun f(vararg other: Int), or through a property of a function type, like val f: (Int) -> Int,
+        // told as null, see takesCall, see #460
+        fun membersCalledByPosition(function: KmFunction): List<KmFunction?> {
             if (apiCompanion == null || companionName == null || function.valueParameters.isEmpty()) return emptyList()
-            return publicMembersNamed(apiCompanion.kmClass, apiCompanion.foundClass, function.name, apiCompanion.apiClass).mapNotNull { member ->
-                (member as? Member.Function)?.function?.takeIf {
-                    it.shadowsAsMember(function, companionName, { companionSupertypes }, isCalledOnlyByName = true, isByPosition = true)
-                }
+            return publicMembersNamed(apiCompanion.kmClass, apiCompanion.foundClass, function.name, apiCompanion.apiClass)
+                .filter { member -> takesCall(member, function, companionName, { companionSupertypes }, function.valueParameters.size) == true }
+                .map { member -> (member as? Member.Function)?.function }
+        }
+        // the number of the arguments given by position, before the ones given by name, of the first call of the function by its name
+        // which no member of the companion object takes, see takesCall, like 0 of Foo.f(x = …, y = …), or 1 of Foo.f(…, y = …)
+        // next to fun f(y: Int, x: Int), which takes the arguments of fun Bar.f(x: Int, y: Int) given all by name, see #460,
+        // or NEVER_CALLED when each of them takes every such call, or null when not told
+        fun positionalCountOfNamedCall(function: KmFunction): Int? {
+            if (apiCompanion == null || companionName == null) return null
+            val members = publicMembersNamed(apiCompanion.kmClass, apiCompanion.foundClass, function.name, apiCompanion.apiClass)
+            var isTold = true
+            for (count in 0 until function.valueParameters.size) {
+                val taken = members.map { member -> takesCall(member, function, companionName, { companionSupertypes }, count) }
+                if (taken.all { it == false }) return count
+                if (true !in taken) isTold = false
             }
+            return if (isTold) NEVER_CALLED else null
         }
         // a public constructor of the class called instead of an operator invoke for Foo(1), its arguments given by position,
         // see isConstructedInsteadOf, so that only Foo.Companion(1) is told to call it, see operatorCallForm
@@ -2265,6 +2280,12 @@ internal class DefaultKotlinIntrospector(
         fun isNeverCalledOnClassName(extension: IndexedExtension): Boolean {
             val function = extension.function
             if (extension.isAlsoCalledOnInstance) return false
+            // neither an operator, nor infix, whose every call by its name some member takes, see positionalCountOfNamedCall
+            if (!function.isOperator && !function.isInfix && membersCalledByPosition(function).isNotEmpty() &&
+                positionalCountOfNamedCall(function) == NEVER_CALLED
+            ) {
+                return true
+            }
             val members = membersCalledByName(function).ifEmpty { return false }
             if (function.isInfix && members.none { it?.isInfix == true }) return false
             if (!function.isOperator || members.any { it?.isOperator == true }) return true
@@ -2314,6 +2335,7 @@ internal class DefaultKotlinIntrospector(
                             statementOperator = function,
                             areFormerComponentsCalled = ::areFormerComponentsCalled,
                             membersCalledByPosition = if (members.isEmpty()) membersCalledByPosition(function) else emptyList(),
+                            positionalCount = { positionalCountOfNamedCall(function)?.takeIf { it != NEVER_CALLED } ?: 0 },
                             companionQualifier = enumCompanion.takeIf { function.name == "values" || function.name == "valueOf" }
                         )
                     }
@@ -16370,7 +16392,10 @@ internal class DefaultKotlinIntrospector(
      * @param membersCalledByPosition the members called instead of the [statementOperator], the extension, when no [function] is,
      *   for a call by its name giving the arguments by position, like `fun f(other: Int)` for `Foo.f(1)`,
      *   so that it is told by its operator form, or its infix one, unless such a member is called so too,
-     *   or else by its name, giving the arguments by name, like `/* called as Foo.f(x = …) */`, see #443.
+     *   or else by its name, giving the arguments by name, like `/* called as Foo.f(x = …) */`, see #443,
+     *   each a function, or `null` of a property of a function type invoked, see #460.
+     * @param positionalCount the number of the arguments of the call by name given by position, before the ones given by name,
+     *   like 1 of `/* called as Foo.f(…, y = …) */`, next to a member `f(y: Int, x: Int)`, which takes them all given by name, see #460.
      * @param companionQualifier the name of the companion object, if the extension is called only on it,
      *   like `/* called as Color.Companion.values() */`, next to a member of an enum class called instead, see #443.
      */
@@ -16384,7 +16409,8 @@ internal class DefaultKotlinIntrospector(
         isConstructed: () -> Boolean = { false },
         statementOperator: KmFunction? = null,
         areFormerComponentsCalled: (index: Int) -> Boolean = { false },
-        membersCalledByPosition: List<KmFunction> = emptyList(),
+        membersCalledByPosition: List<KmFunction?> = emptyList(),
+        positionalCount: () -> Int = { 0 },
         companionQualifier: String? = null
     ): String {
         val className = escapeQualifiedName(kmClass.name.substringAfterLast('/'))
@@ -16402,11 +16428,16 @@ internal class DefaultKotlinIntrospector(
             if (form != null) return "/* called as $form */ "
         } else if (statementOperator != null && membersCalledByPosition.isNotEmpty()) {
             val form = (
-                if (statementOperator.isOperator && membersCalledByPosition.none { it.isOperator }) {
+                if (statementOperator.isOperator && membersCalledByPosition.none { it?.isOperator == true }) {
                     operatorCallForm(kmClass, className, statementOperator, isConstructed, areFormerComponentsCalled)
                 } else null
-            ) ?: (if (statementOperator.isInfix && membersCalledByPosition.none { it.isInfix }) "$className ${escapeIdentifier(name)} …" else null)
-                ?: "$className.${escapeIdentifier(name)}(${statementOperator.valueParameters.joinToString { "${escapeIdentifier(it.name)} = …" }})"
+            ) ?: (if (statementOperator.isInfix && membersCalledByPosition.none { it?.isInfix == true }) "$className ${escapeIdentifier(name)} …" else null)
+                ?: positionalCount().let { count ->
+                    val arguments = statementOperator.valueParameters.withIndex().joinToString { (index, parameter) ->
+                        if (index < count) "…" else "${escapeIdentifier(parameter.name)} = …"
+                    }
+                    "$className.${escapeIdentifier(name)}($arguments)"
+                }
             return "/* called as $form */ "
         } else if (statementOperator != null) {
             statementCallForm(className, statementOperator, areFormerComponentsCalled)?.let { return "/* called as $it */ " }
@@ -16479,10 +16510,12 @@ internal class DefaultKotlinIntrospector(
     /**
      * Whether a for loop iterates the type which the operator `iterator` [function] returns, see [statementCallForm],
      * unlike a nullable one, or one of a public member `hasNext()`, or `next()`, which is no operator,
-     * which kotlinc calls, failing to compile, like `fun hasNext(): Boolean`, see #443,
-     * but not one taking context parameters, or type parameters, like `fun <T> next(): T`, which kotlinc passes over,
-     * nor one next to an operator extension of its name, which kotlinc calls instead, like `operator fun It.next()`,
+     * which kotlinc calls, failing to compile, like `fun hasNext(): Boolean`, see #443, or of none of them, see #460,
+     * as one taking context parameters, or type parameters, like `fun <T> next(): T`, which kotlinc passes over,
+     * unless next to an operator extension of its name, of each of them, which kotlinc calls instead, like `operator fun It.next()`,
      * told of any on the class, on a supertype, or on a type parameter, of the extension index, see #443,
+     * but not one taking context parameters, which a for loop outside the context does not call, see #460,
+     * while kotlinc 2.4.21 compiles a for loop through a private one of another file, which fails with `NoSuchMethodError`,
      * as verified with kotlinc 2.4.21, while one of a class not found, or a Java class, or of operator extensions only, is told to be.
      */
     @OptIn(ExperimentalContextParameters::class)
@@ -16493,17 +16526,22 @@ internal class DefaultKotlinIntrospector(
         val declarations = inheritedDeclarations(name)?.takeIf { it !is JavaClass } ?: return true
         val kmClass = declarations.kmClass ?: return true
         val apiClass = apiClasses.apiClass(declarations.located(kmClass.name)) ?: return true
+        // the names of no operator member, either a member which is no operator, or none at all, see #460
         val nonOperatorNames = listOf("hasNext", "next").filter { operatorName ->
-            publicMembersNamed(kmClass, declarations, operatorName, apiClass).any { member ->
-                member is Member.Function && !member.function.isOperator && member.function.valueParameters.isEmpty() &&
+            publicMembersNamed(kmClass, declarations, operatorName, apiClass).none { member ->
+                member is Member.Function && member.function.isOperator && member.function.valueParameters.isEmpty() &&
                     member.function.typeParameters.isEmpty() && member.function.contextParameters.isEmpty()
             }
         }
         if (nonOperatorNames.isEmpty()) return true
         val receiverKeys = supertypesOf(kmClass, declarations::located).names + kmClass.name.replace('/', '.') + ANY_CLASS_NAME.replace('/', '.')
-        return extensionIndex.any { (key, extensions) ->
-            (key in receiverKeys || key.contains('[')) && extensions.any { extension ->
-                extension.function.name in nonOperatorNames && extension.function.isOperator && extension.function.valueParameters.isEmpty()
+        // an operator extension of each of them, taking no context parameters, which a for loop outside the context does not call
+        return nonOperatorNames.all { operatorName ->
+            extensionIndex.any { (key, extensions) ->
+                (key in receiverKeys || key.contains('[')) && extensions.any { extension ->
+                    extension.function.name == operatorName && extension.function.isOperator && extension.function.valueParameters.isEmpty() &&
+                        extension.function.contextParameters.isEmpty()
+                }
             }
         }
     }
@@ -16562,6 +16600,83 @@ internal class DefaultKotlinIntrospector(
         }.shadowsAsMember(function, companionName, companionSupertypes, isCalledOnlyByName = true)
     }
 
+    /**
+     * Whether the [member] of a companion object, named [companionName], takes the call of the [function] by its name,
+     * an extension on a supertype of the companion object, giving its first arguments by position, as many as the [positionalCount],
+     * and the other ones by name, like `Foo.f(1, y = 2)` of `fun Bar.f(x: Int, y: Int)`, see #460:
+     * a function taking them like a member function would, see [shadowsAsMember], the arguments given by position
+     * also into its vararg, like `fun f(vararg other: Int)` for `Foo.f(1)`, the ones given by name by the names of its parameters,
+     * in any order, like `fun f(y: Int, x: Int)` for `Foo.f(x = 1, y = 2)`, but not for `Foo.f(1, y = 2)`, which names
+     * a parameter already given by position, as verified with kotlinc 2.4.21,
+     * or a property of a function type, read anywhere, invoked for the call giving all the arguments by position,
+     * like `val f: (Int) -> Int` for `Foo.f(1)`, but for no named argument, as a function type has no parameter names,
+     * nor for a single element given by name to a vararg, like `fun f(vararg x: Int)` for `Foo.f(x = 1)`,
+     * or `null` when not told, like of a property of another type, which might be invoked anyway.
+     *
+     * @param companionSupertypes the supertypes of the companion object, see [shadowsAsMember].
+     */
+    @OptIn(ExperimentalContextParameters::class)
+    private fun takesCall(
+        member: Member,
+        function: KmFunction,
+        companionName: String,
+        companionSupertypes: () -> ClassSupertypes?,
+        positionalCount: Int
+    ): Boolean? = when (member) {
+        is Member.Function -> {
+            val parameters = member.function.valueParameters
+            val varargIndex = parameters.indexOfFirst { it.varargElementType != null }
+            // the parameters of the member given the arguments of the function, in its order, and the indices of the ones given
+            val given = ArrayList<KmValueParameter>()
+            val bound = HashSet<Int>()
+            function.valueParameters.forEachIndexed { index, parameter ->
+                if (index < positionalCount) {
+                    when {
+                        varargIndex in 0..index -> {
+                            given += KmValueParameter(parameter.name).also { it.type = parameters[varargIndex].varargElementType!! }
+                            bound += varargIndex
+                        }
+                        index < parameters.size -> {
+                            given += parameters[index]
+                            bound += index
+                        }
+                        else -> return false
+                    }
+                } else {
+                    val named = parameters.indexOfFirst { it.name == parameter.name }
+                    // a single element given by name to a vararg, like Foo.f(x = 1) of fun f(vararg x: Int), is no candidate
+                    if (named < 0 || named in bound || parameters[named].varargElementType != null) return false
+                    given += parameters[named]
+                    bound += named
+                }
+            }
+            KmFunction(member.function.name).also {
+                it.typeParameters += member.function.typeParameters
+                it.contextParameters += member.function.contextParameters
+                it.valueParameters += given + parameters.filterIndexed { index, _ -> index !in bound }
+                it.returnType = member.function.returnType
+            }.shadowsAsMember(function, companionName, companionSupertypes, isCalledOnlyByName = true, isByPosition = true)
+        }
+        is Member.Property -> {
+            val type = member.property.returnType
+            val functionTypeClass = (type.classifier as? KmClassifier.Class)?.name?.let { FunctionTypeClass.of(it.replace('/', '.')) }
+            when {
+                !member.property.isReadAnywhere -> false
+                functionTypeClass?.kind != FunctionTypeKind.FUNCTION || type.isNullable || type.isSuspend -> null
+                positionalCount < function.valueParameters.size -> false
+                else -> {
+                    val types = type.arguments.map { it.type ?: return null }
+                    KmFunction("invoke").also { invoke ->
+                        types.dropLast(1).mapIndexedTo(invoke.valueParameters) { index, parameterType ->
+                            KmValueParameter("p$index").also { it.type = parameterType }
+                        }
+                        invoke.returnType = types.last()
+                    }.shadowsAsMember(function, companionName, companionSupertypes, isCalledOnlyByName = true, isByPosition = true)
+                }
+            }
+        }
+    }
+
     // whether this type is a function type, which is not suspend, and has no receiver, nor context parameters,
     // whose values Kotlin converts to a functional interface, see samFunctionType
     private fun KmType.isLambdaConverted(): Boolean {
@@ -16618,9 +16733,9 @@ internal class DefaultKotlinIntrospector(
      * given the [typeArguments], see [samFunctionType], or `null` if it is not told to be one, like of a generic method,
      * to which Kotlin converts no lambda, also of no parameters, like `<T> void run()`, see #409.
      * The same method inherited from several interfaces, like `run()` of `JAB extends JA, JB`, is one,
-     * of the most specific return type, but of no types of the type variables then, and only when the joined methods
-     * agree on the nullability of their types, as K2 types it by the one telling it, like `() -> String` of `String get()`
-     * joined with `@NotNull String get()`, see #409.
+     * of the most specific return type, but of no types of the type variables then, typed as K2 types it,
+     * when the joined methods agree on the nullability of their types, or else by the nullability they tell, see [joinedSamTypes],
+     * like `() -> String` of `String get()` joined with `@NotNull String get()`, see #409.
      * A platform type, like the `String!` of `void run(String)`, is the type of the most values it is converted from:
      * not nullable as a parameter, nullable as the return type, like of `(String) -> Unit`, or `() -> String?`,
      * but the platform types of a JDK class, of a method overriding another one, and of a method a Kotlin interface declares,
@@ -16643,18 +16758,71 @@ internal class DefaultKotlinIntrospector(
         // the type variables of the clazz only, which the type arguments are given for
         if (method.declaringClass != clazz && method.declaringClass.typeParameters.isNotEmpty()) return null
         val scope = ReflectedTypeParameters(clazz.typeParameters.withIndex().associate { (index, typeVariable) -> typeVariable.name to index })
-        // the types of each of the joined methods, which K2 merges by the nullability one of them tells, see #409
+        // the types of each of the joined methods, which K2 merges by the nullability they tell, see #409, #460
         val joined = abstract.map { javaSamTypes(it, scope) ?: return null }
-        val (parameters, returnType) = joined[abstract.indexOf(method)]
+        val types = joined[abstract.indexOf(method)]
         val isAgreed = joined.all { (otherParameters, otherReturnType) ->
-            otherParameters.map { it.structureKey() } == parameters.map { it.structureKey() } &&
-                otherReturnType.isNullable == returnType.isNullable &&
-                (otherReturnType.classifier != returnType.classifier || otherReturnType.structureKey() == returnType.structureKey()) &&
-                (otherReturnType.classifier == returnType.classifier || (otherReturnType.arguments.isEmpty() && returnType.arguments.isEmpty()))
+            otherParameters.map { it.structureKey() } == types.first.map { it.structureKey() } &&
+                otherReturnType.isNullable == types.second.isNullable &&
+                (otherReturnType.classifier != types.second.classifier || otherReturnType.structureKey() == types.second.structureKey()) &&
+                (otherReturnType.classifier == types.second.classifier || (otherReturnType.arguments.isEmpty() && types.second.arguments.isEmpty()))
         }
-        if (!isAgreed) return null
+        val (parameters, returnType) = if (isAgreed) types else joinedSamTypes(clazz, abstract, joined, types) ?: return null
         val substitution = typeArguments.withIndex().associate { (index, type) -> index to type }
         return parameters.map { it.substituted(substitution) } to returnType.substituted(substitution)
+    }
+
+    /**
+     * The types of the abstract methods of the Java interface, the [clazz], of the [types] of the most specific return type,
+     * joined from its direct superinterfaces, the [abstract] ones, of the [joined] types, disagreeing on their nullability,
+     * see [javaSamFunctionType], as K2 types the joined method, verified with kotlinc 2.4.21, see #460:
+     * the return type not nullable when any of them tells it so, like `() -> String` of `Object get()` joined with `@NotNull String get()`,
+     * and a parameter as the one of the superinterface named first tells it, like `(String?) -> Unit` of `JA extends Nullable, NotNull`,
+     * but `(String) -> Unit` of `JB extends NotNull, Nullable`, or else, of a platform type, not nullable when any other one
+     * tells it so, or nullable when any other one tells that, like `(String?) -> Unit` of `JC extends Platform, Nullable`,
+     * or `null` when not told: of methods not declared by the direct superinterfaces, of types of type arguments,
+     * of other classes, or of methods whose nullability might be told otherwise, see [javaSamTypes].
+     */
+    private fun joinedSamTypes(
+        clazz: Class<*>,
+        abstract: List<Method>,
+        joined: List<Pair<List<KmType>, KmType>>,
+        types: Pair<List<KmType>, KmType>
+    ): Pair<List<KmType>, KmType>? {
+        val superinterfaces = clazz.interfaces.toList()
+        val order = abstract.map { superinterfaces.indexOf(it.declaringClass) }
+        if (order.any { it < 0 } || order.toSet().size != order.size) return null
+        val (parameters, returnType) = types
+        val isPlain = joined.all { (otherParameters, otherReturnType) ->
+            otherParameters.map { it.classifier } == parameters.map { it.classifier } &&
+                (otherParameters + otherReturnType + parameters + returnType).all { it.arguments.isEmpty() }
+        }
+        if (!isPlain) return null
+        // the nullability each method tells of its parameter at the position, or of its return type of no position,
+        // or null of a platform type, in the order of the superinterfaces declaring them
+        val sides = abstract.indices.sortedBy { order[it] }.map<Int, Pair<List<Boolean?>, Boolean?>> { index ->
+            val method = abstract[index]
+            val declaring = method.declaringClass
+            if (declaring.isJdkClass || declaring.interfaces.any { overridesIn(it, method) }) return null
+            // of a Kotlin interface by its metadata, as told in Kotlin
+            if (declaring.isAnnotationPresent(Metadata::class.java)) {
+                val function = kmClassOf(declaring)?.functions?.singleOrNull { function ->
+                    function.name == method.name && function.valueParameters.size == method.parameterCount &&
+                        function.receiverParameterType == null && function.typeParameters.isEmpty()
+                } ?: return null
+                return@map function.valueParameters.map { it.type.isNullable } to function.returnType.isNullable
+            }
+            val (sideParameters, sideReturnType) = joined[index]
+            fun told(type: KmType, position: Int?): Boolean? = if (javaNullabilityTold(method, position)("")) type.isNullable else null
+            sideParameters.mapIndexed { position, type -> told(type, position) } to told(sideReturnType, position = null)
+        }
+        val joinedParameters = parameters.mapIndexed { position, type ->
+            val told = sides.map { (sideParameters, _) -> sideParameters[position] }
+            val isNullable = told.first() ?: (false !in told && true in told)
+            type.copy().also { it.isNullable = isNullable }
+        }
+        val isReturnNullable = sides.none { (_, sideReturnType) -> sideReturnType == false }
+        return joinedParameters to returnType.copy().also { it.isNullable = isReturnNullable }
     }
 
     /**
@@ -18987,6 +19155,9 @@ private class TypeProjections(val projections: Map<Int, KmTypeProjection>) {
 
 // a property invoked through an infix invoke, called by an infix call too, see membersCalledByName
 private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = true }
+
+// no call of an extension by its name reaches it, see positionalCountOfNamedCall
+private const val NEVER_CALLED = -1
 
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }
