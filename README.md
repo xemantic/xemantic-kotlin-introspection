@@ -827,10 +827,12 @@ com.example.AnnotationTestClass
   like a Java override of a Kotlin member taking `T` where kotlinc sees `T!`,
   so some listings of Java classes are wrong with it.
   A build depending on `kotlin-reflect` 2.5 itself, or through another library, resolves it instead of 2.4.21 —
-  keep 2.4.21 there for the listings to stay right.
+  keep 2.4.21 there for the listings to stay right,
+  like by `implementation("org.jetbrains.kotlin:kotlin-reflect") { version { strictly("2.4.21") } }`,
+  which downgrades also the `kotlin-reflect` another library requires, so that a library needing 2.5 may break.
 * Which extensions a class lists as callable on it is judged after the rules of the type inference of Kotlin language version 2.4:
   Kotlin 2.5 at its default language version 2.5 infers some calls differently,
-  accepting some extensions of a self-referring bound, like `fun <T : Comparable<T>> Consumer<T>.f()` on a `Consumer<List<String>>`,
+  accepting some extensions of a self-referring bound, like `fun <T : Comparable<T>> Consumer<T>.f()` of a declared `interface Consumer<in T>` on a `Consumer<List<String>>`,
   which the listing leaves out, and rejecting a few it lists.
 
 ## License
