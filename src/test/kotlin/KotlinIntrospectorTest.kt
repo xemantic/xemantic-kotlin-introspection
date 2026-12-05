@@ -28138,6 +28138,14 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not tell generic hidden member given Int implemented by default of Kotlin interface joined with Java method taking boxed type`() {
+        // the bridge `h(Object)` of the joining class calls its own `h(I)`, the default, as kotlinc 2.4.21 compiles a concrete subclass (#474)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericKotlinJoinedBoxedDefault") should {
+            have("must implement hidden" !in toString())
+        }
+    }
+
+    @Test
     fun `should not tell generic hidden member given Int joined with Java method taking primitive type by Kotlin class`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenGenericKotlinJoinedPrimitive") should {
             have("must implement hidden" !in toString())

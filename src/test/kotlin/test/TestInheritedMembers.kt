@@ -3330,6 +3330,15 @@ abstract class HiddenGenericJavaJoinSub : com.xemantic.kotlin.introspection.test
 abstract class HiddenGenericKotlinJoinedBoxed :
     com.xemantic.kotlin.introspection.test.other.JavaIntegerBody(), HiddenGenericAbstract<Int>
 
+// unless a Kotlin supertype implements it, like a default of an interface overriding it, `h(I)`, which the bridge calls (#474)
+interface HiddenGenericIntDefaultFace : HiddenGenericAbstract<Int> {
+    @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
+    override fun h(t: Int): String = ""
+}
+
+abstract class HiddenGenericKotlinJoinedBoxedDefault :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerBody(), HiddenGenericIntDefaultFace
+
 abstract class HiddenGenericKotlinJoinedPrimitive :
     com.xemantic.kotlin.introspection.test.other.JavaIntBody(), HiddenGenericAbstract<Int>
 

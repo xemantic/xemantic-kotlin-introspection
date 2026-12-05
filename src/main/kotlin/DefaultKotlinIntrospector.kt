@@ -5817,9 +5817,14 @@ internal class DefaultKotlinIntrospector(
         fun bridgedJavaBody(member: Found, type: Class<*>): Boolean? {
             val joining = reflectedValue(default = null) { readKmClass(type) } ?: return null
             val name = joining.name
-            // not of a class declaring a member of the name itself, which the bridge may call
+            // not of a class declaring a member of the name itself, which the bridge may call,
+            // nor of one inheriting a body of the member from a Kotlin supertype, like a default of an interface overriding it,
+            // `h(I)` of an h(t: Int), which the bridge calls, the class compiling a concrete subclass, as kotlinc 2.4.21 tells
             if (name !in kotlinClassNames || member.declaringName !in interfaceNames || member.parameters == null ||
-                joining.functions.any { it.name == member.name }
+                joining.functions.any { it.name == member.name } ||
+                bodies.any { body ->
+                    body.renderedSignature == member.renderedSignature && (body.name == name || isSupertype(body.name, of = name))
+                }
             ) {
                 return null
             }
