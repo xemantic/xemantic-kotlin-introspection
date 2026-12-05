@@ -18,8 +18,13 @@
 
 package com.xemantic.kotlin.introspection.test
 
+import com.xemantic.kotlin.introspection.othermodule.HiddenInternalHasNextIterator
 import com.xemantic.kotlin.introspection.othermodule.InternalHasNextIterator
+import com.xemantic.kotlin.introspection.othermodule.InternalMemberHasNextIterator
+import com.xemantic.kotlin.introspection.othermodule.InternalNonOperatorNextIterator
+import com.xemantic.kotlin.introspection.othermodule.NonOperatorHasNextIterator
 import com.xemantic.kotlin.introspection.othermodule.PrivateHasNextIterator
+import com.xemantic.kotlin.introspection.othermodule.TwoInternalHasNextIterator
 import com.xemantic.kotlin.introspection.test.other.JavaGenericMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaGenericNoParameterMethodTask
 import com.xemantic.kotlin.introspection.test.other.JavaIntArrayTask
@@ -1546,6 +1551,58 @@ class PrivateHasNextIteratorCompanionHolder {
 }
 
 operator fun PrivateHasNextIteratorCompanionSupertype.iterator(): PrivateHasNextIterator = PrivateHasNextIterator()
+
+// operator extensions iterator returning types of another module whose hasNext or next is only an internal member, or an internal extension
+// which is no operator, or whose internal operator extension hasNext kotlinc does not call, see #460
+interface InternalMemberHasNextIteratorCompanionSupertype
+
+class InternalMemberHasNextIteratorCompanionHolder {
+    companion object : InternalMemberHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun InternalMemberHasNextIteratorCompanionSupertype.iterator(): InternalMemberHasNextIterator = InternalMemberHasNextIterator()
+
+interface InternalNonOperatorNextIteratorCompanionSupertype
+
+class InternalNonOperatorNextIteratorCompanionHolder {
+    companion object : InternalNonOperatorNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun InternalNonOperatorNextIteratorCompanionSupertype.iterator(): InternalNonOperatorNextIterator = InternalNonOperatorNextIterator()
+
+interface NonOperatorHasNextIteratorCompanionSupertype
+
+class NonOperatorHasNextIteratorCompanionHolder {
+    companion object : NonOperatorHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun NonOperatorHasNextIteratorCompanionSupertype.iterator(): NonOperatorHasNextIterator = NonOperatorHasNextIterator()
+
+interface TwoInternalHasNextIteratorCompanionSupertype
+
+class TwoInternalHasNextIteratorCompanionHolder {
+    companion object : TwoInternalHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun TwoInternalHasNextIteratorCompanionSupertype.iterator(): TwoInternalHasNextIterator = TwoInternalHasNextIterator()
+
+interface HiddenInternalHasNextIteratorCompanionSupertype
+
+class HiddenInternalHasNextIteratorCompanionHolder {
+    companion object : HiddenInternalHasNextIteratorCompanionSupertype {
+        fun iterator(): Int = 0
+    }
+}
+
+operator fun HiddenInternalHasNextIteratorCompanionSupertype.iterator(): HiddenInternalHasNextIterator = HiddenInternalHasNextIterator()
 
 // operator extensions iterator returning types of a member next which is no operator next to an operator extension next,
 // which kotlinc calls instead, or of a member hasNext which is no operator taking a context parameter, which it passes over,

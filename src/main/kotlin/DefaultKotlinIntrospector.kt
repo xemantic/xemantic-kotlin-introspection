@@ -302,9 +302,9 @@ internal class DefaultKotlinIntrospector(
 
     private val multipleBoundsExtensionPropertyIndex by lazy { extensionPropertyIndex.withMultipleBounds() }
 
-    // the names of the internal top-level operator extensions hasNext and next, by the keys of their receivers,
-    // which a for loop of another module calls anyway, see isIteratedByFor
-    private val internalIteratorOperatorIndex: Map<String, Set<String>>
+    // the internal top-level extensions hasNext and next, operators or not, by the keys of their receivers,
+    // which a for loop of another module calls anyway, as the only candidates of their names, see isIteratedByFor
+    private val internalIteratorOperatorIndex: Map<String, Set<InternalIteratorFunction>>
 
     // the names of all the extensions of the extension indexes, telling whether any is named like a member resolved,
     // see listedExtensions
@@ -16531,10 +16531,13 @@ internal class DefaultKotlinIntrospector(
      * as one taking context parameters, or type parameters, like `fun <T> next(): T`, which kotlinc passes over,
      * unless next to an operator extension of its name, of each of them, which kotlinc calls instead, like `operator fun It.next()`,
      * told of any on the class, on a supertype, or on a type parameter, of the extension index, see #443,
-     * but not one taking context parameters, which a for loop outside the context does not call, see #460,
-     * while kotlinc 2.4.21 compiles a for loop through a private one of another file, which fails with `NoSuchMethodError`,
-     * and through an internal one of another module, which runs, a public JVM method, so that it counts, see #460,
-     * as verified with kotlinc 2.4.21, while one of a class not found, or a Java class, or of operator extensions only, is told to be.
+     * but not one taking context parameters, which a for loop outside the context does not call, see #460.
+     * With no public candidate of the name, kotlinc 2.4.21 calls the only one of the name it cannot see, see [invisibleIteratorFunctions],
+     * an operator or not, which runs when internal, a public JVM method, and fails with `NoSuchMethodError` when private or protected,
+     * so that only an internal one counts, unless deprecated with the `ERROR` level, while it calls none of two of them,
+     * and one deprecated as hidden is none, see #460,
+     * as verified with kotlinc 2.4.21, while one of a class not found, or a Java class, or of operator extensions only, is told to be,
+     * also when a supertype of the class is not found, which might declare the ones not seen.
      */
     @OptIn(ExperimentalContextParameters::class)
     private fun isIteratedByFor(function: KmFunction): Boolean {
@@ -16544,26 +16547,79 @@ internal class DefaultKotlinIntrospector(
         val declarations = inheritedDeclarations(name)?.takeIf { it !is JavaClass } ?: return true
         val kmClass = declarations.kmClass ?: return true
         val apiClass = apiClasses.apiClass(declarations.located(kmClass.name)) ?: return true
-        // the names of no operator member, either a member which is no operator, or none at all, see #460
-        val nonOperatorNames = listOf("hasNext", "next").filter { operatorName ->
-            publicMembersNamed(kmClass, declarations, operatorName, apiClass).none { member ->
-                member is Member.Function && member.function.isOperator && member.function.valueParameters.isEmpty() &&
-                    member.function.typeParameters.isEmpty() && member.function.contextParameters.isEmpty()
+        val receiverKeys = supertypesOf(kmClass, declarations::located).names + kmClass.name.replace('/', '.') + ANY_CLASS_NAME.replace('/', '.')
+        return listOf("hasNext", "next").all { operatorName ->
+            // the public members of the name, which kotlinc calls, passing over the ones taking context parameters, or type parameters
+            val members = publicMembersNamed(kmClass, declarations, operatorName, apiClass).mapNotNull { member ->
+                (member as? Member.Function)?.function?.takeIf {
+                    it.valueParameters.isEmpty() && it.typeParameters.isEmpty() && it.contextParameters.isEmpty()
+                }
+            }
+            if (members.any { it.isOperator }) return@all true
+            // an operator extension, taking no context parameters, which a for loop outside the context does not call
+            val extensions = extensionIndex.entries.flatMap { (key, extensions) ->
+                extensions.filter { extension ->
+                    extension.function.name == operatorName && extension.function.valueParameters.isEmpty() &&
+                        extension.function.contextParameters.isEmpty() && (key in receiverKeys || (key.contains('[') && extension.function.isOperator))
+                }
+            }
+            if (extensions.any { it.function.isOperator }) return@all true
+            if (members.isNotEmpty() || extensions.isNotEmpty()) return@all false
+            val invisible = invisibleIteratorFunctions(kmClass, declarations, operatorName)
+            val internalExtensions = internalIteratorOperatorIndex.entries.flatMapTo(HashSet()) { (key, functions) ->
+                if (key in receiverKeys || key.contains('[')) functions.filter { it.name == operatorName } else emptyList()
+            }
+            when (invisible.functions.size + internalExtensions.size) {
+                0 -> invisible.isSupertypeMissing
+                1 -> invisible.functions.singleOrNull()?.isCalled ?: internalExtensions.single().isCalled
+                else -> false
             }
         }
-        if (nonOperatorNames.isEmpty()) return true
-        val receiverKeys = supertypesOf(kmClass, declarations::located).names + kmClass.name.replace('/', '.') + ANY_CLASS_NAME.replace('/', '.')
-        // an operator extension of each of them, taking no context parameters, which a for loop outside the context does not call,
-        // also an internal one of another module, which kotlinc 2.4.21 calls anyway, a public JVM method, see #460
-        return nonOperatorNames.all { operatorName ->
-            extensionIndex.any { (key, extensions) ->
-                (key in receiverKeys || key.contains('[')) && extensions.any { extension ->
-                    extension.function.name == operatorName && extension.function.isOperator && extension.function.valueParameters.isEmpty() &&
-                        extension.function.contextParameters.isEmpty()
-                }
-            } || internalIteratorOperatorIndex.any { (key, names) -> (key in receiverKeys || key.contains('[')) && operatorName in names }
-        }
     }
+
+    /**
+     * The functions of the [name] taking no parameters, which a for loop of another module cannot see,
+     * see [isIteratedByFor]: the non-public members of the [kmClass], and the internal, and the protected ones of its Kotlin supertypes,
+     * one per path, as an override of a nearer class hides the one of a farther one,
+     * except the ones deprecated as hidden, telling whether a supertype is not found.
+     */
+    private fun invisibleIteratorFunctions(kmClass: KmClass, declarations: ClassDeclarations, name: String): InvisibleIteratorFunctions {
+        val functions = HashMap<String, InvisibleIteratorFunction>()
+        var isSupertypeMissing = false
+        val visited = HashSet<String>()
+        fun walk(kmClass: KmClass, declarations: ClassDeclarations, isOwn: Boolean) {
+            if (!visited.add(kmClass.name)) return
+            val declared = kmClass.functions.firstOrNull {
+                it.name == name && it.receiverParameterType == null && it.valueParameters.isEmpty() && !declarations.isHidden(it)
+            }
+            if (declared != null) {
+                val visibility = declared.visibility
+                if (visibility != Visibility.PUBLIC && (isOwn || visibility == Visibility.INTERNAL || visibility == Visibility.PROTECTED)) {
+                    functions[kmClass.name] = InvisibleIteratorFunction(
+                        isCalled = visibility == Visibility.INTERNAL && declared.typeParameters.isEmpty() &&
+                            declarations.deprecation(declared)?.level != DeprecationLevel.ERROR
+                    )
+                }
+                return
+            }
+            kmClass.supertypes.forEach { supertype ->
+                val supertypeName = (supertype.classifier as? KmClassifier.Class)?.name ?: return@forEach
+                val supertypeDeclarations = inheritedDeclarations(supertypeName)
+                if (supertypeDeclarations == null) {
+                    isSupertypeMissing = true
+                    return@forEach
+                }
+                if (supertypeDeclarations is JavaClass || supertypeDeclarations is BuiltinClass) return@forEach
+                walk(supertypeDeclarations.kmClass ?: return@forEach, supertypeDeclarations, isOwn = false)
+            }
+        }
+        walk(kmClass, declarations, isOwn = true)
+        return InvisibleIteratorFunctions(functions.values.toList(), isSupertypeMissing)
+    }
+
+    private class InvisibleIteratorFunction(val isCalled: Boolean)
+
+    private class InvisibleIteratorFunctions(val functions: List<InvisibleIteratorFunction>, val isSupertypeMissing: Boolean)
 
     /**
      * Whether a public constructor of the [kmClass] is called instead of the operator `invoke` [function],
@@ -17863,7 +17919,7 @@ internal class DefaultKotlinIntrospector(
         val extensionPropertyIndex: Map<String, List<IndexedExtensionProperty>>,
         val classIndex: Map<String, List<String>>,
         val typeAliasIndex: Map<String, String>,
-        val internalIteratorOperatorIndex: Map<String, Set<String>>,
+        val internalIteratorOperatorIndex: Map<String, Set<InternalIteratorFunction>>,
         val classes: Collection<IndexedClass>,
         val readClassFileCount: Int,
         val skippedClassFileCount: Int,
@@ -17893,9 +17949,8 @@ internal class DefaultKotlinIntrospector(
         // the public typealiases not deprecated as hidden, see typeAliasIndex, the first one of a name winning, like a class
         val typeAliases = mutableMapOf<String, String>()
 
-        // the names of the internal top-level operator extensions hasNext and next, by the keys of their receivers,
-        // see internalIteratorOperatorIndex
-        val internalIteratorOperators = mutableMapOf<String, MutableSet<String>>()
+        // the internal top-level extensions hasNext and next, by the keys of their receivers, see internalIteratorOperatorIndex
+        val internalIteratorOperators = mutableMapOf<String, MutableSet<InternalIteratorFunction>>()
 
         // The first occurrence of a class on the classpath wins, as with class loading
         private val indexedClasses = mutableSetOf<String>()
@@ -18017,9 +18072,15 @@ internal class DefaultKotlinIntrospector(
                     typeAliases.putIfAbsent(if (packageName.isEmpty()) typeAlias.name else "$packageName.${typeAlias.name}", className)
                 }
             }
-            kmPackage.functions.filter { it.isInternalIteratorOperator() }.forEach { function ->
+            kmPackage.functions.forEachIndexed { index, function ->
+                if (!function.isInternalIteratorFunction()) return@forEachIndexed
+                val deprecation = classFile.deprecation(function)
+                if (deprecation?.isHidden == true) return@forEachIndexed
+                val iteratorFunction = InternalIteratorFunction(
+                    function.name, "$className#$index", isCalled = deprecation?.level != DeprecationLevel.ERROR
+                )
                 receiverIndexKeys(function.receiverParameterType!!, function.typeParameters).forEach { key ->
-                    internalIteratorOperators.getOrPut(key) { mutableSetOf() } += function.name
+                    internalIteratorOperators.getOrPut(key) { mutableSetOf() } += iteratorFunction
                 }
             }
             val source = packageSourceOf(className, classFile.metadata?.packageName.orEmpty())
@@ -19194,12 +19255,19 @@ private val INFIX_INVOKED_PROPERTY = KmFunction("invoke").also { it.isInfix = tr
 // no call of an extension by its name reaches it, see positionalCountOfNamedCall
 private const val NEVER_CALLED = -1
 
-// whether this function is an internal operator extension hasNext or next, taking no parameters, nor context parameters,
-// which a for loop of another module calls anyway, see internalIteratorOperatorIndex
+// whether this function is an internal extension hasNext or next, an operator or not, taking no parameters, nor context parameters,
+// which a for loop of another module calls anyway, as the only candidate of its name, see internalIteratorOperatorIndex
 @OptIn(ExperimentalContextParameters::class)
-private fun KmFunction.isInternalIteratorOperator(): Boolean =
-    visibility == Visibility.INTERNAL && isOperator && (name == "hasNext" || name == "next") && receiverParameterType != null &&
+private fun KmFunction.isInternalIteratorFunction(): Boolean =
+    visibility == Visibility.INTERNAL && (name == "hasNext" || name == "next") && receiverParameterType != null &&
         valueParameters.isEmpty() && contextParameters.isEmpty()
+
+/**
+ * An internal extension `hasNext` or `next` of the [name], see [isInternalIteratorFunction], told apart by its [id],
+ * the facade class and the position of the function in it, as it is indexed under each key of its receiver,
+ * which a for loop [isCalled] through, unless deprecated with the `ERROR` level.
+ */
+internal data class InternalIteratorFunction(val name: String, val id: String, val isCalled: Boolean)
 
 // the read-only collection types of the mutable ones, like kotlin/collections/List of kotlin/collections/MutableList, see collectionVariants
 private val READ_ONLY_COLLECTION_TYPES: Map<String, String> = MUTABLE_COLLECTION_TYPES.entries.associate { (readOnly, mutable) -> mutable to readOnly }

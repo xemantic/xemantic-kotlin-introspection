@@ -319,6 +319,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   passes the frontend of kotlinc 2.4.21 and crashes the JVM backend (`Exception while generating code`, `No argument for parameter … ExtensionReceiver`) with no `error:` line —
   a batch of such probes dies whole, so compile them on their own.
 
+- A for loop of another module compiles through a `hasNext` or `next` it cannot see — internal, private or protected, member or extension, even one which is no `operator` —
+  when it is the only candidate of its name and no visible one exists, while a visible member or extension which is no operator still fails with `'operator' modifier is required`,
+  and two invisible ones fail with `none of the 'hasNext()' functions is applicable`.
+  Compiling tells nothing more: the internal ones run, the private and protected ones fail with `NoSuchMethodError: …access$hasNext`, so run such a probe — see `isIteratedByFor` (#460).
+
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
   is an artifact of the receiver: the hint of the class listing stays `val` for the type parameter (#372), see `settersInDeclarationOrder` —
   and javac rejects a private `setValue(T)` next to a public one of the same substituted signature (`weaker access privileges`),

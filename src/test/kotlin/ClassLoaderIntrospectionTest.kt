@@ -2616,6 +2616,28 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should hint operator extension iterator as called by for loop when superclass of its iterator is missing from the classpath`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentIteratorBase.class")
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentBaseIteratorCompanionHolder.iterator"
+        )
+
+        // then
+        // the operators hasNext and next of the missing superclass cannot be seen, so the iterator is told to be iterated, see #460
+        signature sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.AbsentBaseIteratorCompanionHolder.iterator [page 1/1]
+            companion object : AbsentBaseIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.isolated
+            /* called as for (x in AbsentBaseIteratorCompanionHolder) */ operator fun AbsentBaseIteratorCompanionSupertype.iterator(): AbsentBaseIterator
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve nested class of outer class without class file`() {
         // given
         val introspector = introspectorWithoutAbsentClass("MissingOuter.class")

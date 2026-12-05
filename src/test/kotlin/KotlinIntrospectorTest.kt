@@ -3127,6 +3127,65 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should hint operator extension iterator whose iterator has only internal member hasNext of other module which is no operator as called by for loop`() {
+        // for (x in InternalMemberHasNextIteratorCompanionHolder) compiles and runs, kotlinc 2.4.21 calling the only hasNext, passing over its visibility and modifier, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalMemberHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalMemberHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : InternalMemberHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in InternalMemberHasNextIteratorCompanionHolder) */ operator fun InternalMemberHasNextIteratorCompanionSupertype.iterator(): com.xemantic.kotlin.introspection.othermodule.InternalMemberHasNextIterator
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hint operator extension iterator whose iterator has only internal extension next of other module which is no operator as called by for loop`() {
+        // for (x in InternalNonOperatorNextIteratorCompanionHolder) compiles and runs, kotlinc 2.4.21 calling the only next, passing over its visibility and modifier, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InternalNonOperatorNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InternalNonOperatorNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : InternalNonOperatorNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+            // from com.xemantic.kotlin.introspection.test
+            /* called as for (x in InternalNonOperatorNextIteratorCompanionHolder) */ operator fun InternalNonOperatorNextIteratorCompanionSupertype.iterator(): com.xemantic.kotlin.introspection.othermodule.InternalNonOperatorNextIterator
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has public member hasNext which is no operator next to internal operator extension`() {
+        // for (x in NonOperatorHasNextIteratorCompanionHolder) calls the public member, which is no operator, failing to compile, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NonOperatorHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NonOperatorHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : NonOperatorHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has internal member hasNext next to internal operator extension hasNext`() {
+        // for (x in TwoInternalHasNextIteratorCompanionHolder) fails to compile, as none of the two invisible hasNext functions is applicable, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.TwoInternalHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.TwoInternalHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : TwoInternalHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve companion object member without operator extension iterator whose iterator has only internal operator extension hasNext deprecated as hidden`() {
+        // for (x in HiddenInternalHasNextIteratorCompanionHolder) fails to compile, see #460
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenInternalHasNextIteratorCompanionHolder.iterator") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenInternalHasNextIteratorCompanionHolder.iterator [page 1/1]
+            companion object : HiddenInternalHasNextIteratorCompanionSupertype {
+                fun iterator(): Int
+            }
+        """.trimIndent()
+    }
+
+    @Test
     fun `should hint operator extension iterator whose iterator has member next which is no operator next to operator extension next as called by for loop`() {
         // for (x in ExtensionNextIteratorCompanionHolder) calls the operator extension next, not the member, see #443
         resolver.resolve("com.xemantic.kotlin.introspection.test.ExtensionNextIteratorCompanionHolder.iterator") sameAsKotlin """
