@@ -144,6 +144,22 @@ class ReflectedDeclarationsTest {
     }
 
     @Test
+    fun `should tell the JDK methods of the built-in types which the compiler considers`() {
+        // given - the JDK methods of the built-in types the compiler knows of, of kotlin-reflect, the same as of the compiler
+        val signatures = Class.forName("kotlin.reflect.jvm.internal.impl.builtins.jvm.JvmBuiltInsSignatures")
+        val instance = signatures.getField("INSTANCE").get(null)
+        fun signaturesOf(name: String) = signatures.getMethod("get$name").invoke(instance) as Set<*>
+
+        // when
+        val considered = listOf(
+            "VISIBLE_METHOD_SIGNATURES", "HIDDEN_METHOD_SIGNATURES", "DEPRECATED_LIST_METHODS", "DROP_LIST_METHOD_SIGNATURES"
+        ).flatMapTo(HashSet()) { signaturesOf(it) }
+
+        // then
+        assert(considered == CONSIDERED_JDK_METHODS)
+    }
+
+    @Test
     fun `should enhance the types of the JDK methods which the compiler enhances as definitely not nullable`() {
         // given - the enhanced JDK signatures of kotlin-reflect, the same as of the compiler, of the classes which are not final
         val info = Class.forName("kotlin.reflect.jvm.internal.impl.load.java.typeEnhancement.PredefinedEnhancementInfoKt")
@@ -894,12 +910,21 @@ class ReflectedDeclarationsTest {
             java.security.Permission::class, java.net.URI::class, java.util.regex.Matcher::class,
             JavaConvertedShapes::class, JavaConvertedShapes.Inner::class
         )
+        // the methods of the final classes the compiler enhances, which kotlin-reflect 2.5 enhances too,
+        // like the Consumer<in T> of ifPresent of java.util.Optional, never converted,
+        // as no class kotlin-reflect cannot describe extends a final class
+        val info = Class.forName("kotlin.reflect.jvm.internal.impl.load.java.typeEnhancement.PredefinedEnhancementInfoKt")
+        val enhanced = (info.getDeclaredField("PREDEFINED_FUNCTION_ENHANCEMENT_INFO_BY_SIGNATURE")
+            .apply { isAccessible = true }.get(null) as Map<*, *>).keys
+        fun isEnhancedOfFinalClass(method: java.lang.reflect.Method) =
+            java.lang.reflect.Modifier.isFinal(method.declaringClass.modifiers) && jvmSignature(method) in enhanced
 
         // when
         val mismatches = classes.flatMap { kClass ->
             kClass.declaredMemberFunctions.mapNotNull { function ->
                 // the members overriding the ones of the built-in types are never converted, see javaMembersOf
-                val method = function.javaMethod?.takeUnless { overridesBuiltinJavaMethod(it) } ?: return@mapNotNull null
+                val method = function.javaMethod?.takeUnless { overridesBuiltinJavaMethod(it) || isEnhancedOfFinalClass(it) }
+                    ?: return@mapNotNull null
                 // kotlin-reflect fails on some, like the raw Enum of Class<? extends Enum>, see toKmJavaType
                 val reflected = runCatching { introspector.formatReflectedFunction(function) }.getOrElse { return@mapNotNull null }
                 val converted = introspector.formatJavaFunction(method)

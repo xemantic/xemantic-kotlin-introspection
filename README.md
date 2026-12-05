@@ -349,14 +349,14 @@ com.example.AnnotationTestClass
   together with their companion objects, like the one of `kotlin.Int`, whose members also resolve by the name of the type,
   like `kotlin.Int.MAX_VALUE`.
   The ones with Kotlin metadata of their own, like `kotlin.UInt`, are rendered from it.
-  `kotlin-reflect` only tells the deprecations of their members, which the `.kotlin_builtins` metadata does not carry,
-  and the members of their JVM types only, like `String.chars()`,
+  The deprecations of their members are read from the annotations the `.kotlin_builtins` metadata carries,
+  like of `Char.toInt()`, and `kotlin-reflect` tells the members of their JVM types only, like `String.chars()`,
   whose parameters are named after their positions, like `Throwable.printStackTrace(arg0: java.io.PrintStream?)`,
   as the JDK is compiled without their names, which Kotlin does not let a call to a Java method name anyway,
   and whose parameters of the platform types of Java, like `Throwable!`, accepting `null`, are nullable,
   like `Throwable.initCause(arg0: Throwable?): Throwable`,
   but the JDK members newer than the ones mapped to the built-in type, like `String.indent(Int)` or `String.strip()`,
-  which the compiler does not call, and kotlin-reflect tells deprecated as "not fully supported by Kotlin compiler",
+  which the compiler does not call, as it considers only the JDK members it knows of, like `String.chars()`,
   and the ones the compiler hides, like `Enum.getDeclaringClass()`, or `List.reversed()` of JDK 21,
   whose calls resolve to the extensions instead, like `fun <T> Iterable<T>.reversed()`.
   The mutable collection types also list the members of their JVM types only,
@@ -822,14 +822,6 @@ com.example.AnnotationTestClass
   so the instance should be created once and reused.
   The scan can be disabled with `KotlinIntrospector(scanEntireClasspath = false)`,
   at the cost of losing the extensions defined in other classes, and the search.
-* The library depends on `kotlin-reflect` 2.4.21, also next to Kotlin 2.5:
-  the new implementation of `kotlin-reflect` 2.5 describes the members of Java classes differently,
-  like a Java override of a Kotlin member taking `T` where kotlinc sees `T!`,
-  so some listings of Java classes are wrong with it.
-  A build depending on `kotlin-reflect` 2.5 itself, or through another library, resolves it instead of 2.4.21 —
-  keep 2.4.21 there for the listings to stay right,
-  like by `implementation("org.jetbrains.kotlin:kotlin-reflect") { version { strictly("2.4.21") } }`,
-  which downgrades also the `kotlin-reflect` another library requires, so that a library needing 2.5 may break.
 * Which extensions a class lists as callable on it is judged after the rules of the type inference of Kotlin language version 2.4:
   Kotlin 2.5 at its default language version 2.5 infers some calls differently,
   accepting some extensions of a self-referring bound, like `fun <T : Comparable<T>> Consumer<T>.f()` of a declared `interface Consumer<in T>` on a `Consumer<List<String>>`,

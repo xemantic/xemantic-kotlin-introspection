@@ -2437,6 +2437,9 @@ abstract class KotlinBarJoin :
 // The generic methods of a Java class taking their type variables
 abstract class InheritedJavaTypeVariables : com.xemantic.kotlin.introspection.test.other.JavaTypeVariables()
 
+// A method of a Java class taking a projection of the variance its type parameter declares, `Iterable<? extends CharSequence>`
+abstract class InheritedJavaCovariantIterableTaker : com.xemantic.kotlin.introspection.test.other.JavaCovariantIterableTaker()
+
 // An overload of the sort(T) of a Java superclass, of the same signature as rendered, but of another bound of its type parameter
 class NotNullCharSequenceSorter : com.xemantic.kotlin.introspection.test.other.JavaNotNullSortBase() {
     fun <T : CharSequence> sort(x: T) {}
@@ -3320,8 +3323,8 @@ interface HiddenIntFace {
 
 abstract class HiddenIntJavaBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultOverHiddenInt
 
-// nor a default of a Java interface which a Java class below it declares abstract again,
-// "does not implement abstract base class member", as kotlinc 2.4.21 tells (#390)
+// nor a default of a Java interface which a Java class below it declares abstract again, visible, taking `MutableList<String>`,
+// "does not implement abstract base class member: fun h(p0: MutableList<String>)", as kotlinc 2.5.0 tells (#390, #486)
 interface HiddenMutableListFace {
     @Deprecated("replaced", level = DeprecationLevel.HIDDEN)
     fun h(t: MutableList<String>): String

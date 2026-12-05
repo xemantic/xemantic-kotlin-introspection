@@ -11156,6 +11156,19 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java implementation of enhanced JDK method joined with nullable function type as taking platform type`() {
+        // kotlin-reflect 2.5 describes the apply(String) of a Java class implementing Function<String, String> by the enhanced types
+        // of the JDK method, apply(String): String, while kotlinc 2.5.0 names the joined member KFunction1<String?, String?> (#486)
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.JavaStringFunctionImplementationNullableJoin.apply"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaStringFunctionImplementationNullableJoin.apply [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaStringFunctionImplementation
+            override fun apply(arg0: String?): String?
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve implementation of Java class returning no platform type declared after its interface as member of interface`() {
         // K2 picks the accept of Consumer<String>, the first direct supertype, so that accept(null) does not compile
         resolver.resolve(
@@ -12722,6 +12735,29 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.InheritedJavaTypeVariables.max [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaTypeVariables
             open fun <T : Comparable<in T>?> max(arg0: T?, arg1: T?): T
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve contravariant projection of Java method which kotlin-reflect drops as redundant`() {
+        // kotlin-reflect 2.5 describes the Comparable<? super U> of thenComparing as Comparable<U>,
+        // while kotlinc 2.5.0 keeps the projection of the variance Comparable declares, Comparable<in U!> (#486)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaComparator.thenComparing") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaComparator.thenComparing [page 1/1]
+            // inherited from java.util.Comparator
+            open fun thenComparing(arg0: java.util.Comparator<in String>?): java.util.Comparator<String>
+            open fun <U : Comparable<in U>?> thenComparing(arg0: java.util.function.Function<in String, out U>?): java.util.Comparator<String>
+            open fun <U> thenComparing(arg0: java.util.function.Function<in String, out U>?, arg1: java.util.Comparator<in U>?): java.util.Comparator<String>
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve covariant projection of Java method which kotlin-reflect drops as redundant`() {
+        // kotlinc 2.5.0 names the type (Mutable)Iterable<out CharSequence!>!, kotlin-reflect 2.5 Iterable<CharSequence!> (#486)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.InheritedJavaCovariantIterableTaker.take") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.InheritedJavaCovariantIterableTaker.take [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaCovariantIterableTaker
+            open fun take(arg0: Iterable<out CharSequence?>?)
         """.trimIndent()
     }
 
@@ -21820,6 +21856,45 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should not resolve JVM-only member of built-in type which kotlin-reflect tells as callable`() {
+        // kotlin-reflect 2.5 tells the describeConstable() of the JVM classes of some built-in types as a member like any other,
+        // not deprecated as "not fully supported by Kotlin compiler", while kotlinc 2.5.0 reports an "unresolved reference" (#486)
+        assert(resolver.resolve("kotlin.Char.describeConstable") == null)
+        assert(resolver.resolve("kotlin.Boolean.describeConstable") == null)
+        assert(resolver.resolve("kotlin.Enum.describeConstable") == null)
+        assert(resolver.resolve("com.xemantic.kotlin.introspection.test.BoundedReceiverEnum.describeConstable") == null)
+    }
+
+    @Test
+    fun `should resolve deprecation of built-in member which kotlin-reflect does not tell`() {
+        // kotlin-reflect 2.5 tells no annotations of the members of some built-in types, read from the .kotlin_builtins resources,
+        // while kotlinc 2.5.0 warns "'fun toInt(): Int' is deprecated. Conversion of Char to Number is deprecated." (#486)
+        resolver.resolve("kotlin.Char.toInt") sameAsKotlin """
+            // kotlin.Char.toInt [page 1/1]
+            @Deprecated("Conversion of Char to Number is deprecated. Use Char.code property instead.", ReplaceWith("this.code")) fun toInt(): Int
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve clone of built-in primitive array type`() {
+        // kotlinc 2.5.0 compiles intArrayOf(1).clone(), returning an IntArray,
+        // which kotlin-reflect 2.5 describes as the protected clone(): Any of java.lang.Object (#486)
+        resolver.resolve("kotlin.IntArray.clone") sameAsKotlin """
+            // kotlin.IntArray.clone [page 1/1]
+            fun clone(): IntArray
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve clone of built-in generic array type`() {
+        // like of IntArray, kotlinc 2.5.0 compiles arrayOf("").clone(), returning an Array<String> (#486)
+        resolver.resolve("kotlin.Array.clone") sameAsKotlin """
+            // kotlin.Array.clone [page 1/1]
+            fun clone(): Array<T>
+        """.trimIndent()
+    }
+
+    @Test
     fun `should list no JVM-only member of built-in type which the compiler cannot call`() {
         // when
         val listings = DefaultKotlinIntrospector.builtinTypes.keys.associateWith { type ->
@@ -28029,10 +28104,22 @@ class KotlinIntrospectorTest {
     }
 
     @Test
-    fun `should tell hidden member of default of Java interface declared abstract again by Java class`() {
-        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") should {
-            have("// must implement hidden: fun h(t: MutableList<String>): String" in toString())
-        }
+    fun `should resolve default of Java interface over hidden member declared abstract again by Java class as visible member`() {
+        // kotlinc 2.5.0 calls x.h(t = mutableListOf("")), rejecting a List<String>,
+        // and a concrete subclass fails with "does not implement abstract base class member: fun h(p0: MutableList<String>): String"
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub.h") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub.h [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaListReabstractingClass
+            abstract override fun h(t: MutableList<String>): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should not tell default of Java interface over hidden member declared abstract again by Java class as hidden`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.HiddenJavaClassReabstractedSub [page 1/1]
+            abstract class HiddenJavaClassReabstractedSub : com.xemantic.kotlin.introspection.test.other.JavaListReabstractingClass
+        """.trimIndent()
     }
 
     @Test

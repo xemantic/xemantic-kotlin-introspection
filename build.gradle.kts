@@ -237,10 +237,6 @@ versionCatalogUpdate {
         versions = setOf("kotlinTarget", "javaTarget")
         keepUnusedVersions = false
     }
-    pin {
-        // kotlin-reflect 2.5 describes the members of Java classes anew, regressing the listings, see CLAUDE.md
-        versions = setOf("kotlinReflect")
-    }
 }
 
 mavenPublishing {
