@@ -3583,3 +3583,59 @@ abstract class JavaKeyValueTakerImplementationJoinSubclassCharSequenceTakerSubcl
 abstract class JavaStringKeyTakerJoinCharSequenceTakerSubclass :
     com.xemantic.kotlin.introspection.test.other.JavaStringKeyTakerJoinCharSequenceTaker()
 
+interface NullableListKeyValueTaker {
+    fun take(key: List<String>?, value: List<String>?): List<String>
+}
+
+// a Java class annotating its lists not null, joined with nothing, whose Java subclass implements NullableListKeyValueTaker:
+// kotlinc takes the Kotlin member, not the Java method of platform elements and mutability, taking null (#468)
+abstract class JavaNotNullListKeyValueTakerSubclass : com.xemantic.kotlin.introspection.test.other.JavaNotNullListKeyValueTaker()
+
+abstract class JavaNotNullListKeyValueTakerSubclassNullableListTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullListKeyValueTakerSubclassNullableListTaker()
+
+// a join of a Java class giving the String of the key itself with the interface given nullable type arguments,
+// whose one member keeps the platform String of the Java class, not null of the Kotlin member below (#468)
+abstract class JavaStringOwnKeyValueTakerNullableJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaStringOwnKeyValueTaker<String?>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String?, String?>
+
+abstract class JavaStringOwnKeyValueTakerNullableJoinNotNullKeyNullableValueTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaStringOwnKeyValueTakerNullableJoinNotNullKeyNullableValueTaker()
+
+// a join naming the interface before the Java class annotating its strings nullable, whose one member is the one of the interface,
+// its key a platform String, not null of the Kotlin member below (#468)
+abstract class JavaInterfaceFirstNullableStringKeyValueTakerJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String, String?>,
+    com.xemantic.kotlin.introspection.test.other.JavaNullableStringKeyValueTaker()
+
+abstract class JavaInterfaceFirstNullableStringKeyValueTakerJoinNotNullKeyNullableValueTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaInterfaceFirstNullableStringKeyValueTakerJoinNotNullKeyNullableValueTaker()
+
+interface NotNullKeyValueNullableTaker {
+    fun take(key: String, value: String): String?
+}
+
+// a join of the Java implementation with the interface given a nullable key, whose one member keeps the platform types
+// of the Java method, of the most specific return type, the not nullable key of both Kotlin members below,
+// and the nullable return type of one of them (#468)
+abstract class JavaKeyValueTakerImplementationNullableKeyJoin :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementation<String, String>(),
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTaker<String?, String>
+
+abstract class JavaKeyValueTakerImplementationNullableKeyJoinTwoTakersSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementationNullableKeyJoinTwoTakers()
+
+interface NullableKeyValueCharSequenceTaker {
+    fun take(key: String?, value: String?): CharSequence
+}
+
+interface NullableKeyValueAnyTaker {
+    fun take(key: String?, value: String?): Any?
+}
+
+// the Kotlin members of two Java classes below the platform join, merged level by level: the one member of the upper one,
+// returning a String not nullable as the CharSequence, is more specific than the Any? of the lower one (#468)
+abstract class JavaKeyValueTakerImplementationPlatformJoinNullableCharSequenceTakerAnyTakerSubclass :
+    com.xemantic.kotlin.introspection.test.other.JavaKeyValueTakerImplementationPlatformJoinNullableCharSequenceTakerAnyTaker()
+

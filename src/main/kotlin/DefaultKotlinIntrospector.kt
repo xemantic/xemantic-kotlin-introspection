@@ -6873,11 +6873,13 @@ internal class DefaultKotlinIntrospector(
         // a Java class merges the members of its supertypes of the same JVM signature into one, whatever their nullability,
         // like the one member of a Kotlin `Join : JavaKeyValueTakerImpl<String, String>(), JavaKeyValueTaker<String, String?>`
         // with the take(key: String, value: String): CharSequence of a Kotlin interface a Java `JX extends Join implements KC` names,
-        // which a Kotlin class below inherits as one member, also through more Java classes below the join, the Kotlin interface
-        // named by any of them: of the types of the member of the most specific return type, the first one which returns
-        // no platform type, or else the first one, the join's, a platform type of it taking the nullability the others agree on,
+        // which a Kotlin class below inherits as one member, also through more Java classes below the join, each merging
+        // the one member of the class above with the Kotlin members it names, in the order of its supertypes:
+        // of the types of the member of the most specific return type, the first one which returns no platform type,
+        // or else the first one, a platform type of it taking the nullability the others agree on,
         // and a platform return type a nullable one when one of them returns one, or else the not nullable one of the others,
         // like `take(key: String, value: String?): String?` of the join above, as kotlinc 2.4.21 tells (#468),
+        // the member of the join itself picked so among its Java methods, of its platform types as they are,
         // told only of a single Java implementation the join extends, of its interface, if named by the join itself,
         // no Kotlin member named by the join, and every member reached through the nearest Java class only
         fun mergeBelowJavaClassChain() {
@@ -6987,68 +6989,98 @@ internal class DefaultKotlinIntrospector(
             // like `JWI<String, String?>` joined with `JW<String?, String?>`, whose key kotlinc takes not nullable
             joinSupertypes.firstOrNull { (it.classifier as? KmClassifier.Class)?.name == implementation.name }
                 ?.arguments?.mapNotNull { it.type?.isNullable }?.distinct()?.let { if (it.size > 1) return }
-            // the members the join contributes, in the order of its direct supertypes: the implementation, merged with the methods
-            // of the Java interfaces the join names itself, but the ones taking null where it takes no null, or the other way round
-            val joinContributed = ArrayList<Pair<Int, List<Char>>>()
-            var merged = implementationNullability
-            joinMembers.filter { it !== implementation && it.name in directSupertypes[join].orEmpty() }.forEach { member ->
-                val nullability = javaNullability(member) ?: return
-                val isClash = merged.indices.any { setOf(merged[it], nullability[it]) == setOf(notNull, nullable) }
-                if (isClash) {
-                    joinContributed += directSupertypes[join].orEmpty().indexOf(member.name) to nullability
-                } else {
-                    merged = merged.indices.map { if (merged[it] == platform) nullability[it] else merged[it] }
-                }
-            }
-            // not told: a clash next to an implementation returning a platform type,
-            // like of `kv(@NotNull String k, String v)` joined with `JW<String?, String?>`, which kotlinc lists of the interface
-            if (joinContributed.isNotEmpty() && implementationNullability.last() == platform) return
-            joinContributed += directSupertypes[join].orEmpty().indexOf(implementation.name) to merged
             val implementationFunction = (implementation.effectiveMember as Member.Function).function
-            val returnClass = implementationFunction.returnType
-            class Contribution(val nullability: List<Char>, val kotlin: InheritedCandidate?) {
-                val returnType: KmType = (kotlin?.let { (it.member as Member.Function).function.returnType } ?: returnClass)
-                    .copy().also { it.isNullable = nullability.last() == nullable }
-            }
-            val contributions = joinContributed.sortedBy { it.first }.map { Contribution(it.second, null) } +
-                kotlinMembers.map { kotlin ->
-                    val function = (kotlin.member as Member.Function).function
-                    Contribution(function.valueParameters.map { it.type.isNullable.nullability() } + function.returnType.isNullable.nullability(), kotlin)
-                }
+            // not told: a type of the Java method wrapping others, like a List<String>, of platform elements, also a flexible
+            // mutability, which kotlinc does not pick as the Java method of the same nullability, like the List<String>? of a Kotlin member
+            if (implementationFunction.valueParameters.any { it.type.arguments.isNotEmpty() } || implementationFunction.returnType.arguments.isNotEmpty()) return
+            // a member of the nullability at each position, and the Kotlin member it takes the types of, or the Java method
+            class Contribution(val nullability: List<Char>, val kotlin: InheritedCandidate?, val returnType: KmType, val sources: List<InheritedCandidate?>)
+            fun contributionOf(nullability: List<Char>, kotlin: InheritedCandidate?) = Contribution(
+                nullability,
+                kotlin,
+                (kotlin?.let { (it.member as Member.Function).function.returnType } ?: implementationFunction.returnType)
+                    .copy().also { it.isNullable = nullability.last() == nullable },
+                List(arity) { kotlin }
+            )
             fun Contribution.isAsSpecificAs(other: Contribution): Boolean {
                 val specificity = compareSpecificity(returnType, other.returnType, supertypeNamesOf, ignoreNullability = true) ?: return false
                 val own = nullability.last()
                 val others = other.nullability.last()
                 return specificity >= 0 && (own == platform || others == platform || own == others || others == nullable)
             }
-            val mostSpecific = contributions.filter { contribution -> contributions.all { it === contribution || contribution.isAsSpecificAs(it) } }
-            val picked = mostSpecific.firstOrNull { it.nullability.last() != platform } ?: mostSpecific.firstOrNull() ?: contributions.first()
-            val others = contributions.filter { it !== picked }
-            val parameters = picked.nullability.dropLast(1).mapIndexed { position, own ->
-                if (own != platform) return@mapIndexed own to picked
-                val told = others.filter { it.nullability[position] != platform }
-                told.map { it.nullability[position] }.distinct().singleOrNull()?.let { it to told.first() } ?: (platform to picked)
+            // the first one of the most specific return type which is no platform type, or else the first one of it, or else the first one
+            fun List<Contribution>.picked(): Contribution {
+                val mostSpecific = filter { contribution -> all { it === contribution || contribution.isAsSpecificAs(it) } }
+                return mostSpecific.firstOrNull { it.nullability.last() != platform } ?: mostSpecific.firstOrNull() ?: first()
             }
-            val returnNullability = picked.nullability.last().takeIf { it != platform } ?: others.map { it.nullability.last() }.let { told ->
-                when {
-                    nullable in told -> nullable
-                    notNull in told -> notNull
-                    else -> platform
+            // the members the join contributes, in the order of its direct supertypes: one of the implementation and the methods
+            // of the Java interfaces the join names itself, as picked, its platform types left as they are, like the String!
+            // of the key of `JWI<String, String>` joined with `JW<String?, String>`, or the String of a key the Java class gives itself,
+            // like `JWK<V> implements JW<String, V>` joined with `JW<String?, String?>`, or two of them, one taking null where the other
+            // one takes no null, or the other way round
+            val joinSupertypeNames = directSupertypes[join].orEmpty()
+            val joined = (joinMembers.filter { it.name in joinSupertypeNames } + implementation).distinct()
+                .sortedBy { joinSupertypeNames.indexOf(it.name) }
+                .map { member -> contributionOf(javaNullability(member) ?: return, null) }
+            val isClash = joined.any { one ->
+                joined.any { other -> one.nullability.indices.any { setOf(one.nullability[it], other.nullability[it]) == setOf(notNull, nullable) } }
+            }
+            // not told: a clash of more than two members, or next to an implementation returning a platform type,
+            // like of `kv(@NotNull String k, String v)` joined with `JW<String?, String?>`, which kotlinc lists of the interface
+            if (isClash && (joined.size > 2 || implementationNullability.last() == platform)) return
+            // not told: members of other nullabilities, none of them returning a type which is no platform type,
+            // like `JW<String?, String>` joined with `JWI<String, String>`, whose key kotlinc takes nullable or not by the Kotlin members below
+            if (!isClash && joined.none { it.nullability.last() != platform } && joined.map { it.nullability }.distinct().size > 1) return
+            var merged = if (isClash) joined else listOf(joined.picked())
+            // then the Kotlin members of each Java class, from the one extending the join down, in the order of its supertypes,
+            // merged with the one member of the class above, like the return type of a CharSequence of the Kotlin member
+            // of the class above, more specific than the Any? of the one below, so that the String! is not nullable
+            chain.asReversed().forEach { javaClass ->
+                val named = directSupertypes[javaClass].orEmpty()
+                val members = kotlinMembers.filter { it.name in named }.sortedBy { named.indexOf(it.name) }
+                if (members.isEmpty()) return@forEach
+                val contributions = merged + members.map { kotlin ->
+                    val function = (kotlin.member as Member.Function).function
+                    contributionOf(function.valueParameters.map { it.type.isNullable.nullability() } + function.returnType.isNullable.nullability(), kotlin)
                 }
+                val picked = contributions.picked()
+                val others = contributions.filter { it !== picked }
+                // a platform type of the picked one takes the nullability the others agree on, and the type of the first of them
+                val parameters = picked.nullability.dropLast(1).mapIndexed { position, own ->
+                    if (own != platform) return@mapIndexed own to picked.sources[position]
+                    val told = others.filter { it.nullability[position] != platform }
+                    told.map { it.nullability[position] }.distinct().singleOrNull()?.let { it to told.first().sources[position] }
+                        ?: (platform to picked.sources[position])
+                }
+                val returnNullability = picked.nullability.last().takeIf { it != platform } ?: others.map { it.nullability.last() }.let { told ->
+                    when {
+                        nullable in told -> nullable
+                        notNull in told -> notNull
+                        else -> platform
+                    }
+                }
+                merged = listOf(
+                    Contribution(
+                        parameters.map { it.first } + returnNullability,
+                        picked.kotlin,
+                        picked.returnType.copy().also { it.isNullable = returnNullability == nullable },
+                        parameters.map { it.second }
+                    )
+                )
             }
+            val result = merged.singleOrNull() ?: return
             val typed = implementationFunction.withValueParameterTypes { it }
             typed.valueParameters.forEachIndexed { position, parameter ->
-                val (nullability, from) = parameters[position]
-                val type = from.kotlin?.let { (it.member as Member.Function).function.valueParameters[position].type } ?: parameter.type
-                parameter.type = type.copy().also { it.isNullable = nullability != notNull }
+                val type = result.sources[position]?.let { (it.member as Member.Function).function.valueParameters[position].type } ?: parameter.type
+                parameter.type = type.copy().also { it.isNullable = result.nullability[position] != notNull }
             }
-            typed.returnType = picked.returnType.copy().also { it.isNullable = returnNullability == nullable }
+            typed.returnType = result.returnType.copy().also { it.isNullable = result.nullability.last() == nullable }
             if (!implementation.takeTypesOf(implementation, Member.Function(typed, (implementation.member as Member.Function).declaration), isTakingReturnType = true)) {
                 return
             }
             kotlinMembers.map { kotlin -> (kotlin.member as Member.Function).function.valueParameters.map { it.name } }.distinct().singleOrNull()
                 ?.let(implementation::takeNames)
-            implementation.isTakingKotlinTypes = platform !in parameters.map { it.first } && returnNullability != platform
+            implementation.isTakingKotlinTypes = platform !in result.nullability
             implementation.joinTold = null
             implementation.isMergedIntoJoin = false
             kotlinMembers.forEach { kotlin ->
