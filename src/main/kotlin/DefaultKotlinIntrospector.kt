@@ -3315,7 +3315,7 @@ internal class DefaultKotlinIntrospector(
      * A private function of a generic supertype, which kotlinc does not substitute, see `FirClassSubstitutionScope`,
      * takes no type of a type parameter of the class then, so that the private `setValue(T)` of a `Box<T>` is no setter
      * of the `getValue()` its subclass inherits, unlike a private `setCount(Integer)`.
-     * An internal function of a generic Kotlin class is taken too, but kotlinc 2.4.21 calls it from another module
+     * An internal function of a generic Kotlin class is taken too, but kotlinc 2.4.21 and 2.5.0 call it from another module
      * in some shapes, see `isCalledAnyway`, which makes the property a `var`.
      */
     private fun settersInDeclarationOrder(
@@ -3349,7 +3349,7 @@ internal class DefaultKotlinIntrospector(
                 }
             }
         }
-        // whether kotlinc 2.4.21 calls an internal function of a generic Kotlin class from another module anyway,
+        // whether kotlinc 2.4.21 and 2.5.0 call an internal function of a generic Kotlin class from another module anyway,
         // assigning the synthetic property, as probed (#405), whatever type it takes, like setP(p: Int?), or setP(p: T), of D<T>:
         // on any class, also D<Int> itself, unless the class of the getter is a generic class above D, like a G<T> of T getP(),
         // whatever it is given, like D<T> : G<T>, or G<Int> through a class between, and then only on a class reaching D

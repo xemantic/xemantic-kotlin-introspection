@@ -453,7 +453,7 @@ internal fun KmType.isFunctionTypeShapedLike(other: KmType): Boolean {
  * as it names no parameter, its receiver read as the implicit `it` then, like `{ it.length }`,
  * also when the lambda refers to the receiver, like `{ length }`, typed against the parameter, failing to compile,
  * unlike a function type of more parameters, like `String.(Int) -> Unit`, whose lambda naming none, like `{ }`,
- * is not one of `(String, Int) -> Unit`, as verified with kotlinc 2.4.21, see #378.
+ * is not one of `(String, Int) -> Unit`, as verified with kotlinc 2.4.21 and 2.5.0, see #378.
  */
 internal fun KmType.takesLambdasOfReceiverShaped(other: KmType): Boolean {
     fun KmType.parameterCount() = arguments.size - if (isSuspend) 2 else 1

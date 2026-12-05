@@ -59,18 +59,18 @@ class KotlinIntrospectorTest {
         resolver.resolve(
             "kotlin.String"
         ) sameAsKotlin """
-            // kotlin.String [page 1/42]
+            // kotlin.String [page 1/43]
             class String : Comparable<String>, CharSequence {
+                fun asCodePointSequence(): CodePointSequence
                 inline fun byteInputStream(charset: java.nio.charset.Charset = …): java.io.ByteArrayInputStream
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }")) fun capitalize(): String
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }")) fun capitalize(locale: java.util.Locale): String
                 override fun chars(): java.util.stream.IntStream
-                inline fun codePointAt(index: Int): Int
-                inline fun codePointBefore(index: Int): Int
-                inline fun codePointCount(beginIndex: Int, endIndex: Int): Int
+                fun codePointIterator(index: Int = …): CodePointIndexedIterator
                 override fun codePoints(): java.util.stream.IntStream
                 override operator fun compareTo(other: String): Int
                 fun compareTo(other: String, ignoreCase: Boolean = …): Int
+                inline fun contentEquals(charSequence: CharSequence): Boolean
             }
         """.trimIndent()
     }
@@ -82,9 +82,8 @@ class KotlinIntrospectorTest {
             "kotlin.String",
             page = 2
         ) sameAsKotlin """
-            // kotlin.String [page 2/42]
+            // kotlin.String [page 2/43]
             class String : Comparable<String>, CharSequence {
-                inline fun contentEquals(charSequence: CharSequence): Boolean
                 inline fun contentEquals(stringBuilder: java.lang.StringBuffer): Boolean
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { it.lowercase(Locale.getDefault()) }")) fun decapitalize(): String
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { it.lowercase(locale) }")) fun decapitalize(locale: java.util.Locale): String
@@ -94,6 +93,7 @@ class KotlinIntrospectorTest {
                 inline fun dropWhile(predicate: (Char) -> Boolean): String
                 fun encodeToByteArray(): ByteArray
                 fun encodeToByteArray(startIndex: Int = …, endIndex: Int = …, throwOnInvalidSequence: Boolean = …): ByteArray
+                fun endsWith(suffix: String, ignoreCase: Boolean = …): Boolean
             }
         """.trimIndent()
     }
@@ -105,13 +105,13 @@ class KotlinIntrospectorTest {
             "kotlin.String",
             page = 3
         ) sameAsKotlin """
-            // kotlin.String [page 3/42]
+            // kotlin.String [page 3/43]
             class String : Comparable<String>, CharSequence {
-                fun endsWith(suffix: String, ignoreCase: Boolean = …): Boolean
                 override operator fun equals(other: Any?): Boolean
                 inline fun filter(predicate: (Char) -> Boolean): String
                 inline fun filterIndexed(predicate: (index: Int, Char) -> Boolean): String
                 inline fun filterNot(predicate: (Char) -> Boolean): String
+                inline fun forEachCodePoint(action: (CodePoint) -> Unit)
                 inline fun format(vararg args: Any?): String
                 inline fun format(locale: java.util.Locale?, vararg args: Any?): String
                 override operator fun get(index: Int): Char
@@ -128,9 +128,8 @@ class KotlinIntrospectorTest {
             "kotlin.String",
             page = 17
         ) sameAsKotlin """
-            // kotlin.String [page 17/42]
+            // kotlin.String [page 17/43]
             class String : Comparable<String>, CharSequence {
-                fun trimIndent(): String
                 fun trimMargin(marginPrefix: String = …): String
                 inline fun trimStart(predicate: (Char) -> Boolean): String
                 fun trimStart(vararg chars: Char): String
@@ -143,6 +142,7 @@ class KotlinIntrospectorTest {
             inline infix fun <T> Comparable<T>.compareTo(other: T): Int
             // from kotlin.ranges
             fun <T : Comparable<T>> T.coerceAtLeast(minimumValue: T): T
+            fun <T : Comparable<T>> T.coerceAtMost(maximumValue: T): T
         """.trimIndent()
     }
 
@@ -151,11 +151,15 @@ class KotlinIntrospectorTest {
         // extension-only pages omit the empty class body
         resolver.resolve(
             "kotlin.String",
-            page = 42
+            page = 43
         ) sameAsKotlin """
-            // kotlin.String [page 42/42]
-            // from kotlin.text
-            inline fun <R> CharSequence.zipWithNext(transform: (a: Char, b: Char) -> R): List<R>
+            // kotlin.String [page 43/43]
+            // from kotlin.text.unicode
+            inline fun CharSequence.codePointCount(startIndex: Int = …, endIndex: Int = …): Int
+            fun CharSequence.codePointIterator(index: Int = …): CodePointIndexedIterator
+            inline fun CharSequence.forEachCodePoint(action: (CodePoint) -> Unit)
+            inline fun String.offsetByCodePoints(index: Int, codePointOffset: Int): Int
+            inline fun CharSequence.offsetByCodePoints(index: Int, codePointOffset: Int): Int
             // from kotlinx.serialization.builtins
             fun String.Companion.serializer(): kotlinx.serialization.KSerializer<String>
         """.trimIndent()
@@ -169,13 +173,12 @@ class KotlinIntrospectorTest {
         ) sameAsKotlin """
             // kotlin.String [page 1/1]
             class String : Comparable<String>, CharSequence {
+                fun asCodePointSequence(): CodePointSequence
                 inline fun byteInputStream(charset: java.nio.charset.Charset = …): java.io.ByteArrayInputStream
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }")) fun capitalize(): String
                 @Deprecated("Use replaceFirstChar instead.", ReplaceWith("replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }")) fun capitalize(locale: java.util.Locale): String
                 override fun chars(): java.util.stream.IntStream
-                inline fun codePointAt(index: Int): Int
-                inline fun codePointBefore(index: Int): Int
-                inline fun codePointCount(beginIndex: Int, endIndex: Int): Int
+                fun codePointIterator(index: Int = …): CodePointIndexedIterator
                 override fun codePoints(): java.util.stream.IntStream
                 override operator fun compareTo(other: String): Int
                 fun compareTo(other: String, ignoreCase: Boolean = …): Int
@@ -194,6 +197,7 @@ class KotlinIntrospectorTest {
                 inline fun filter(predicate: (Char) -> Boolean): String
                 inline fun filterIndexed(predicate: (index: Int, Char) -> Boolean): String
                 inline fun filterNot(predicate: (Char) -> Boolean): String
+                inline fun forEachCodePoint(action: (CodePoint) -> Unit)
                 inline fun format(vararg args: Any?): String
                 inline fun format(locale: java.util.Locale?, vararg args: Any?): String
                 override operator fun get(index: Int): Char
@@ -211,7 +215,6 @@ class KotlinIntrospectorTest {
                 override val length: Int
                 inline fun lowercase(): String
                 inline fun lowercase(locale: java.util.Locale): String
-                inline fun offsetByCodePoints(index: Int, codePointOffset: Int): Int
                 fun padEnd(length: Int, padChar: Char = …): String
                 fun padStart(length: Int, padChar: Char = …): String
                 inline fun partition(predicate: (Char) -> Boolean): Pair<String, String>
@@ -369,6 +372,9 @@ class KotlinIntrospectorTest {
             fun <R> CharSequence.chunked(size: Int, transform: (CharSequence) -> R): List<R>
             fun CharSequence.chunkedSequence(size: Int): Sequence<String>
             fun <R> CharSequence.chunkedSequence(size: Int, transform: (CharSequence) -> R): Sequence<R>
+            inline fun String.codePointAt(index: Int): Int
+            inline fun String.codePointBefore(index: Int): Int
+            inline fun String.codePointCount(beginIndex: Int, endIndex: Int): Int
             fun CharSequence.commonPrefixWith(other: CharSequence, ignoreCase: Boolean = …): String
             fun CharSequence.commonSuffixWith(other: CharSequence, ignoreCase: Boolean = …): String
             operator fun CharSequence.contains(other: CharSequence, ignoreCase: Boolean = …): Boolean
@@ -488,6 +494,7 @@ class KotlinIntrospectorTest {
             fun CharSequence.minWithOrNull(comparator: java.util.Comparator<in Char>): Char?
             fun CharSequence.none(): Boolean
             inline fun CharSequence.none(predicate: (Char) -> Boolean): Boolean
+            inline fun String.offsetByCodePoints(index: Int, codePointOffset: Int): Int
             inline fun <S : CharSequence> S.onEach(action: (Char) -> Unit): S
             inline fun <S : CharSequence> S.onEachIndexed(action: (index: Int, Char) -> Unit): S
             inline fun String?.orEmpty(): String
@@ -584,6 +591,18 @@ class KotlinIntrospectorTest {
             inline fun <V> CharSequence.zip(other: CharSequence, transform: (a: Char, b: Char) -> V): List<V>
             fun CharSequence.zipWithNext(): List<Pair<Char, Char>>
             inline fun <R> CharSequence.zipWithNext(transform: (a: Char, b: Char) -> R): List<R>
+            // from kotlin.text.unicode
+            fun CharSequence.asCodePointSequence(): CodePointSequence
+            inline fun String.codePointAt(index: Int): CodePoint
+            inline fun CharSequence.codePointAt(index: Int): CodePoint
+            inline fun String.codePointBefore(index: Int): CodePoint
+            inline fun CharSequence.codePointBefore(index: Int): CodePoint
+            inline fun String.codePointCount(startIndex: Int = …, endIndex: Int = …): Int
+            inline fun CharSequence.codePointCount(startIndex: Int = …, endIndex: Int = …): Int
+            fun CharSequence.codePointIterator(index: Int = …): CodePointIndexedIterator
+            inline fun CharSequence.forEachCodePoint(action: (CodePoint) -> Unit)
+            inline fun String.offsetByCodePoints(index: Int, codePointOffset: Int): Int
+            inline fun CharSequence.offsetByCodePoints(index: Int, codePointOffset: Int): Int
             // from kotlinx.serialization.builtins
             fun String.Companion.serializer(): kotlinx.serialization.KSerializer<String>
         """.trimIndent()
@@ -1061,6 +1080,22 @@ class KotlinIntrospectorTest {
             // kotlin.jvm.JvmStatic [page 1/1]
             annotation class JvmStatic
         """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve interface without the members of its companion block`() {
+        // the of() functions of the companion { } block of Sequence, since Kotlin 2.5, are JVM statics,
+        // called only as Sequence.of(…) with the experimental -Xcompanion-blocks, never on an instance
+        resolver.resolve("kotlin.sequences.Sequence") should {
+            have(startsWith("""
+                // kotlin.sequences.Sequence [page 1/22]
+                interface Sequence<out T> {
+                    operator fun iterator(): Iterator<T>
+                }
+                // from kotlin.collections
+            """.trimIndent()))
+            have(lines().none { "fun <T> of(" in it })
+        }
     }
 
     @Test

@@ -60,6 +60,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - The Gradle configuration cache is enabled (`gradle.properties`), so a task action (`doLast { … }`) must not call a function declared in the build script — the script object is not serializable.
   Inline the logic or move the helper into `buildSrc` / an included build, and register tasks with `tasks.register(...)` rather than the `by tasks.registering` delegate.
 
+- `kotlin-reflect` stays at 2.4.21 (`kotlinReflect` of the version catalog) next to Kotlin 2.5.0:
+  its 2.5.0 describes the members of Java classes by a new implementation (the old one behind `-Dkotlin.reflect.jvm.useK1Implementation=true`),
+  enhancing a Java override by the Kotlin member it overrides, like `accept(T)` of a Java class implementing `Consumer<T>` as taking `T`, not `T!`,
+  merging some members of joins differently, describing `JavaUndescribableBase`, and dropping a redundant projection, like `Comparable<T>` of `Comparable<? super T>`,
+  which kotlinc still names `Comparable<in T!>` — 11 listings regressed against kotlinc 2.5.0, which judges those shapes as 2.4.21.
+  The consumers resolving kotlin-reflect 2.5 from their own build get these listings too.
+
 - kotlin-metadata-jvm reads the module name the compiler omits from the metadata (the default `main`) back as `KmClass.moduleName == "main"`, not `null` —
   so unrelated default-named modules both report `"main"`, and a `null` check cannot detect the default module name.
 
@@ -74,7 +81,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - A mapped Java interface named directly as a supertype, like `abstract class X : java.util.Collection<String>`, keeps its Java members in K2, but inconsistently:
   `java.util.Collection`, `java.util.Map` and `java.lang.CharSequence` have only the Java functions (`size()`, `keySet()`, `length()`, no `size`, `keys`, `length`),
   `java.util.List` and `java.util.Set` have the `size` property and no `size()`, and `java.util.Map.Entry` has both `key` and `getKey()` —
-  so `reflectedJavaClass` keeps a table of the Java-viewed ones (`JAVA_VIEWED_BUILTIN_INTERFACES`), verified with kotlinc 2.4.21.
+  so `reflectedJavaClass` keeps a table of the Java-viewed ones (`JAVA_VIEWED_BUILTIN_INTERFACES`), verified with kotlinc 2.4.21 and 2.5.0.
 
 - A mistyped `val x: Int = x.put(z = 1)` reports only the type mismatch, hiding `no parameter with name 'z' found` and the prohibited names —
   probe a named call with `val x: Any? = …`, and its type by a call of its own.
@@ -116,21 +123,30 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - A Java method and a Kotlin member of unrelated supertypes, of the same JVM signature, are merged only when their Kotlin types agree but for the platform ones:
   a Java `accept(@NotNull String)` next to a Kotlin `accept(s: String?)` is rejected with `inherited platform declarations clash`, so such a join is no valid fixture.
 
-- kotlinc 2.4.21 rejects an enum entry named `entries` (`conflicting declarations`, KT-48872), also one deprecated as `HIDDEN`,
+- kotlinc 2.4.21 and 2.5.0 reject an enum entry named `entries` (`conflicting declarations`, KT-48872), also one deprecated as `HIDDEN`,
   so the entry shadowing the `entries` property can be neither probed, nor compiled as a fixture.
 
 - `CallInference` models the constraint system of K2 after the compiler sources
   (`VariableReadinessCalculator`, `ConstraintIncorporator`, `ResultTypeResolver`, `NewCommonSuperTypeCalculator`, tag `v2.4.21`),
   not after probes: the rules of the order the type parameters are fixed in, derived from probes, regressed in every round (#268, #292).
   Change it only against a sweep of extension shapes × receivers judged by kotlinc, comparing the listings before and after.
+  It models language version 2.4: kotlinc 2.5.0 judges as 2.4.21 with `-language-version 2.4`, but not at its default 2.5,
+  where `EliminateSecondKindIncorporation` and `DontIgnoreUpperBoundViolatedOnImplicitArguments` (tag `v2.5.0`) change verdicts:
+  a type parameter fixed by its upper types violating a self-referring bound is inferred with a captured self type,
+  so `fun <T : Comparable<T>> Consumer<T>.f()` compiles on a `Consumer<List<String>>` of `Consumer<in T>`,
+  while a violated bound of an inferred type parameter is an error, like of `<A : Comparable<A>, B : A, C : A> BiConsumer<B, C>`
+  on a `BiConsumer<Plain, Any>` — not modelled yet.
 
 - kotlinc reports a violated bound of an inferred type parameter only as a warning,
   when a type parameter of the same call is inferred as an empty intersection, like `Int & String`, itself only a warning —
   so `x.ext()` compiles with `A` inferred as `Any` for `A : Comparable<A>`.
   A probe compiled with `-nowarn` does not tell the two apart.
+  This, and the next three entries, hold for kotlinc 2.4.21, and 2.5.0 with `-language-version 2.4`, see the `CallInference` entry for 2.5:
+  there `fun <V, T : Map<T, V>> BiSink<V, T>.f()` on a `BiSink<String, String>` compiles with no warning.
 
 - With a type argument given explicitly, like `x.ext<_, Nothing, _>()`, kotlinc reports the violated bound of an inferred type parameter
-  as an error also next to an empty intersection, unlike when all of them are inferred, see `CallInference`.
+  as an error also next to an empty intersection, unlike when all of them are inferred, see `CallInference` —
+  at language version 2.5, `x.g<Int, _, _>()` of `fun <W, V, T : Map<T, V>> BiSink<V, T>.g()` compiles on a `BiSink<String, String>`.
 
 - When judging a sweep by calls with explicit type arguments, give explicitly only what the README convention takes as given:
   a `W` of `W : U`, or an `E` of `T : List<E>`, is judged by `x.ext()` alone (#343),
@@ -144,8 +160,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   given explicitly, changes what the ones its bound refers to are inferred as — `x.ext()` fails on a `Ct<String>` with `inferred type is 'String?'`, while `x.ext<_, String>()` compiles.
   A probe judging an extension not callable must give such type parameters explicitly too, with declarable types, but not the ones the receiver refers to —
   so #334 lists this platform-type shape, `x.ext<_, String>()` on a `TypedJavaStringSink`, as the `W` of `W : U` above is inferred (#423).
+  At language version 2.5, a contravariant `Ct<in T>` of `Ct<String>` compiles `x.ext()` itself, also without `U`.
 
-- A kotlinc crash, like `IllegalStateException: Arguments depth is too high` (see `matchesOnce`), ends the whole compilation:
+- A kotlinc crash, like `IllegalStateException: Arguments depth is too high` (see `matchesOnce`, still in 2.5.0), ends the whole compilation:
   a batch probe reports one such row per run, with no `error:` line, so keep the classes causing it out of a batch.
 
 - Whether kotlinc crashes (`Arguments depth is too high`) is not told by the path the model takes to its verdict,
@@ -166,10 +183,12 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   but only where the inherited one tells nothing, and not in a Kotlin class joining the same supertypes — see `joinedParameterNullability`.
   A probe of it: `val r: Marker = x::bar` names the function type with its platform types, like `KFunction1<String!, Unit>`.
 
-- kotlinc rejects `rec<String>(null)` of a Java `<T extends Comparable<T>> void rec(T t)` with `actual type is 'Nothing?', but 'String!' was expected`,
+- kotlinc 2.4.21 rejects `rec<String>(null)` of a Java `<T extends Comparable<T>> void rec(T t)` with `actual type is 'Nothing?', but 'String!' was expected`,
   though the message names a platform type, but accepts `rec<BigDecimal>(null)`, or a Java `JCS implements Comparable<JCS>`:
   the verdict depends on who declares the type argument, not on the bound, so probe such a shape with Java-declared type arguments too —
   see `givenTypeVariableNames`.
+  kotlinc 2.5.0 accepts `rec<String>(null)` too, as the listing, taking `T` as a platform type, renders it —
+  at its default language version 2.5 only, with `-language-version 2.4` it still rejects it.
 
 - Telling the relocation right is not enough where a package is relocated onto the name of another relocated one,
   like `p/lib/sub/` to `p/lib/` next to `p/lib/` to `p/lib/old/`, so that a JVM method equals another signature by identity:
@@ -233,7 +252,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   a Java method overriding a Kotlin member, or merged with one, takes the names of the Kotlin one though, like `k.over(x = 1)`, see the entry on `namedByKotlinMembers` below —
   its shadowing is not modelled: the extension next to such a Java override stays listed.
 
-- kotlinc 2.4.21 infers the `T` of an invariant `X<T>` from an `out Nothing` projection, also nested in an invariant position,
+- kotlinc 2.4.21 and 2.5.0 infer the `T` of an invariant `X<T>` from an `out Nothing` projection, also nested in an invariant position,
   like `fun <T> Inv<MutableCollection<T>>.f()` on `Inv<MutableCollection<out Nothing>>`, but not from `out String`, nor does it accept `Inv<MutableCollection<String>>` there —
   as `Nothing` does not count as a type argument making an extension callable (#366), the `out` of `java.util.List<out V>` is kept, see `projectionsOf`.
 
@@ -307,12 +326,12 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   while an overload of the same JVM signature might compile, like `where T : Comparable<T>, T : Any` next to `<T : Comparable<T>>`, see `boundsMatch`.
 
 - A synthetic property assignment compiling from another module does not tell which setter it calls:
-  kotlinc 2.4.21 calls an internal setter of a generic Kotlin class there in some shapes, like `X.setP$module` for `x.p = 1`, see `isCalledAnyway` —
+  kotlinc 2.4.21 and 2.5.0 call an internal setter of a generic Kotlin class there in some shapes, like `X.setP$module` for `x.p = 1`, see `isCalledAnyway` —
   #372 took it for the public setter of a Java superclass, so read the bytecode (`javap -c`) of a probe telling a setter.
   Whether it does depends on the class of the getter, not on the type the setter takes.
 
 - An assignment from a subclass in another module, like `class S : L0<Int>() { fun f() { p = 1 } }`, of a property kotlinc sets by the internal `setP` of a generic class,
-  passes the frontend and crashes the JVM backend (`No override for FUN IR_EXTERNAL_DECLARATION_STUB name:setP visibility:internal`) with no `error:` line —
+  passes the frontend and crashes the JVM backend (`No override for FUN IR_EXTERNAL_DECLARATION_STUB name:setP visibility:internal`, also in 2.5.0) with no `error:` line —
   a batch of such probes dies whole, so judge by the assignment from outside, and keep subclass probes in batches of their own.
 
 - A synthetic property sweep row judged on a receiver like `X<String>` of a generic class, where a `setValue(String)` sets a `T getValue()`,
@@ -388,7 +407,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   makes every Kotlin subclass fail with `inherited platform declarations clash`, so such a shape is no fixture —
   and so does a Kotlin class joining a Java getter with an abstract interface property itself, so only interface defaults make Kotlin-join fixtures.
 
-- kotlinc 2.4.21 compiles a concrete subclass, of another module, of a class with an internal abstract member when it declares a function of that signature without `override`,
+- kotlinc 2.4.21 and 2.5.0 compile a concrete subclass, of another module, of a class with an internal abstract member when it declares a function of that signature without `override`,
   like `fun ia(): String = ""` — `override fun ia()` is rejected (`has no access … so it cannot override it`), and leaving it out too (`inherits invisible abstract member`),
   though the JVM method `ia$pmod()`, of the mangled name, stays abstract: a call through the base type fails with
   `AbstractMethodError: … does not define or inherit an implementation of … ia$pmod()`.
