@@ -765,17 +765,7 @@ class ClassLoaderIntrospectionTest {
         // given
         // like another version of Copied, relocated alone to copy/ with the Java interface extending it,
         // its metadata naming it Copied, next to the original Copied, which the Kotlin interface extends
-        val isolated = "com/xemantic/kotlin/introspection/isolated"
-        val copy = "copy/$isolated/Copied"
-        val relocated = mapOf("$isolated/CopiedOtherVersion" to copy)
-        val root = isolatedTestFixturesCopy("copiedSupertype", "CopiedOtherVersion.class") { fileName, bytes ->
-            if (fileName == "CopiedJavaMid.class") withRelocatedNames(bytes, relocated::get) else bytes
-        }
-        val otherVersion = isolatedTestFixtures.map { it.resolve("$isolated/CopiedOtherVersion.class") }.single { it.exists() }
-        val target = root.resolve("$copy.class")
-        target.parent.createDirectories()
-        target.writeBytes(withClassNameInMetadata(withRelocatedNames(otherVersion.readBytes(), relocated::get), "$isolated/Copied"))
-        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(copiedSupertypeRoot("copiedSupertype").toUri().toURL()), javaClass.classLoader))
 
         // when
         val signatures = listOf("first", "third", "fourth").map {
@@ -801,6 +791,69 @@ class ClassLoaderIntrospectionTest {
         """.trimIndent()
     }
 
+    @Test
+    fun `should tell ambiguous parameter names of member declared by copy of supertype which Java supertype names and by original`() {
+        // given
+        // like another version of Copied, relocated alone to copy/ with the Java interface extending it, next to the original
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(copiedSupertypeRoot("copiedNamed").toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val named = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.named")
+
+        // then
+        // the named(b: Int) of the copy and the named(a: Int) of the original, merged, kotlinc rejects both
+        // named(a = 1) and named(b = 1): "named argument is prohibited for parameter with an ambiguous name" (#476)
+        named sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.named [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.isolated.Copied
+            fun named(b: Int) // named arguments prohibited: ambiguous parameter names
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell missing original instead of members of class reaching copy of it through Java supertype`() {
+        // given
+        // like another version of Copied, relocated alone to copy/ with the Java interface extending it,
+        // while the original Copied, which the Kotlin interface extends, is missing
+        val root = copiedSupertypeRoot("copiedMissingOriginal", "Copied.class")
+        val introspector = KotlinIntrospector(URLClassLoader(arrayOf(root.toUri().toURL()), javaClass.classLoader))
+
+        // when
+        val owner = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid")
+        val first = introspector.resolve("com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.first")
+
+        // then
+        // kotlinc rejects every call, "cannot access 'Copied' which is a supertype of 'CopiedThroughKotlinMid'",
+        // though the copy is found by the name the Java interface gives it (#476)
+        owner sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid [page 1/1]
+            abstract class CopiedThroughKotlinMid : CopiedJavaMid, CopiedKotlinMid {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Copied
+            }
+        """.trimIndent()
+        first sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.CopiedThroughKotlinMid.first [page 1/1]
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Copied
+        """.trimIndent()
+    }
+
+    /**
+     * A copy of the isolated test fixtures, named [name], without the [absentClassFiles],
+     * with CopiedOtherVersion relocated alone to copy/ with the Java interface extending it, its metadata naming it Copied.
+     */
+    private fun copiedSupertypeRoot(name: String, vararg absentClassFiles: String): Path {
+        val isolated = "com/xemantic/kotlin/introspection/isolated"
+        val copy = "copy/$isolated/Copied"
+        val relocated = mapOf("$isolated/CopiedOtherVersion" to copy)
+        val root = isolatedTestFixturesCopy(name, "CopiedOtherVersion.class", *absentClassFiles) { fileName, bytes ->
+            if (fileName == "CopiedJavaMid.class") withRelocatedNames(bytes, relocated::get) else bytes
+        }
+        val otherVersion = isolatedTestFixtures.map { it.resolve("$isolated/CopiedOtherVersion.class") }.single { it.exists() }
+        val target = root.resolve("$copy.class")
+        target.parent.createDirectories()
+        target.writeBytes(withClassNameInMetadata(withRelocatedNames(otherVersion.readBytes(), relocated::get), "$isolated/Copied"))
+        return root
+    }
 
     @Test
     fun `should not take class of supertype of copy in package of copy which no class file names`() {
@@ -832,7 +885,6 @@ class ClassLoaderIntrospectionTest {
         // kotlinc reports `unresolved reference 'base'`, CopiedBase missing
         assert(base == null)
     }
-
 
     @Test
     fun `should list member of copy of generic supertype which Java supertype names first once with platform type of first path`() {
@@ -876,7 +928,6 @@ class ClassLoaderIntrospectionTest {
             """.trimIndent()
         }
     }
-
 
     @Test
     fun `should look supertypes of copy which Java supertype names up by their metadata names not by the copies shipped with it`() {
@@ -2786,9 +2837,12 @@ class ClassLoaderIntrospectionTest {
         )
 
         // then
+        // kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentNestedHolder.AbsentSubclass [page 1/1]
-            class AbsentSubclass : Absent
+            class AbsentSubclass : Absent {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
+            }
         """.trimIndent()
     }
 
@@ -2803,11 +2857,11 @@ class ClassLoaderIntrospectionTest {
         )
 
         // then
+        // kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentLeaf [page 1/1]
             class AbsentLeaf : AbsentMid {
-                override fun foo()
-                fun bar()
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }
@@ -3597,15 +3651,11 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the type argument of the generic Java superclass is substituted also in its own generic supertype
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentGenericJavaLeaf [page 1/1]
             abstract class AbsentGenericJavaLeaf : AbsentGenericJavaMid<String> {
-                override fun process(item: String)
-                fun process(item: Int)
-                override fun run()
-                fun finish(code: Int)
-                override operator fun compareTo(other: String): Int
-                fun compareTo(other: Int): Int
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }
@@ -3622,10 +3672,10 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the Kotlin interface is told by the class file of the Java superclass, whose own members are not
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentKotlinInterfaceJavaLeaf.greet [page 1/1]
-            // inherited from com.xemantic.kotlin.introspection.isolated.AbsentReachedGreeter
-            fun greet(): String
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
         """.trimIndent()
     }
 
@@ -3641,10 +3691,54 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the package-private class cannot be named, its public Java subclass is told by the superclass of the metadata
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableGreeterLeaf.hello [page 1/1]
-            // inherited from com.xemantic.kotlin.introspection.isolated.PublicGreeterJavaMid
-            fun hello(): String
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell missing supertype instead of members called on instance of class and of its subclass`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val base = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName")
+        val own = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.own")
+        val size = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.size")
+        val create = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.create")
+        val inherited = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.own")
+
+        // then
+        // kotlinc rejects every call on an instance, "cannot access 'AbsentGreetingMarker' which is a supertype of …",
+        // the properties of the constructor parameters too, but calls the constructor and the companion object (#476)
+        base sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName [page 1/1]
+            abstract class UnloadableCalledOnName(size: Int) : AbsentGreetingMarker {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+                companion object {
+                    fun create(): Int
+                }
+            }
+        """.trimIndent()
+        own sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.own [page 1/1]
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+        size sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.size [page 1/1]
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+        create sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.create [page 1/1]
+            companion object {
+                fun create(): Int
+            }
+        """.trimIndent()
+        inherited sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.own [page 1/1]
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
         """.trimIndent()
     }
 
@@ -3660,15 +3754,18 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         base sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractBase [page 1/1]
             abstract class UnloadableInternalAbstractBase : AbsentGreetingMarker {
-                abstract fun visible(): Int
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
             }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractSub [page 1/1]
-            abstract class UnloadableInternalAbstractSub : UnloadableInternalAbstractBase
+            abstract class UnloadableInternalAbstractSub : UnloadableInternalAbstractBase {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -3683,9 +3780,12 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalReabstractingSub [page 1/1]
-            abstract class UnloadableInternalReabstractingSub : UnloadableInternalReabstracting
+            abstract class UnloadableInternalReabstractingSub : UnloadableInternalReabstracting {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -3874,13 +3974,18 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         reabstracting sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstracting [page 1/1]
-            abstract class UnloadableInternalGenericReabstracting : LoadableInternalGenericAbstractBase<String>, AbsentGreetingMarker
+            abstract class UnloadableInternalGenericReabstracting : LoadableInternalGenericAbstractBase<String>, AbsentGreetingMarker {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalGenericReabstractingSub [page 1/1]
-            abstract class UnloadableInternalGenericReabstractingSub : UnloadableInternalGenericReabstracting
+            abstract class UnloadableInternalGenericReabstractingSub : UnloadableInternalGenericReabstracting {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -3953,9 +4058,12 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalOverloadedSub [page 1/1]
-            abstract class UnloadableInternalOverloadedSub : LoadableInternalOverloadedMid<String>, AbsentGreetingMarker
+            abstract class UnloadableInternalOverloadedSub : LoadableInternalOverloadedMid<String>, AbsentGreetingMarker {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -3987,13 +4095,18 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         face sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractingFace [page 1/1]
-            interface UnloadableHiddenReabstractingFace : LoadableHiddenDefaultFace, AbsentGreetingMarker
+            interface UnloadableHiddenReabstractingFace : LoadableHiddenDefaultFace, AbsentGreetingMarker {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenReabstractedSub [page 1/1]
-            abstract class UnloadableHiddenReabstractedSub : UnloadableHiddenReabstractingFace
+            abstract class UnloadableHiddenReabstractedSub : UnloadableHiddenReabstractingFace {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -4024,9 +4137,12 @@ class ClassLoaderIntrospectionTest {
         // then
         // the missing AbsentGreetingMarker might implement the member, which kotlinc cannot tell on this classpath either,
         // "cannot access 'AbsentGreetingMarker'", so that no note is given, though one is demanded with all the classes (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         join sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableHiddenAbstractJoin [page 1/1]
-            abstract class UnloadableHiddenAbstractJoin : LoadableHiddenAbstractBase, UnloadableHiddenDefaultFace
+            abstract class UnloadableHiddenAbstractJoin : LoadableHiddenAbstractBase, UnloadableHiddenDefaultFace {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
         """.trimIndent()
     }
 
@@ -4168,9 +4284,12 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the missing interface might implement h(), as it does, which kotlinc cannot tell on this classpath either (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableOverAbsentBodyFace [page 1/1]
-            abstract class UnloadableOverAbsentBodyFace : LoadableHiddenAbstractFace, AbsentHiddenBodyFace
+            abstract class UnloadableOverAbsentBodyFace : LoadableHiddenAbstractFace, AbsentHiddenBodyFace {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentHiddenBodyFace
+            }
         """.trimIndent()
     }
 
@@ -4184,9 +4303,12 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the missing superclass might implement h(), as it does, which kotlinc cannot tell on this classpath either (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableOverAbsentJavaSuper [page 1/1]
-            abstract class UnloadableOverAbsentJavaSuper : AbsentJavaSuperBase, LoadableHiddenAbstractFace
+            abstract class UnloadableOverAbsentJavaSuper : AbsentJavaSuperBase, LoadableHiddenAbstractFace {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentJavaSuperBase
+            }
         """.trimIndent()
     }
 
@@ -4201,10 +4323,11 @@ class ClassLoaderIntrospectionTest {
         // then
         // kotlinc 2.4.21 tells nothing of ia() on this classpath, so that no note is given,
         // unlike when the class can be loaded, see PlainOverOtherModuleInternal (#390)
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         plain sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadablePlainOverOtherModuleInternal [page 1/1]
             abstract class UnloadablePlainOverOtherModuleInternal : com.xemantic.kotlin.introspection.othermodule.InternalAbstractBase, AbsentGreetingMarker {
-                fun ia(): String
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
             }
         """.trimIndent()
     }
@@ -4218,9 +4341,10 @@ class ClassLoaderIntrospectionTest {
         val signature = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableInternalExposing.f")
 
         // then
+        // kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalExposing.f [page 1/1]
-            abstract fun f(): Int // declared by internal com.xemantic.kotlin.introspection.isolated.UnloadableExposedFace
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
         """.trimIndent()
     }
 
@@ -4355,12 +4479,11 @@ class ClassLoaderIntrospectionTest {
         )
 
         // then
+        // kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentRawGenericJavaLeaf [page 1/1]
             abstract class AbsentRawGenericJavaLeaf : AbsentRawGenericJavaMid {
-                override fun process(item: Any?)
-                fun process(item: String)
-                override operator fun compareTo(other: Any?): Int
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }
@@ -5673,15 +5796,11 @@ class ClassLoaderIntrospectionTest {
 
         // then
         // the name, the generic signature, and the supertypes of the superclass are read from its class file all the same
+        // but kotlinc rejects every call on an instance, "cannot access … which is a supertype of …", so only the note is listed (#476)
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentGenericJavaLeaf [page 1/1]
             abstract class AbsentGenericJavaLeaf : AbsentGenericJavaMid<String> {
-                override fun process(item: String)
-                fun process(item: Int)
-                override fun run()
-                fun finish(code: Int)
-                override operator fun compareTo(other: String): Int
-                fun compareTo(other: Int): Int
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }

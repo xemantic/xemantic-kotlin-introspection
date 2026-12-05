@@ -2054,7 +2054,10 @@ internal class DefaultKotlinIntrospector(
      * @param aliasedClass the class a typealias the member is resolved through expands to, see [enclosingContext].
      * @param isOnlyCalledOnClassName whether only what is called on the name of the class is resolved,
      *   like the members of its companion object, and the extensions on it, see [ListingItem.Extension.isCalledOnClassName],
-     *   as through a typealias expanding to the class with type arguments, see [resolveTypeAlias].
+     *   as through a typealias expanding to the class with type arguments, see [resolveTypeAlias],
+     *   or of a class whose supertype kotlinc cannot find, see [missingSupertypeNote].
+     * @param missingSupertypeNote the note rendered first, in place of the members called on the instance of such a class.
+     * @param isMissingSupertypeTold whether a supertype kotlinc cannot find is already told, or ignored.
      */
     private fun resolveMember(
         kmClass: KmClass,
@@ -2064,8 +2067,21 @@ internal class DefaultKotlinIntrospector(
         memberName: String,
         isBuiltin: Boolean = false,
         aliasedClass: String? = null,
-        isOnlyCalledOnClassName: Boolean = false
+        isOnlyCalledOnClassName: Boolean = false,
+        missingSupertypeNote: String? = null,
+        isMissingSupertypeTold: Boolean = false
     ): MemberListing? {
+        // of a class whose supertype kotlinc cannot find, only what is called on its name,
+        // with the note in place of the members called on its instance, if any
+        if (!isOnlyCalledOnClassName && !isMissingSupertypeTold && !isBuiltin) missingSupertypeNote(declarations)?.let { note ->
+            fun resolved(isOnlyCalledOnClassName: Boolean, note: String? = null) = resolveMember(
+                kmClass, apiClass, className, declarations, memberName, aliasedClass = aliasedClass,
+                isOnlyCalledOnClassName = isOnlyCalledOnClassName, missingSupertypeNote = note, isMissingSupertypeTold = true
+            )
+            val all = resolved(isOnlyCalledOnClassName = false) ?: return null
+            val calledOnClassName = resolved(isOnlyCalledOnClassName = true)
+            return if (calledOnClassName?.items?.size == all.items.size) calledOnClassName else resolved(isOnlyCalledOnClassName = true, note)
+        }
         val contextPackage = contextPackageOf(declarations, kmClass)
         // like in the listing of the class, also the extensions a built-in type lists in its body, with their receivers,
         // only the ones of the name, which alone can hide its JVM-only members of the name, see jvmOnlyFunctionsNotHidden
@@ -2336,7 +2352,8 @@ internal class DefaultKotlinIntrospector(
             enumMembersNamed(kmClass, declarations, memberName, contextPackage)
         }
         return MemberListing.of(
-            (enumMembers + members + accessors.declared).map { ListingItem.Declaration(it) } + inherited + accessors.inherited +
+            listOfNotNull(missingSupertypeNote?.let { ListingItem.Declaration(listOf(it)) }) +
+                (enumMembers + members + accessors.declared).map { ListingItem.Declaration(it) } + inherited + accessors.inherited +
                 companionMembers +
                 // through a typealias expanding to the class with type arguments, only the ones called on the name of the class
                 extensions.filter { !isOnlyCalledOnClassName || it.isCalledOnClassName },
@@ -6200,9 +6217,18 @@ internal class DefaultKotlinIntrospector(
             fun InheritedCandidate.isApartCopy() =
                 this.declarations !is JavaClass && name != this.kmClass.name && overrideResolver.isApartCopy(owner, name)
             if (candidates.any { it.isApartCopy() }) {
-                val merged = candidates.groupBy { it.kmClass.name to it.signature }.values
+                val groups = candidates.groupBy { it.kmClass.name to it.signature }.values
                     .filter { group -> group.size > 1 && group.any { it.isApartCopy() } }
-                    .flatMapTo(HashSet()) { it.drop(1) }
+                // whose parameters, named differently by the copy, like named(b: Int) of named(a: Int), no call can name,
+                // as kotlinc tells "named argument is prohibited for parameter with an ambiguous name", see ambiguousNamePositions
+                groups.forEach { group ->
+                    val first = group.first()
+                    val parameters = (first.member as? Member.Function)?.function?.valueParameters ?: return@forEach
+                    first.ambiguousNamePositions += parameters.indices.filter { index ->
+                        group.any { (it.member as? Member.Function)?.function?.valueParameters?.getOrNull(index)?.name != parameters[index].name }
+                    }
+                }
+                val merged = groups.flatMapTo(HashSet()) { it.drop(1) }
                 candidates.removeAll { it in merged }
             }
         }
@@ -8091,7 +8117,8 @@ internal class DefaultKotlinIntrospector(
                 } > 1
                 val internalNames = (mergedInternal + overriddenInternal).map { it.third }
                 if (!isJoined || joined.size + internalNames.size < 2) return@forEach
-                kotlin.ambiguousNamePositions = parameters.indices.filterTo(HashSet()) { index ->
+                // also the ones of a copy merged with it already, see inheritedCandidates
+                kotlin.ambiguousNamePositions = kotlin.ambiguousNamePositions + parameters.indices.filter { index ->
                     joined.any { (it.member as Member.Function).function.valueParameters[index].name != parameters[index].name } ||
                         internalNames.any { it[index] != parameters[index].name }
                 }
@@ -15432,10 +15459,18 @@ internal class DefaultKotlinIntrospector(
         val secondaryConstructors = constructors.secondary
         // whether the user code can override the members, see formatModalityModifiers
         val isOpenForOverrides = isOpenForOverrides(kmClass, apiClass)
+        // a class whose supertype kotlinc cannot find, see missingSupertypeNote, lists no member called on its instance,
+        // not even the properties of the parameters of its constructor, only the ones called on its name:
+        // the constructors, the nested classes, and the companion object
+        val missingSupertypeNote = if (isBuiltin) null else missingSupertypeNote(foundClass)
         // The properties declared by the parameters of the rendered constructor, by the parameter name,
         // also the ones which are not part of the API of a data class, or a value class,
         // whose parameters must all declare properties, like `private val rawValue: Long`
-        val propertiesOfParameters = if (kmClass.isDataOrValueClass) kmClass.properties else properties
+        val propertiesOfParameters = when {
+            missingSupertypeNote != null -> emptyList()
+            kmClass.isDataOrValueClass -> kmClass.properties
+            else -> properties
+        }
         val constructorProperties = declaredConstructor?.constructor?.valueParameters.orEmpty().mapNotNull { param ->
             propertiesOfParameters.firstOrNull { it.isDeclaredBy(param) }?.let { param.name to it }
         }.toMap()
@@ -15543,8 +15578,9 @@ internal class DefaultKotlinIntrospector(
         val nestedClasses = listedNestedClasses(kmClass, foundClass, apiClass)
 
         val members = buildList<ListingItem.ClassBodyItem> {
+            missingSupertypeNote?.let { add(ListingItem.Declaration(listOf(it))) }
             // The abstract members a concrete subclass has to implement, which are not listed, as hidden, or internal, first
-            if (!isBuiltin) {
+            if (!isBuiltin && missingSupertypeNote == null) {
                 mustImplementNotes(kmClass, foundClass, apiClass, contextPackage).forEach { add(ListingItem.Declaration(listOf(it))) }
             }
             // The sealed subclasses, then the other nested classes, only referenced,
@@ -15603,6 +15639,8 @@ internal class DefaultKotlinIntrospector(
                     builtinBodyItems(kmClass, foundClass, apiClass, typeParameters, listedExtensions, bodyExtensions))
                     .sortedBy { (name, _) -> name }
                     .forEach { (_, lines) -> add(ListingItem.Declaration(lines)) }
+            } else if (missingSupertypeNote != null) {
+                constructorItems.forEach { add(ListingItem.Declaration(it)) }
             } else {
                 propertyItems.forEach { (_, lines) -> add(ListingItem.Declaration(lines)) }
                 constructorItems.forEach { add(ListingItem.Declaration(it)) }
@@ -15643,9 +15681,20 @@ internal class DefaultKotlinIntrospector(
                 kmClass.kmEnumEntries.mapNotNull { formatEnumEntry(it, foundClass, withHidden = true) }
             } else emptyList(),
             members = members,
-            extensions = extensionSignatures(extensions, extensionProperties, contextPackage)
+            extensions = if (missingSupertypeNote != null) emptyList() else extensionSignatures(extensions, extensionProperties, contextPackage)
         )
     }
+
+    /**
+     * The note telling that no member of the class of the [declarations] is called on its instance, when kotlinc cannot find
+     * a class of its supertypes, see [OverrideResolver.missingSupertype], naming that class,
+     * as kotlinc rejects every such call with `cannot access 'lib.X' which is a supertype of …`,
+     * or `null` if every class of its supertypes is found.
+     */
+    private fun missingSupertypeNote(declarations: ClassDeclarations): String? =
+        declarations.overrideOwner?.let { overrideResolver.missingSupertype(it) }?.let {
+            "// members cannot be called, supertype not found: ${escapeQualifiedName(it.replace('/', '.'))}"
+        }
 
     /**
      * The signature telling apart the overloads of a [function], like `plus(Int)`, without its receiver,
