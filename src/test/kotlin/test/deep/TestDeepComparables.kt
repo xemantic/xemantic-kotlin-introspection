@@ -52,6 +52,20 @@ fun <T : CharSequence> DeepSink<T, T>.deepSinkOfChars() {}
 
 interface DeepComparableSink : DeepSink<DeepComparable, Comparable<DeepComparable>>
 
+// also of a single upper type and a bound referring to no type parameter, see #462: kotlinc infers T as
+// DeepComparable & Comparable<DeepComparable>, failing as above, so that x.deepOneSunk() does not compile on a DeepComparableOneSink,
+// while x.charsOneSunk() does, as DeepComparable is no CharSequence, and x.deeperOneSunk(), Comparable<Comparable<DeepComparable>>
+// a supertype of DeepComparable
+interface DeepOneSink<in A>
+
+interface DeepComparableOneSink : DeepOneSink<DeepComparable>
+
+fun <T : Comparable<DeepComparable>> DeepOneSink<T>.deepOneSunk() {}
+
+fun <T : CharSequence> DeepOneSink<T>.charsOneSunk() {}
+
+fun <T : Comparable<Comparable<DeepComparable>>> DeepOneSink<T>.deeperOneSunk() {}
+
 // two types the type parameter is inferred from, see #376: kotlinc tells their common supertype, asking whether
 // DeepComparable is a Comparable<DeepComparable>, endlessly
 interface DeepSource<out A, out B>
@@ -149,7 +163,9 @@ fun <U> DeepTriple<U, MarkedDeepComparable, MarkedComparable>.markedFirst() wher
 // also of a V & Any passed through Java, (V & Any)!, the platform type DeepComparable! for either of them,
 // and of a nullable bound, like the one of DeepNullableBoundPair<V : Comparable<V>?>, which String? violates,
 // so that x.nullableFirstStringSecond() compiles on neither a DeepNullableBoundPair<String>, nor a DeepNullableBoundPair<String?>,
-// while x.nullableBoundStringSecond() compiles on a DeepNullableBoundPair<String>
+// while x.nullableBoundStringSecond() compiles on a DeepNullableBoundPair<String>,
+// also for an extension whose bounds refer to no type parameter, see #462: x.nullableCharSequenceFirst() compiles
+// on neither of them either, as V is T?, so String?, against V & Any of String
 interface DeepNullablePair<A, B>
 
 interface DeepJavaNullableSamePair<V> : JavaDeepNullableSamePair<V>
@@ -165,3 +181,12 @@ fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond() {}
 fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond() {}
 
 fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond() {}
+
+fun <T : CharSequence?> DeepNullablePair<T?, String>.nullableCharSequenceFirst() {}
+
+// a nullable type parameter of the class matched against a nullable type, like V? of DeepNotNullNullablePair<V> against String?,
+// is V of either String, or String?, see #462: x.selfNullableComparable() compiles on neither DeepNotNullNullablePair<String>,
+// nor DeepNotNullNullablePair<String?>, as T is String, which is no Comparable<String?>
+interface DeepNotNullNullablePair<V> : DeepNullablePair<V & Any, V?>
+
+fun <T : Comparable<T?>> DeepNullablePair<T, String?>.selfNullableComparable() {}

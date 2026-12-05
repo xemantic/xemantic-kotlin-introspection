@@ -20286,6 +20286,21 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve class without extension inferring intersection of upper type and bound of class comparable to what is comparable to it`() {
+        // kotlinc fails on x.deepOneSunk() with: Arguments depth is too high, see #462
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepComparableOneSink"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepComparableOneSink [page 1/1]
+            interface DeepComparableOneSink : DeepOneSink<DeepComparable>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T : CharSequence> DeepOneSink<T>.charsOneSunk()
+            fun <T> T.deepAny()
+            fun <T : Comparable<Comparable<DeepComparable>>> DeepOneSink<T>.deeperOneSunk()
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve class without extension inferring common supertype of class comparable to what is comparable to it`() {
         // kotlinc fails on x.deepSourceOfAny() with: Arguments depth is too high
         resolver.resolve(
@@ -20430,6 +20445,7 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
             fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : CharSequence?> DeepNullablePair<T?, String>.nullableCharSequenceFirst()
             fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
             fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
         """.trimIndent()
@@ -20446,6 +20462,7 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
             fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+            fun <T : CharSequence?> DeepNullablePair<T?, String>.nullableCharSequenceFirst()
             fun <T : Comparable<T>> DeepNullablePair<T?, String>.nullableFirstStringSecond()
             fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
         """.trimIndent()
@@ -20454,7 +20471,7 @@ class KotlinIntrospectorTest {
     @Test
     fun `should resolve generic class of nullable bound without extension callable only on nullable witness violating it`() {
         // V & Any can be only String for x.nullableFirstStringSecond(), V either String, of DeepNullablePair<String, String>,
-        // or String?, which is no Comparable<String?>
+        // or String?, which is no Comparable<String?>, and so for x.nullableCharSequenceFirst(), its V the nullable T?, see #462
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.deep.DeepNullableBoundPair"
         ) sameAsKotlin """
@@ -20463,6 +20480,20 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test.deep
             fun <T> T.deepAny()
             fun <T : Comparable<T>?> DeepNullablePair<T, String>.nullableBoundStringSecond()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve generic class without extension callable only on nullable type parameter pinned to type violating bound`() {
+        // V? of String? is V of String, or String?, the T of V & Any String either way, which is no Comparable<String?>, see #462
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.deep.DeepNotNullNullablePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.deep.DeepNotNullNullablePair [page 1/1]
+            interface DeepNotNullNullablePair<V> : DeepNullablePair<V & Any, V?>
+            // from com.xemantic.kotlin.introspection.test.deep
+            fun <T> T.deepAny()
+            fun <T : Comparable<T>> DeepNullablePair<T, String?>.stringNullableSecond()
         """.trimIndent()
     }
 
