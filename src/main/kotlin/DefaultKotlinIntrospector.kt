@@ -10686,6 +10686,13 @@ internal class DefaultKotlinIntrospector(
         val witnessed = HashMap<String, List<ClassSupertypes>>()
 
         /**
+         * The substitutions of the type parameters of the class derived from the receiver of an extension, see [witnessed],
+         * by the structures of the receiver and the type parameters of the extension, searched once each,
+         * as the search, unlike the witnesses it keys, is asked of again for each call telling an extension, see #456.
+         */
+        val receiverDerivedSubstitutionsByExtension = HashMap<String, List<Map<Int, KmType>>>()
+
+        /**
          * Whether no type which can be declared is a subtype of all the classes of the metadata names, see [isUndeclarableIntersection],
          * told once each, as it is asked of for almost every type parameter of the class matched.
          */
@@ -11333,7 +11340,9 @@ internal class DefaultKotlinIntrospector(
      * see [annotatesJavaSupertypeArguments], which the supertypes told by the generic signatures do not tell,
      * or a class which cannot be loaded, also under the name it is [located] by, when relocated with the class,
      * and one which is not found when the generic signature of the class cannot be resolved, see [resolvesGenericSignature],
-     * not when it is found by no name only because it is a dependency relocated by shading, the metadata keeping its old name.
+     * not when it is found by no name only because it is a dependency relocated by shading, the metadata keeping its old name,
+     * nor when only a type of the extension no type of the class takes refers to it, like the `JAnn` of `A : JAnn`, nor a bound
+     * of a type parameter of the class no supertype refers to, like `W : JAnn`, given that bound, which the user can name, see #456.
      * Nor is a type a witness when telling whether it satisfies the bounds fails, see [TypeArgumentsTooDeep], like kotlinc does.
      *
      * @param receiver the receiver of the extension, and [extensionTypeParameters] its type parameters.
@@ -11348,14 +11357,53 @@ internal class DefaultKotlinIntrospector(
         isFunctionTypeTold: Boolean = false
     ): List<ClassSupertypes> {
         val extensionTypes = listOfNotNull(receiver) + extensionTypeParameters.flatMap { it.upperBounds }
-        val typeParameters = kmClass.typeParameters
-        val ids = typeParameters.mapTo(HashSet()) { it.id }
-        val bounds = typeParameters.flatMap { it.upperBounds }
+        val ids = kmClass.typeParameters.mapTo(HashSet()) { it.id }
         val reached = types.values.flatten()
+        fun find(name: String) =
+            findClassByMetadataName(name) ?: located(name).takeIf { it != name }?.let { findClassByMetadataName(it) }
+        // a type parameter of the class which no supertype, nor another bound, refers to, of a single bound referring to none,
+        // naming only classes found, like W of W : Loaded next to Map<V, U>, given that bound, which the user can name,
+        // as its witness, whatever the bound reaches, like a missing supertype, or a Java class annotating a type argument,
+        // as the supertypes matched do not take it, while the other ones are given the witnesses as before, see #456
+        fun KmType.classNames(): List<String> =
+            listOfNotNull((classifier as? KmClassifier.Class)?.name?.takeIf { it !in builtinClasses }) +
+                arguments.flatMap { it.type?.classNames().orEmpty() } + outerType?.classNames().orEmpty()
+        // or a type argument of a contravariant type parameter naming a class not found given Any?,
+        // like Comparable<Any?> of W : Comparable<Absent>, which kotlinc takes, see #456
+        fun detachedWitness(bound: KmType): KmType? {
+            if (bound.classNames().all { find(it) != null }) return bound
+            val name = (bound.classifier as? KmClassifier.Class)?.name ?: return null
+            if (name !in builtinClasses && find(name) == null) return null
+            val variances = declaredVariances(name)?.takeIf { it.size == bound.arguments.size } ?: return null
+            if (bound.outerType != null) return null
+            val arguments = bound.arguments.zip(variances).map { (argument, variance) ->
+                val type = argument.type ?: return@map argument
+                when {
+                    type.classNames().all { find(it) != null } -> argument
+                    variance == KmVariance.IN && argument.variance == KmVariance.INVARIANT ->
+                        KmTypeProjection(KmVariance.INVARIANT, classType(ANY_CLASS_NAME, nullable = true))
+                    else -> return null
+                }
+            }
+            return KmType().also {
+                it.classifier = bound.classifier
+                it.isNullable = bound.isNullable
+                it.arguments += arguments
+            }
+        }
+        val detached = kmClass.typeParameters.mapNotNull { typeParameter ->
+            val bound = typeParameter.upperBounds.singleOrNull()
+            val isDetached = bound != null && bound.classifier is KmClassifier.Class && bound.refersOnlyTo { false } &&
+                reached.all { type -> type.refersOnlyTo { it != typeParameter.id } } &&
+                kmClass.typeParameters.all { other -> other.upperBounds.all { type -> type.refersOnlyTo { it != typeParameter.id } } }
+            if (bound == null || !isDetached) null else detachedWitness(bound)?.let { typeParameter.id to it }
+        }.toMap()
+        val typeParameters = kmClass.typeParameters.filter { it.id !in detached }
+        val bounds = typeParameters.flatMap { it.upperBounds }
         fun KmType.refersToClass(): Boolean = (classifier as? KmClassifier.Class)?.name == kmClass.name ||
             arguments.any { it.type?.refersToClass() == true } || outerType?.refersToClass() == true
         fun KmType.refersToAnyFunctionType() = !isFunctionTypeTold && (refersToFunctionType() || refersToSuspendFunctionType())
-        val isTold = typeParameters.isNotEmpty() &&
+        val isTold = kmClass.typeParameters.isNotEmpty() &&
             extensionTypes.none { it.refersToClass() || it.refersToAnyFunctionType() } &&
             (reached + bounds).all { type -> type.refersOnlyTo { it in ids } && !type.refersToAnyFunctionType() } &&
             // a supertype, or a bound, referring to the class itself, like Comparable<A30<V>>, or V : A29<V>,
@@ -11523,7 +11571,11 @@ internal class DefaultKotlinIntrospector(
                 .take(MAX_WITNESSES)
                 .toList()
         }
-        val derivedSubstitutions = receiverDerivedSubstitutions()
+        // told once per receiver and type parameters of the extension, as the witnesses below, see #456
+        val derivedSubstitutionsKey = receiver?.structureKey() + " | " + extensionTypeParameters.joinToString(" ") { typeParameter ->
+            "${typeParameter.id}:" + typeParameter.upperBounds.joinToString(",") { it.structureKey() }
+        }
+        val derivedSubstitutions = receiverDerivedSubstitutionsByExtension.getOrPut(derivedSubstitutionsKey) { receiverDerivedSubstitutions() }
         val allCandidates = (WITNESS_TYPES + (bounds + extensionTypes).flatMap { it.closedTypes() } + derivedTypes)
             .distinctBy { it.structureKey() }
         val candidates = allCandidates.take(MAX_WITNESS_TYPES)
@@ -11538,12 +11590,6 @@ internal class DefaultKotlinIntrospector(
             given.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value.structureKey()}" }
         }
         return witnessed.getOrPut((candidates + overflowCandidates).joinToString(" ") { it.structureKey() } + " | " + derivedKey) {
-            // the classes the supertypes, and the witnesses, refer to, other than the built-in types
-            fun KmType.classNames(): List<String> =
-                listOfNotNull((classifier as? KmClassifier.Class)?.name?.takeIf { it !in builtinClasses }) +
-                    arguments.flatMap { it.type?.classNames().orEmpty() } + outerType?.classNames().orEmpty()
-            fun find(name: String) =
-                findClassByMetadataName(name) ?: located(name).takeIf { it != name }?.let { findClassByMetadataName(it) }
             // whether the generic signature of the class resolves the classes it refers to, like a dependency relocated
             // by shading, not found by the name of the metadata, which shading does not rewrite, unlike one missing
             val resolvesOwnSignature by lazy(LazyThreadSafetyMode.NONE) {
@@ -11560,16 +11606,22 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
             }
-            if (isAnnotatedByJava(reached + candidates)) return@getOrPut emptyList()
+            // the candidates only the types of the extension refer to, like the JAnn of A : JAnn, left out where they reach such a class,
+            // not withholding every witness, as no type of the class takes them, unlike the ones of its bounds, see #456
+            val ofClassKeys = (bounds.flatMap { it.closedTypes() } + derivedTypes).mapTo(HashSet()) { it.structureKey() }
+            fun isUsable(candidate: KmType) = candidate.structureKey() in ofClassKeys || !isAnnotatedByJava(listOf(candidate))
+            val usable = candidates.filter(::isUsable)
+            val usableOverflow = overflowCandidates.filter(::isUsable)
+            if (isAnnotatedByJava(reached + usable)) return@getOrPut emptyList()
             // as many of the first ones as can be combined, at least one,
             // counted only up to past MAX_WITNESSES, not to overflow, like 8^21 of 21 type parameters
-            var combined = candidates.size
+            var combined = usable.size
             fun combinations() = typeParameters.fold(1L) { count, _ -> if (count > MAX_WITNESSES) count else count * combined }
             while (combined > 1 && combinations() > MAX_WITNESSES) combined--
             val combinations = typeParameters.fold(sequenceOf(emptyMap<Int, KmType>())) { substitutions, typeParameter ->
-                substitutions.flatMap { substitution -> candidates.asSequence().take(combined).map { substitution + (typeParameter.id to it) } }
+                substitutions.flatMap { substitution -> usable.asSequence().take(combined).map { substitution + (typeParameter.id to it) } }
             }
-            val same = candidates.asSequence().drop(combined).map { witness -> typeParameters.associate { it.id to witness } }
+            val same = usable.asSequence().drop(combined).map { witness -> typeParameters.associate { it.id to witness } }
             val matcher = ReceiverMatcher(this, emptyList(), receiverTypeParameterId = null, self = kmClass.name)
             fun satisfiesBounds(witness: KmType, bounds: List<KmType>, substitution: Map<Int, KmType>) =
                 // no witness when kotlinc fails to tell whether it satisfies the bound, see TypeArgumentsTooDeep, see #376
@@ -11580,10 +11632,10 @@ internal class DefaultKotlinIntrospector(
                 }
             // each type parameter given also the candidates past MAX_WITNESS_TYPES, see #411, as far as they satisfy its bounds
             // referring to no type parameter, when all of these can be combined, also with the other candidates
-            val overflowCombinations = overflowCandidates.takeUnless { it.isEmpty() || isAnnotatedByJava(it) }?.let { overflow ->
+            val overflowCombinations = usableOverflow.takeUnless { it.isEmpty() || isAnnotatedByJava(it) }?.let { overflow ->
                 val given = typeParameters.map { typeParameter ->
                     val closedBounds = typeParameter.upperBounds.filter { bound -> bound.refersOnlyTo { false } }
-                    (candidates + overflow).filter { satisfiesBounds(it, closedBounds, emptyMap()) }
+                    (usable + overflow).filter { satisfiesBounds(it, closedBounds, emptyMap()) }
                 }
                 val count = given.fold(1L) { count, witnesses -> if (count > MAX_WITNESSES) count else count * witnesses.size }
                 if (count > MAX_WITNESSES) return@let null
@@ -11605,7 +11657,7 @@ internal class DefaultKotlinIntrospector(
                     // the candidates of the extension's own types too, but not one referring to such a class, like a JAnn of A : JAnn
                     val given = others.map { typeParameter ->
                         val closedBounds = typeParameter.upperBounds.filter { bound -> bound.refersOnlyTo { false } }
-                        (candidates + overflowCandidates).filter { satisfiesBounds(it, closedBounds, emptyMap()) && !isAnnotatedByJava(listOf(it)) }
+                        (usable + usableOverflow).filter { satisfiesBounds(it, closedBounds, emptyMap()) && !isAnnotatedByJava(listOf(it)) }
                     }
                     val count = given.fold(1L) { count, witnesses -> if (count > MAX_WITNESSES) count else count * witnesses.size }
                     if (count > MAX_WITNESSES) return@flatMap emptySequence()
@@ -11620,6 +11672,8 @@ internal class DefaultKotlinIntrospector(
                     typeParameters.all { typeParameter -> satisfiesBounds(substitution.getValue(typeParameter.id), typeParameter.upperBounds, substitution) }
                 }
                 .map { substitution ->
+                    // the detached ones given their bounds, see detached
+                    val substitution = substitution + detached
                     val witnessedTypes = types.mapValues { (_, types) -> types.map { it.substituted(substitution) } }
                     val nothingIds = substitution.filterValues { (it.classifier as? KmClassifier.Class)?.name == NOTHING_CLASS_NAME }.keys
                     ClassSupertypes(

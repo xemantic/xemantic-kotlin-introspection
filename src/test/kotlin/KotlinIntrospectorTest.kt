@@ -15901,6 +15901,28 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve interface of map bounded by Java class annotating type argument with extension callable on witnesses built from receiver`() {
+        // V of List<String>, U of Set<String>, W of its bound, which no supertype of the class refers to, see #456
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.javabound.JavaAnnotatingBoundedMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".listKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve interface of map of two type parameters with extension bounded by Java class annotating type argument callable on witnesses built from receiver`() {
+        // V of List<String>, U of Set<String>, the Java class bounding A taken by no type of the class, see #456
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.witness.javabound.TwoParameterMap",
+            pageSize = 10000
+        ) should {
+            have(lines().any { ".listKeysOfSetValuesTaking(" in it })
+        }
+    }
+
+    @Test
     fun `should resolve interface of map of string values with extension callable on witness built from receiver of comparable values`() {
         // V of List<String>, a String being a Comparable<String>, though the receiver takes no type of the class in place of T, see #419
         resolver.resolve(

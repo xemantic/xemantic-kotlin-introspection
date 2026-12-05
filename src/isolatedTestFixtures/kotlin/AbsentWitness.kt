@@ -81,3 +81,13 @@ interface AbsentNestedPairBoundedMap<
     W2 : Pair<Pair<AbsentFifthClosed, AbsentSixthClosed>, Pair<AbsentSeventhClosed, AbsentEighthClosed>>,
     W3 : Pair<AbsentFirstClosed, Absent?>
 > : Map<V, U>
+
+// a W bounded by a class on the classpath whose supertype is missing, like AbsentSubtype of Absent,
+// which no supertype of the class refers to, is given its bound, which kotlinc takes when Absent is missing, see #456
+open class AbsentSubtype : Absent()
+
+interface AbsentSubtypeBoundedMap<V, U, W1 : AbsentFirstClosed, W2 : AbsentSubtype> : Map<V, U>
+
+// a W bounded by a type taking a class missing from the classpath as a contravariant type argument, like Comparable<Absent>,
+// which no supertype of the class refers to, is given Comparable<Any?>, which kotlinc takes when Absent is missing, see #456
+interface AbsentComparableBoundedKeyMap<V, W : Comparable<Absent>> : Map<V, V>
