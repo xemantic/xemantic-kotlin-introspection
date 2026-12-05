@@ -2841,7 +2841,7 @@ class ClassLoaderIntrospectionTest {
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentNestedHolder.AbsentSubclass [page 1/1]
             class AbsentSubclass : Absent {
-                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
+                // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }
@@ -2861,7 +2861,7 @@ class ClassLoaderIntrospectionTest {
         signature sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.AbsentLeaf [page 1/1]
             class AbsentLeaf : AbsentMid {
-                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
+                // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.Absent
             }
         """.trimIndent()
     }
@@ -3709,14 +3709,18 @@ class ClassLoaderIntrospectionTest {
         val size = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.size")
         val create = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.create")
         val inherited = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.own")
+        val toString = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.toString")
+        val hashCode = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.hashCode")
+        val equals = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.equals")
 
         // then
         // kotlinc rejects every call on an instance, "cannot access 'AbsentGreetingMarker' which is a supertype of …",
-        // the properties of the constructor parameters too, but calls the constructor and the companion object (#476)
+        // the properties of the constructor parameters too, and equals(x), but calls the constructor and the companion object,
+        // and toString() and hashCode(), as each class of the path to the missing one has a single supertype (#476)
         base sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName [page 1/1]
             abstract class UnloadableCalledOnName(size: Int) : AbsentGreetingMarker {
-                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+                // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
                 companion object {
                     fun create(): Int
                 }
@@ -3724,11 +3728,11 @@ class ClassLoaderIntrospectionTest {
         """.trimIndent()
         own sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.own [page 1/1]
-            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
         """.trimIndent()
         size sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.size [page 1/1]
-            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
         """.trimIndent()
         create sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.create [page 1/1]
@@ -3738,6 +3742,50 @@ class ClassLoaderIntrospectionTest {
         """.trimIndent()
         inherited sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.own [page 1/1]
+            // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+        toString sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.toString [page 1/1]
+            // inherited from kotlin.Any
+            open fun toString(): String
+        """.trimIndent()
+        hashCode sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnNameSub.hashCode [page 1/1]
+            // inherited from kotlin.Any
+            open fun hashCode(): Int
+        """.trimIndent()
+        equals sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableCalledOnName.equals [page 1/1]
+            // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should tell missing supertype instead of members of data class and of class of two supertypes`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass("AbsentGreetingMarker.class")
+
+        // when
+        val data = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableDataCalledOnName")
+        val dataToString = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableDataCalledOnName.toString")
+        val twoSupertypesHashCode = introspector.resolve("com.xemantic.kotlin.introspection.isolated.UnloadableTwoSupertypesCalledOnName.hashCode")
+
+        // then
+        // kotlinc calls neither toString() nor hashCode() of a data class, which overrides them,
+        // nor of a class of two supertypes, "cannot access 'AbsentGreetingMarker' which is a supertype of …",
+        // while the header of the data class keeps the properties of its parameters, as it is no valid Kotlin without them (#476)
+        data sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableDataCalledOnName [page 1/1]
+            data class UnloadableDataCalledOnName(val size: Int) : AbsentGreetingMarker {
+                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+            }
+        """.trimIndent()
+        dataToString sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableDataCalledOnName.toString [page 1/1]
+            // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+        """.trimIndent()
+        twoSupertypesHashCode sameAsKotlin """
+            // com.xemantic.kotlin.introspection.isolated.UnloadableTwoSupertypesCalledOnName.hashCode [page 1/1]
             // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
         """.trimIndent()
     }
@@ -3758,13 +3806,13 @@ class ClassLoaderIntrospectionTest {
         base sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractBase [page 1/1]
             abstract class UnloadableInternalAbstractBase : AbsentGreetingMarker {
-                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+                // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
             }
         """.trimIndent()
         sub sameAsKotlin """
             // com.xemantic.kotlin.introspection.isolated.UnloadableInternalAbstractSub [page 1/1]
             abstract class UnloadableInternalAbstractSub : UnloadableInternalAbstractBase {
-                // members cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
+                // members other than toString() and hashCode() cannot be called, supertype not found: com.xemantic.kotlin.introspection.isolated.AbsentGreetingMarker
             }
         """.trimIndent()
     }

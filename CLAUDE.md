@@ -428,8 +428,10 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 
 - kotlinc rejects every call on an instance of a class whose supertype it cannot find, `cannot access 'lib.X' which is a supertype of …`,
   also of a nested `lib.Holder.N` whose outer class is missing, and of the extensions on it,
-  but takes its constructors, its companion object, and, on a Kotlin class, `q.toString()` and `q.hashCode()` —
-  probe such an owner by `q.equals(q)`, see `missingSupertype` (#476).
+  but takes its constructors, its companion object, `q == q`, `"$q"`,
+  and `q.toString()` and `q.hashCode()` only where no class on the way overrides them and each has a single supertype —
+  not of `Q : lib.X, Any()`, nor of an enum class, a data class, or a Java class, see `callableAnyMembers` —
+  so probe such an owner by `q.equals(q)`, see `missingSupertype` (#476).
 
 - An infix call goes through a property whose type has an `infix operator fun invoke`, like `Foo plus 1` of `val plus: Task`,
   while an operator call, like `Foo + 1`, never goes through a property — so probe a property next to an infix operator extension by both forms (#378).
@@ -456,10 +458,11 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   a Java `JMid extends s3.X`, `s3/X` a copy of `lib/X` relocated alone, makes an `open fun third()` of `Owner : JMid, lib.X`
   fail with `'third' hides member of supertype 'X'` when only the copy declares `third()` —
   so copies of one metadata class reached through a Java supertype are not one class to kotlinc, nor to the JVM, see `javaNamedCopy` (#421).
-  Where kotlinc looks the supertypes of such a copy up is not told by its class file, see `apartCopies`:
-  telling it past that rule, by the class file of the copy or by the relocation of the owner,
-  took a copy's own `s3/Y`, or a decoy at `sh/lib/Y`, where kotlinc reports `cannot access 'lib.Y'` (#447),
-  and so does telling a supertype of a copy missing, see `copyPushed` (#476).
+  kotlinc looks the supertypes of such a copy up by their metadata names, never by the names its class file gives them,
+  but the same class files are also a library shaded whole, which kotlinc takes for the original,
+  so the walk cannot always tell which class kotlinc finds, see `apartCopies`, `copyPushed` —
+  telling it by the class file of the copy, or by the relocation of the owner,
+  took a copy's own `s3/Y`, or a decoy at `sh/lib/Y`, where kotlinc reports `cannot access 'lib.Y'` (#447, #476).
 
 ## Anti-patterns to avoid
 

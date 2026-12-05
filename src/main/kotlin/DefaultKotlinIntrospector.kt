@@ -2073,12 +2073,14 @@ internal class DefaultKotlinIntrospector(
     ): MemberListing? {
         // of a class whose supertype kotlinc cannot find, only what is called on its name,
         // with the note in place of the members called on its instance, if any
-        if (!isOnlyCalledOnClassName && !isMissingSupertypeTold && !isBuiltin) missingSupertypeNote(declarations)?.let { note ->
+        if (!isOnlyCalledOnClassName && !isMissingSupertypeTold && !isBuiltin) missingSupertypeNote(kmClass, declarations)?.let { note ->
             fun resolved(isOnlyCalledOnClassName: Boolean, note: String? = null) = resolveMember(
                 kmClass, apiClass, className, declarations, memberName, aliasedClass = aliasedClass,
                 isOnlyCalledOnClassName = isOnlyCalledOnClassName, missingSupertypeNote = note, isMissingSupertypeTold = true
             )
             val all = resolved(isOnlyCalledOnClassName = false) ?: return null
+            // but toString() and hashCode(), which kotlinc still calls, unless overridden, see callableAnyMembers
+            if (memberName in callableAnyMembers(kmClass, declarations)) return all
             val calledOnClassName = resolved(isOnlyCalledOnClassName = true)
             return if (calledOnClassName?.items?.size == all.items.size) calledOnClassName else resolved(isOnlyCalledOnClassName = true, note)
         }
@@ -15462,13 +15464,14 @@ internal class DefaultKotlinIntrospector(
         // a class whose supertype kotlinc cannot find, see missingSupertypeNote, lists no member called on its instance,
         // not even the properties of the parameters of its constructor, only the ones called on its name:
         // the constructors, the nested classes, and the companion object
-        val missingSupertypeNote = if (isBuiltin) null else missingSupertypeNote(foundClass)
+        val missingSupertypeNote = if (isBuiltin) null else missingSupertypeNote(kmClass, foundClass)
         // The properties declared by the parameters of the rendered constructor, by the parameter name,
         // also the ones which are not part of the API of a data class, or a value class,
         // whose parameters must all declare properties, like `private val rawValue: Long`
+        // but the header of such a data class, or a value class, keeps them, as it is no valid Kotlin without them
         val propertiesOfParameters = when {
-            missingSupertypeNote != null -> emptyList()
             kmClass.isDataOrValueClass -> kmClass.properties
+            missingSupertypeNote != null -> emptyList()
             else -> properties
         }
         val constructorProperties = declaredConstructor?.constructor?.valueParameters.orEmpty().mapNotNull { param ->
@@ -15686,15 +15689,31 @@ internal class DefaultKotlinIntrospector(
     }
 
     /**
-     * The note telling that no member of the class of the [declarations] is called on its instance, when kotlinc cannot find
+     * The note telling that no member of the [kmClass] of the [declarations] is called on its instance, when kotlinc cannot find
      * a class of its supertypes, see [OverrideResolver.missingSupertype], naming that class,
      * as kotlinc rejects every such call with `cannot access 'lib.X' which is a supertype of …`,
+     * but the members of `kotlin.Any` it still calls, see [callableAnyMembers],
      * or `null` if every class of its supertypes is found.
      */
-    private fun missingSupertypeNote(declarations: ClassDeclarations): String? =
-        declarations.overrideOwner?.let { overrideResolver.missingSupertype(it) }?.let {
-            "// members cannot be called, supertype not found: ${escapeQualifiedName(it.replace('/', '.'))}"
+    private fun missingSupertypeNote(kmClass: KmClass, declarations: ClassDeclarations): String? =
+        declarations.overrideOwner?.let { overrideResolver.missingSupertype(it) }?.let { missing ->
+            val callable = callableAnyMembers(kmClass, declarations).sorted().reversed()
+            val members = if (callable.isEmpty()) "members" else "members other than ${callable.joinToString(" and ") { "$it()" }}"
+            "// $members cannot be called, supertype not found: ${escapeQualifiedName(missing.replace('/', '.'))}"
         }
+
+    /**
+     * The names of the members of `kotlin.Any` kotlinc calls on an instance of the [kmClass] of the [declarations]
+     * whose supertype it cannot find, see [OverrideResolver.callableAnyMembers], unless the class overrides them itself,
+     * like a data class, or has several supertypes, like an enum class, or is a Java class, like `class JQ implements lib.X`,
+     * as kotlinc calls none of them then.
+     */
+    private fun callableAnyMembers(kmClass: KmClass, declarations: ClassDeclarations): Set<String> {
+        if (declarations is JavaClass || kmClass.supertypes.size > 1) return emptySet()
+        val owner = declarations.overrideOwner ?: return emptySet()
+        return overrideResolver.callableAnyMembers(owner) -
+            kmClass.functions.filter { it.valueParameters.isEmpty() }.mapTo(HashSet()) { it.name }
+    }
 
     /**
      * The signature telling apart the overloads of a [function], like `plus(Int)`, without its receiver,
