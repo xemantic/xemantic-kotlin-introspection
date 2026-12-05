@@ -689,10 +689,13 @@ internal fun passesNullableBoundedTypeVariable(type: Class<*>, index: Int): Bool
 }
 
 /**
- * Whether the Java class [type] is marked by `@NullMarked`, also by an outer class, or by its package, see [nullMarking] (#466).
+ * Whether the Java [method] is marked by `@NullMarked`, by itself, or else by its class, an outer class, or its package, see [nullMarking],
+ * unlike one marked by `@NullUnmarked`, like the compiler reads it (#466).
  */
-internal fun isNullMarkedJavaClass(type: Class<*>): Boolean = reflectedValue(default = false) {
-    !type.isKotlinClass && !type.isJdkClass && nullMarking(type) == true
+internal fun isNullMarkedJavaMethod(method: Method): Boolean = reflectedValue(default = false) {
+    val type = method.declaringClass
+    if (type.isKotlinClass || type.isJdkClass) return@reflectedValue false
+    javaNullabilities.get(type).methods[method.name + AsmType.getMethodDescriptor(method)]?.isNullMarked ?: (nullMarking(type) == true)
 }
 
 /**

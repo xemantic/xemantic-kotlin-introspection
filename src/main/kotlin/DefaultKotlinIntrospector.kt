@@ -3213,8 +3213,8 @@ internal class DefaultKotlinIntrospector(
      * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450),
      * while any Java class passing a type variable on counts, as before, where a class between is extended raw,
      * or a Java class between overrides the getter named [getterName], which kotlinc may call the setter for anyway (#450),
-     * but not where the root getter, the nearest one above the [superclass], or else the one of the class right below it declaring it,
-     * neither private nor static, is declared by a Java class not marked by `@NullMarked`, like the `T getP()` of a `G<T>`,
+     * but not where the nearest Java getter above the [superclass], also of an interface, or else the one of the class nearest below it,
+     * neither private nor static, is not marked by `@NullMarked`, by itself, or by its class, like the `T getP()` of a `G<T>`,
      * where the annotated passer decides, as verified with kotlinc 2.4.21 (#466).
      */
     private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?, getterName: String): Boolean {
@@ -3222,28 +3222,30 @@ internal class DefaultKotlinIntrospector(
         return reflectedValue(default = true) {
             val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
-            fun Class<*>.declaresGetter() = !isAnnotationPresent(Metadata::class.java) && declaredMethods.any {
+            // the getter of the Java class, neither private nor static
+            fun Class<*>.javaGetter(): Method? = if (isAnnotationPresent(Metadata::class.java)) null else declaredMethods.firstOrNull {
                 it.name == getterName && it.parameterCount == 0 && !it.isSynthetic &&
                     !Modifier.isPrivate(it.modifiers) && !Modifier.isStatic(it.modifiers)
             }
-            // the root getter, the nearest one of the supertypes of the superclass, or else the one of the class nearest below it,
-            // declared by a Java class not marked by @NullMarked (#466)
-            val isOfUnmarkedRoot by lazy(LazyThreadSafetyMode.NONE) {
+            // the nearest Java getter of the supertypes of the superclass, or else the one of the class nearest below it,
+            // not marked by @NullMarked, by itself, or by its class (#466)
+            val isOfUnmarkedGetter by lazy(LazyThreadSafetyMode.NONE) {
                 val visited = HashSet<Class<*>>()
                 val pending = ArrayDeque(listOfNotNull(superclass.superclass) + superclass.interfaces)
-                var root: Class<*>? = null
-                while (pending.isNotEmpty() && root == null) {
+                var nearest: Method? = null
+                while (pending.isNotEmpty() && nearest == null) {
                     val type = pending.removeFirst()
                     if (!visited.add(type)) continue
-                    if (type.declaresGetter()) root = type else pending += listOfNotNull(type.superclass) + type.interfaces
+                    nearest = type.javaGetter()
+                    if (nearest == null) pending += listOfNotNull(type.superclass) + type.interfaces
                 }
-                (root ?: chain.lastOrNull { it.declaresGetter() })?.let { !isNullMarkedJavaClass(it) } == true
+                (nearest ?: chain.asReversed().firstNotNullOfOrNull { it.javaGetter() })?.let { !isNullMarkedJavaMethod(it) } == true
             }
             val isAnnotationUntold = chain.any { type ->
                 (type.genericSuperclass as? Class<*>)?.typeParameters?.isNotEmpty() == true ||
                     (!type.isAnnotationPresent(Metadata::class.java) &&
                         type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic } &&
-                        !isOfUnmarkedRoot)
+                        !isOfUnmarkedGetter)
             }
             // from the class right below the superclass down, while each passes a type variable of its own on
             var isBelowMarkedPasser = false
@@ -3419,15 +3421,15 @@ internal class DefaultKotlinIntrospector(
         // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>,
         // which kotlinc rejects (cannot access), as it does for an internal function of a class which is not generic,
         // while a getter class which is not generic, like a G of Integer getP(), lets it be called anywhere,
-        // and a generic one below D too, unless D is extended raw once, see isExtendedRawOnce (#466)
+        // and a generic one below D, or D itself, too, unless D is extended raw once, see isExtendedRawOnce (#466)
         fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
             if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
             if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
             val clazz = classDeclarations.clazz ?: return false
             val getterClass = getterDeclarations.clazz
-            val isGenericGetterClass = getterClass != null && getterClass != clazz && getterClass.typeParameters.isNotEmpty()
-            val isBelowGenericGetterClass = isGenericGetterClass && getterClass.isAssignableFrom(clazz)
-            // and a generic getter class below D, too, never when D is extended raw once, see isExtendedRawOnce (#466)
+            val isGenericGetterClass = getterClass != null && getterClass.typeParameters.isNotEmpty()
+            val isBelowGenericGetterClass = isGenericGetterClass && getterClass != clazz && getterClass.isAssignableFrom(clazz)
+            // and a generic getter class below D, or D itself, too, never when D is extended raw once, see isExtendedRawOnce (#466)
             return if (isBelowGenericGetterClass) isReachedThroughGenericSubclass(clazz) else !(isGenericGetterClass && isExtendedRawOnce(clazz))
         }
         // the setters of the class of the declarations, the API ones, followed by the ones which are not part of the API,

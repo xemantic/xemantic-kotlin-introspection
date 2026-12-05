@@ -14207,19 +14207,34 @@ class KotlinIntrospectorTest {
     @Test
     fun `should hint synthetic property as var when internal setter is above Java getter override below annotated Java passer of marked getter`() {
         // kotlinc compiles x.p = x.p in another module, whatever the marked getter of a type variable of a nullable bound is like
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedDeprecatedGetterThroughOverride.p") should {
+        // when
+        val deprecated = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedDeprecatedGetterThroughOverride.p")
+        val overUnmarked = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedOverUnmarkedGetterThroughOverride.p")
+        val ofInterface = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterInterfaceThroughOverride.p")
+        val belowSetter = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterBelowSetterThroughOverride.p")
+        val belowPrivateStatic = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterBelowPrivateStaticThroughOverride.p")
+        // then
+        deprecated should {
             have("// also property: var p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedOverUnmarkedGetterThroughOverride.p") should {
+        overUnmarked should {
             have("// also property: var p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterInterfaceThroughOverride.p") should {
+        ofInterface should {
             have("// also property: var p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterBelowSetterThroughOverride.p") should {
+        belowSetter should {
             have("// also property: var p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMarkedGetterBelowPrivateStaticThroughOverride.p") should {
+        belowPrivateStatic should {
+            have("// also property: var p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter is above Java getter override below annotated Java passer of getter marked on method`() {
+        // kotlinc compiles x.p = x.p in another module, the getter marked by @NullMarked on the method, in a class not marked
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyMethodMarkedGetterThroughOverride.p") should {
             have("// also property: var p" in lines())
         }
     }
@@ -14235,21 +14250,45 @@ class KotlinIntrospectorTest {
     @Test
     fun `should hint synthetic property as val when internal setter is extended raw by generic Java class given type argument`() {
         // kotlinc reports cannot access for x.p = x.p in another module, also below a Java getter override
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRaw.p") should {
+        // when
+        val belowRaw = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRaw.p")
+        val belowRawGetter = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRawGetter.p")
+        // then
+        belowRaw should {
             have("// also property: val p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRawGetter.p") should {
+        belowRawGetter should {
             have("// also property: val p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as val when internal setter of class overriding getter is extended raw by generic Java class`() {
+        // kotlinc reports cannot access for x.p = x.p in another module, the getter of the class of the setter itself
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterGetterOverrideThroughRaw.p") should {
+            have("// also property: val p" in lines())
+        }
+    }
+
+    @Test
+    fun `should hint synthetic property as var when internal setter of class overriding getter is extended raw and getter overridden again`() {
+        // kotlinc compiles x.p = x.p in another module, calling the internal setP of the class for the getP(): Int below
+        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalSetterGetterOverrideThroughRawOverride.p") should {
+            have("// also property: var p" in lines())
         }
     }
 
     @Test
     fun `should hint synthetic property as var when internal setter is extended raw by generic Java class extended raw in turn`() {
         // kotlinc compiles x.p = x.p in another module, calling the internal setP of the class
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRawTwice.p") should {
+        // when
+        val rawTwice = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughGenericRawTwice.p")
+        val rawBelowKotlin = resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughRawBelowGenericRaw.p")
+        // then
+        rawTwice should {
             have("// also property: var p" in lines())
         }
-        resolver.resolve("com.xemantic.kotlin.introspection.test.SyntheticPropertyInternalOnlySetterThroughRawBelowGenericRaw.p") should {
+        rawBelowKotlin should {
             have("// also property: var p" in lines())
         }
     }
