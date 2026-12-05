@@ -6667,55 +6667,73 @@ internal class DefaultKotlinIntrospector(
         }
         // the type arguments the class of the [target] name is given along each path of the direct supertypes,
         // each told exactly, a Java-given String apart from a Kotlin one, and from one given by another Java class,
-        // whose type annotations the metadata does not tell, see JAVA_PLATFORM_MARKER, or null when a path cannot be told so,
-        // like through a class reached raw, or walked from its class file, or when the walk is too long
+        // whose type annotations the metadata does not tell, see JAVA_PLATFORM_MARKER, but the same through a type parameter
+        // passing it on, like the String of `Mid<String>, JP<String>`, of `Mid<T> : JP<T>`, along paths of any depth,
+        // or null when a path cannot be told so, like through a raw supertype, of no type arguments for the type parameters,
+        // or a class walked from its class file, of no declared supertypes, or when the walk is too long, or cyclic
         fun typeArgumentsAlongPaths(target: String): Set<String>? {
+            // a type told by its classifier and its type arguments, apart from its nullability, which a type parameter
+            // substituted by it takes from its use too, like the String? of a T? given String, see KmType.substituted
+            class Told(val core: String, val isNullable: Boolean, val isDefinitelyNonNull: Boolean, val marks: String) {
+                override fun toString() = core + (if (isNullable) "?" else "") + (if (isDefinitelyNonNull) "&" else "") + marks
+            }
             val given = HashSet<String>()
             var steps = 0
-            fun KmType.told(arguments: Map<Int, String>, origin: String): String? {
-                val told = StringBuilder()
-                when (val classifier = classifier) {
-                    is KmClassifier.TypeParameter -> told.append('(').append(arguments[classifier.id] ?: return null).append(')')
-                    is KmClassifier.Class -> {
-                        told.append(origin).append(classifier.name).append('<')
-                        for (argument in this.arguments) {
-                            told.append(argument.variance?.name).append(argument.type?.let { it.told(arguments, origin) ?: return null } ?: "*").append(',')
-                        }
-                        told.append('>')
-                        outerType?.let { told.append('.').append(it.told(arguments, origin) ?: return null) }
+            fun KmType.told(arguments: Map<Int, Told>, origin: String): Told? {
+                val marks = StringBuilder()
+                if (isSuspend) marks.append("suspend")
+                annotations.map { it.className }.sorted().forEach { marks.append('@').append(it) }
+                flexibleTypeUpperBound?.let { marks.append('~').append(it.type.told(arguments, origin) ?: return null) }
+                return when (val classifier = classifier) {
+                    is KmClassifier.TypeParameter -> {
+                        val argument = arguments[classifier.id] ?: return null
+                        val isNullable = !isDefinitelyNonNull && (isNullable || argument.isNullable)
+                        // only a type parameter, of the inheriting class, can be definitely not nullable
+                        val isDefinitelyNonNull = argument.core.startsWith("#") && !isNullable &&
+                            (isDefinitelyNonNull || argument.isDefinitelyNonNull)
+                        Told(argument.core, isNullable, isDefinitelyNonNull, argument.marks + marks)
                     }
-                    else -> return null
+                    is KmClassifier.Class -> {
+                        val core = StringBuilder().append(origin).append(classifier.name).append('<')
+                        for (argument in this.arguments) {
+                            core.append(argument.variance?.name).append(' ')
+                                .append(argument.type?.let { it.told(arguments, origin) ?: return null } ?: "*").append(',')
+                        }
+                        core.append('>')
+                        outerType?.let { core.append('.').append(it.told(arguments, origin) ?: return null) }
+                        Told(core.toString(), isNullable, isDefinitelyNonNull, marks.toString())
+                    }
+                    else -> null
                 }
-                if (isNullable) told.append('?')
-                if (isDefinitelyNonNull) told.append('&')
-                annotations.map { it.className }.sorted().forEach { told.append('@').append(it) }
-                flexibleTypeUpperBound?.let { told.append('~').append(it.type.told(arguments, origin) ?: return null) }
-                return told.toString()
             }
             // false when a path cannot be told
-            fun walk(typeParameters: List<KmTypeParameter>, supertypes: List<KmType>, arguments: List<String>, origin: String): Boolean {
+            fun walk(typeParameters: List<KmTypeParameter>, supertypes: List<KmType>, arguments: List<Told>, origin: String, path: Set<String>): Boolean {
                 val byId = typeParameters.withIndex().associate { (index, typeParameter) -> typeParameter.id to arguments[index] }
                 for (supertype in supertypes) {
                     if (++steps > 10_000 || supertype.withSuspendFunctionTypeClass() !== supertype) return false
                     val superName = (supertype.classifier as? KmClassifier.Class)?.name ?: return false
                     val told = supertype.arguments.map { argument ->
-                        argument.variance?.name + (argument.type?.let { it.told(byId, origin) ?: return false } ?: "*")
+                        // a supertype takes no projections, but a malformed class file
+                        if (argument.variance != KmVariance.INVARIANT) return false
+                        argument.type?.told(byId, origin) ?: return false
                     }
                     if (superName == target) {
                         given += told.joinToString(",")
                     } else if (superName in directSupertypes) {
+                        if (superName in path) return false
                         val (superKmClass, superSupertypes) = declaredSupertypes[superName] ?: return false
                         if (superKmClass.isInner || superKmClass.typeParameters.size != told.size) return false
                         // a type argument written in a Java class tells only its own, see above
                         val superOrigin = if (superName in javaClasses) "J:$superName:" else "K:"
-                        if (!walk(superKmClass.typeParameters, superSupertypes, told, superOrigin)) return false
+                        if (!walk(superKmClass.typeParameters, superSupertypes, told, superOrigin, path + superName)) return false
                     }
                 }
                 return true
             }
             if (kmClass.isInner) return null
             val origin = if (declarations is JavaClass) "J:${kmClass.name}:" else "K:"
-            return given.takeIf { walk(kmClass.typeParameters, kmClass.supertypes, kmClass.typeParameters.map { "#${it.id}" }, origin) }
+            val arguments = kmClass.typeParameters.map { Told("#${it.id}", isNullable = false, isDefinitelyNonNull = false, marks = "") }
+            return given.takeIf { walk(kmClass.typeParameters, kmClass.supertypes, arguments, origin, setOf(kmClass.name)) }
         }
         // whether the class of the [target] name is reached along more than one path of the direct supertypes,
         // given other type arguments along them, or ones the walk cannot tell the same, as a class reached along several paths

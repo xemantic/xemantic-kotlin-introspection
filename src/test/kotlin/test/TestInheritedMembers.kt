@@ -3435,6 +3435,18 @@ interface StringGenericListPutB : com.xemantic.kotlin.introspection.test.other.J
 
 abstract class StringGenericListPutDiamond : StringGenericListPutA, StringGenericListPutB
 
+// A Java interface reached along two paths of different depths, given String directly along one,
+// and passed on by type parameters along the other (#470)
+interface GenericListPutMid<T> : com.xemantic.kotlin.introspection.test.other.JavaGenericListPut<T>
+
+interface GenericListPutMidMid<T> : GenericListPutMid<T>
+
+abstract class StringGenericListPutMidJoin : GenericListPutMid<String>, com.xemantic.kotlin.introspection.test.other.JavaGenericListPut<String>
+
+abstract class StringGenericListPutMidMidJoin : GenericListPutMidMid<String>, GenericListPutMid<String>
+
+abstract class JavaStringArrayListPutSub : com.xemantic.kotlin.introspection.test.other.JavaStringArrayListPut()
+
 // An internal interface of another module given its type argument by Kotlin along the first path, through a Java interface,
 // and by Java along the other one (#431)
 interface InternalTypedArrayMid : com.xemantic.kotlin.introspection.test.other.JavaInternalTypedMidAcceptor<Array<String>>
