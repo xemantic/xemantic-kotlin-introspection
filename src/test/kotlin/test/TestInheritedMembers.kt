@@ -3311,6 +3311,38 @@ abstract class HiddenGenericAbstractClass<T> {
 
 abstract class HiddenGenericJavaBodySub : com.xemantic.kotlin.introspection.test.other.JavaListBodyOverHiddenGeneric()
 
+// but a default of a Java interface taking a boxed type, `h(Integer)`, never implements a generic hidden member given Int by Kotlin,
+// "does not implement abstract member: fun h(t: T): String", as kotlinc 2.4.21 tells, unlike one given Integer by Java (#474)
+interface HiddenGenericIntFace : HiddenGenericAbstract<Int>
+
+abstract class HiddenGenericIntBoxedDefaultSub : com.xemantic.kotlin.introspection.test.other.JavaBoxedDefaultBelowKotlinInt
+
+// while a package-private method of a Java class, `h(Integer)`, implements one given Integer by the Java class,
+// as kotlinc 2.4.21 compiles a concrete subclass, though in another package (#474)
+abstract class HiddenGenericPackagePrivateBodySub : com.xemantic.kotlin.introspection.test.other.JavaPackagePrivateIntegerBody()
+
+// and so a method of a Java class joined with the hidden member by a Java subclass, `JavaJoinedStringBody extends JavaStringBody implements …` (#474)
+abstract class HiddenGenericJavaJoinSub : com.xemantic.kotlin.introspection.test.other.JavaJoinedStringBody()
+
+// but joined by a Kotlin class, a method taking a boxed type, `h(Integer)`, does not implement one given Int,
+// "does not implement abstract member: fun h(t: T): String", though the class bridges it, while `h(int)` does,
+// as kotlinc 2.4.21 tells (#474)
+abstract class HiddenGenericKotlinJoinedBoxed :
+    com.xemantic.kotlin.introspection.test.other.JavaIntegerBody(), HiddenGenericAbstract<Int>
+
+abstract class HiddenGenericKotlinJoinedPrimitive :
+    com.xemantic.kotlin.introspection.test.other.JavaIntBody(), HiddenGenericAbstract<Int>
+
+// A method of a Java class implementing a generic hidden member declared abstract again by a Java subclass,
+// `h(java.util.List)`, of which kotlinc 2.4.21 demands only the visible one,
+// "does not implement abstract base class member: fun h(p0: (Mutable)List<String!>!): String", while `h(@NotNull Integer)`,
+// implementing none given Int by Kotlin, keeps it apart, "does not implement abstract base class members: fun h(p0: Int): String!, fun h(t: T): String" (#474)
+abstract class HiddenGenericJavaListReabstractedSub : com.xemantic.kotlin.introspection.test.other.JavaListBodyReabstracted()
+
+abstract class HiddenGenericIntClass : HiddenGenericAbstractClass<Int>()
+
+abstract class HiddenGenericNotNullIntegerReabstractedSub : com.xemantic.kotlin.introspection.test.other.JavaNotNullIntegerReabstracted()
+
 // but a default of a Java interface taking a boxed type, `h(Integer)`, never implements a hidden member taking a primitive one,
 // `h(I)`, "does not implement abstract member: fun h(t: Int): String", as kotlinc 2.4.21 tells (#390)
 interface HiddenIntFace {
