@@ -130,17 +130,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   (`VariableReadinessCalculator`, `ConstraintIncorporator`, `ResultTypeResolver`, `NewCommonSuperTypeCalculator`, tag `v2.5.0`),
   not after probes: the rules of the order the type parameters are fixed in, derived from probes, regressed in every round (#268, #292).
   Change it only against a sweep of extension shapes × receivers judged by kotlinc, comparing the listings before and after.
-  It models language version 2.5, the default of kotlinc 2.5.0, which judges some calls unlike `-language-version 2.4` (#486):
-  with no second-kind incorporation (`EliminateSecondKindIncorporation`), a type parameter whose upper types cannot satisfy a self-referring bound
-  is fixed as `Nothing`, through a captured self type (`DontIgnoreUpperBoundViolatedOnImplicitArguments`),
-  so `fun <T : Comparable<T>> Consumer<T>.f()` compiles on a `Consumer<List<String>>` of `Consumer<in T>` —
+  It models language version 2.5, the default of kotlinc 2.5.0, which judges some calls unlike `-language-version 2.4` (#486),
+  like `fun <T : Comparable<T>> Consumer<T>.f()` on a `Consumer<List<String>>` of `Consumer<in T>`, which compiles only at 2.5 —
   judge a sweep at the default language version, never with `-language-version 2.4`.
 
-- kotlinc 2.5.0 reports a violated bound of an inferred type parameter as an error (KTLC-287), also next to an empty intersection, like `Int & String`,
-  itself only a warning, while language version 2.4 reported it only as a warning there, unless a type argument was given explicitly:
-  `x.f()` of `fun <A : Comparable<A>, B : A, C : A> BiConsumer<B, C>.f()` fails on a `BiConsumer<Plain, Any>`, but compiles on a `BiConsumer<Int, String>`,
-  and so of a type inferred as an intersection, like `CharSequence & Int` of `T : List<U>`, see `satisfiesBoundsAsTypeArguments`.
-  A probe compiled with `-nowarn` does not tell an empty intersection from a call of no warning.
+- kotlinc 2.5.0 rejects calls which language version 2.4 compiled with warnings only, where an empty intersection, like `Int & CharSequence`,
+  hid a violated bound of an inferred type parameter (KTLC-287): `x.f()` of `fun <B : A, C : A, A : Comparable<A>> Sink<B, C>.f()`
+  on a `Sink<CharSequence, Int>` of `Sink<in A, in B>` — a probe compiled with `-nowarn` at 2.4 does not tell such a call from a clean one.
 
 - When judging a sweep by calls with explicit type arguments, give explicitly only what the README convention takes as given:
   a `W` of `W : U`, or an `E` of `T : List<E>`, is judged by `x.ext()` alone (#343),

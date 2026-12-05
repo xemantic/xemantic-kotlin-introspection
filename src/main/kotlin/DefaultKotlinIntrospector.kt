@@ -11051,7 +11051,7 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
                 // a function type matched leniently, like before #319, where the inference of type parameters
-                // bounded by each other is not modelled, like next to Nothing, or with a value parameter referring to one
+                // bounded by each other is not modelled, like of a projection, or with a value parameter referring to one
                 // but not a function type of another class than a bound of the type parameter it is matched against, see #376
                 val matching = if (isBoundedByEachOther) lenientToFunctionTypes else this
                 isInferredByCall || (isNotModelled && (!isBoundedByEachOther || !contradictsFunctionTypeBounds(receiver, reached, typeParameters)) &&
@@ -11840,8 +11840,9 @@ internal class DefaultKotlinIntrospector(
      * see [ReceiverMatcher.CallInference], as far as the extension tells: when a bound refers to a type parameter,
      * like `B : A`, or `T : Comparable<T>`, as they are told one by one without it,
      * and when no type parameter is told by the context, or value, parameters, the [inferredOtherwise] ones,
-     * as far as a supertype of the class matched does not refer to `Nothing`, or `Nothing?`, anywhere, see [isCallableOn],
-     * inferred by kotlinc in a way which is not modelled.
+     * also for a supertype of the class referring to `Nothing`, or `Nothing?`, which language version 2.5 infers
+     * like any other type, as it substitutes no type into the constraints of the other type parameters
+     * before fixing them (EliminateSecondKindIncorporation).
      */
     private fun isCallInferenceModelled(typeParameters: List<KmTypeParameter>, inferredOtherwise: Lazy<Set<Int>>): Boolean {
         val ids = typeParameters.mapTo(HashSet()) { it.id }
@@ -12466,8 +12467,31 @@ internal class DefaultKotlinIntrospector(
                     }
                 }
             } while (isInferred.addAll(bounding) or isInferred.addAll(bounded))
-            return isInferred.containsAll(referred.value) && satisfiesRecursiveBounds {
+            return isInferred.containsAll(referred.value) && satisfiesNullableSelfBounds() && satisfiesRecursiveBounds {
                 if (isInferredAsBefore) inferredOtherwise.value + referredByReturnType.value else inferredOtherwise.value
+            }
+        }
+
+        /**
+         * Whether the type parameters of a nullable bound referring to themselves, like `T : Comparable<T>?`, inferred from `Nothing?`
+         * next to types which are not nullable, in covariant or invariant positions, also of the type parameters they bound,
+         * like `T` of `U : T` in `Pair<T, U>` for `Pair<String, Nothing?>`, where `interface Pair<out A, out B>`,
+         * satisfy the bound as the nullable types, their common supertype kotlinc fixes them as (ResultTypeResolver.findSubType),
+         * like not `String?`, no `Comparable<String?>?`, while each type is checked alone, see [satisfiesBounds],
+         * like `Nothing?`, a `Comparable<Nothing?>?`.
+         */
+        private fun satisfiesNullableSelfBounds(): Boolean = typeParameters.values.all { typeParameter ->
+            val id = typeParameter.id
+            val bounds = typeParameter.upperBounds.filter { bound -> bound.isNullable && !bound.refersOnlyTo { it != id } }
+            if (bounds.isEmpty()) return@all true
+            val lower = typeParameters.keys.filter { it == id || id in boundingClosures[it].orEmpty() }
+                .flatMap { inferred[it].orEmpty() }
+                .filter { (type, variance) -> variance != KmVariance.IN && type.refersOnlyTo { false } }
+                .map { it.first }
+            if (lower.none { it.isNullable && it.isNothingClass }) return@all true
+            lower.filter { !it.isNullable }.all { type ->
+                val nullable = type.nullable()
+                bounds.all { bound -> satisfiesRecursiveBound(id, bound, nullable) }
             }
         }
 
@@ -13552,8 +13576,9 @@ internal class DefaultKotlinIntrospector(
                 if (!isChecked || !bound.refersOnlyTo { it == id || it in others || it !in fixed }) {
                     return@all true
                 }
-                // a self type, like Comparable<T>, which the type parameter satisfies as Nothing, when the types do not, see isSelfTypeOf
-                if (!isFixedAsBounded && bound.isSelfTypeOf(id)) return@all true
+                // a self type, like Comparable<T>, which the type parameter satisfies as Nothing, when the types do not, see isSelfTypeOf,
+                // or as the captured self type, unless it is reified, see isFixedBySelfType
+                if (!isFixedAsBounded && bound.isSelfTypeOf(id) && isFixedBySelfType(id, bound, types, fixed)) return@all true
                 val substituted = bound.substituted(others)
                 types.singleOrNull()?.let { return@all satisfiesRecursiveBound(id, substituted, it) }
                 val isContravariant = substituted.isSelfReferringOnlyIn(id, KmVariance.IN)
@@ -13581,6 +13606,44 @@ internal class DefaultKotlinIntrospector(
                     (bound.classifier as? KmClassifier.Class)?.name == name && !bound.refersOnlyTo { it != id }
                 }
             isSelf || type.isSelfTypeOf(id)
+        }
+
+        /**
+         * Whether kotlinc fixes the type parameter of the given [id], of upper [types] violating the [bound] of its self type,
+         * see [isSelfTypeOf], by their intersection with the captured self type, satisfying the bound:
+         * approximated to `Nothing`, unless the class of the bound, or of one of the types, has a type parameter bounded
+         * by the class itself, like `Enum<E : Enum<E>>`, or `SelfTypeNode<*>` (ResultTypeResolver.prepareSubAndSuperTypes,
+         * TypeConstructorMarker.hasRecursiveTypeParametersWithGivenSelfType), when it is kept, which satisfies the bound
+         * only when it is the captured type itself, a subtype of each of the types, like of `Any`, or `Comparable<Nothing>`,
+         * for `Enum<*>`, and of the types of the type parameters it bounds, as far as they are [fixed],
+         * and not when it is an intersection, like `String & CapturedType(*)`, no `Enum<…>`,
+         * nor when a type is of the class of the bound, like `Enum<*>`, which contradicts no constraint,
+         * so that it is fixed as that type, no `Enum<Enum<*>>` (ResultTypeResolver.findSuperType, isSubtypeConstraintCompatible),
+         * and never when it is reified, as kotlinc can reify neither `Nothing`, nor a captured type,
+         * while the types satisfying the bound are checked as they are.
+         */
+        private fun isFixedBySelfType(id: Int, bound: KmType, types: List<KmType>, fixed: Map<Int, List<KmType>>): Boolean {
+            if (typeParameters[id]?.isReified == true) return false
+            if (!bound.isSelfTypeBound() && types.none { it.isSelfTypeBound() }) return true
+            val starProjected = bound.copy(arguments = bound.arguments.map { argument ->
+                if ((argument.type?.classifier as? KmClassifier.TypeParameter)?.id == id) KmTypeProjection.STAR else argument
+            })
+            // a type of the class of the bound, like Enum<*>, is no contradiction of the bound, the type parameter fixed as it,
+            // while a type parameter it bounds, like U of U : E, is a subtype of the captured type, and of its own types,
+            // which kotlinc rejects, unless they are its supertypes, or Nothing
+            val bounded = typeParameters.keys.filter { other -> other != id && id in boundingClosures[other].orEmpty() }
+            return starProjected.refersToNoTypeParameter() &&
+                types.all { type -> isSubtype(starProjected, type) && !isSubtype(type, starProjected) } &&
+                bounded.all { other -> fixed[other]?.all { it.isNothingClass || isSubtype(starProjected, it) } == true }
+        }
+
+        // whether this type is of a class with a type parameter bounded by the class itself, like Enum<E : Enum<E>>,
+        // which kotlinc fixes a type parameter by in its own way, see isFixedBySelfType
+        private fun KmType.isSelfTypeBound(): Boolean {
+            val name = (classifier as? KmClassifier.Class)?.name ?: return false
+            return classHeader(name)?.typeParameters.orEmpty().any { typeParameter ->
+                typeParameter.upperBounds.any { (it.classifier as? KmClassifier.Class)?.name == name }
+            }
         }
 
         // whether something else than a contravariant position constrains the type parameter, see satisfiesRecursiveBounds
@@ -14278,8 +14341,7 @@ internal class DefaultKotlinIntrospector(
          * the [actual] type is a subtype of each of them, when the type parameter is its supertype,
          * in a covariant position, or an invariant one, with the type parameter itself substituted for it,
          * like `List<String>`, which is no `List<List<String>>`, of `T : List<T>`, but `Nothing?` is a `Comparable<Nothing?>?` of `T : Comparable<T>?`,
-         * as the constraints of the other type parameters do not take the type of a constraint in language version 2.5
-         * (EliminateSecondKindIncorporation), while in a contravariant one,
+         * each type alone, see [satisfiesNullableSelfBounds] for their common supertype, while in a contravariant one,
          * it can be their common subtype, like `T : Number` of `I<T>` for `I<String>`, where `interface I<in T>`,
          * which still infers the other type parameters a bound refers to, if it can, like `E` of `T : List<E>`,
          * also a bound of a type parameter bound, like `E` of `U : List<E>` for `T : U`, see [inferringBounds],
@@ -15178,15 +15240,6 @@ internal class DefaultKotlinIntrospector(
                     }
                     is KmClassifier.TypeParameter -> classifier.id in typeParameters
                     is KmClassifier.TypeAlias -> false
-                }
-            }
-
-            // whether this bound is of a class with a type parameter bounded by the class itself, like Enum<E : Enum<E>>,
-            // which kotlinc fixes a type parameter by in its own way
-            private fun KmType.isSelfTypeBound(): Boolean {
-                val name = (classifier as? KmClassifier.Class)?.name ?: return false
-                return classHeader(name)?.typeParameters.orEmpty().any { typeParameter ->
-                    typeParameter.upperBounds.any { (it.classifier as? KmClassifier.Class)?.name == name }
                 }
             }
 

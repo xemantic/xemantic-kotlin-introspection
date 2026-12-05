@@ -1779,3 +1779,45 @@ interface GivenAnySuspendTaskSource<V> : GivenAnyFunctionSource<GivenAnySuspendT
 interface GivenSuspendSelfInvariant<V> : GivenSuspendInvariant<suspend () -> V>
 
 fun <T : suspend () -> T> GivenSuspendInvariant<T>.invariantOfSuspendSelf() {}
+
+// a type parameter of upper types violating a bound referring to itself is fixed by kotlinc 2.5 with a captured self type,
+// approximated to Nothing, like T of T : Comparable<T>, or of T : List<T>, for SelfTypeSink<List<String>>,
+// but not when the class of the self type, or of an upper type, has a type parameter bounded by the class itself,
+// like Enum<E : Enum<E>>, or SelfTypeNode<N : SelfTypeNode<N>>, kept as an intersection with the captured type then,
+// which violates the bound, nor for a reified type parameter, as Nothing cannot be reified (#486)
+interface SelfTypeSink<in T>
+
+abstract class SelfTypeNode<N : SelfTypeNode<N>>
+
+fun <E : Enum<E>> SelfTypeSink<E>.sinkEnum() {}
+
+fun <N : SelfTypeNode<N>> SelfTypeSink<N>.sinkNode() {}
+
+fun <T : Comparable<T>> SelfTypeSink<T>.sinkComparable() {}
+
+fun <T : List<T>> SelfTypeSink<T>.sinkList() {}
+
+inline fun <reified T : Comparable<T>> SelfTypeSink<T>.sinkReifiedComparable() {}
+
+inline fun <reified T : List<T>> SelfTypeSink<T>.sinkReifiedList() {}
+
+class SelfTypeStringSink : SelfTypeSink<String>
+
+class SelfTypeNodeSink : SelfTypeSink<SelfTypeNode<*>>
+
+class SelfTypeOutListSink : SelfTypeSink<MutableList<out String>>
+
+// Nothing? next to a type which is not nullable, in covariant positions of a type parameter of a nullable bound referring to itself,
+// makes kotlinc fix it as the nullable type, their common supertype, like String?, no Comparable<String?>?,
+// while Nothing? alone satisfies it (#486)
+interface SelfTypePair<out A, out B>
+
+fun <T : Comparable<T>?, U : T> SelfTypePair<T, U>.pairComparable() {}
+
+fun <T : Comparable<T>?> SelfTypePair<T, T>.pairSameComparable() {}
+
+class SelfTypeStringNothingPair : SelfTypePair<String, Nothing?>
+
+class SelfTypeNothingStringPair : SelfTypePair<Nothing?, String>
+
+class SelfTypeNothingPair : SelfTypePair<Nothing?, Nothing?>
