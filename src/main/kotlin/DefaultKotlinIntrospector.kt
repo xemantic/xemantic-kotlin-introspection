@@ -12768,6 +12768,8 @@ internal class DefaultKotlinIntrospector(
          * of the covariant ones, a subtype of each, of no type other than `Nothing` at the given [depth] below,
          * see [ClassSupertypes.isEmptyIntersectionOfClasses], or nesting `Nothing` itself,
          * of the invariant ones, the type itself, also a subtype of the covariant ones, and of no other class, like `Int`, and `String`,
+         * also of the ones a subtype takes exactly through an invariant type parameter of its class, see [exactnessOf],
+         * like `Any` of `Collection<Any>` for `MutableList<Any>`, which is no `String` of `Set<String>`, see [isOutsideOf],
          * while a `Nothing` among them below, like of `List<Nothing>`, or a type parameter of the extension pinned to it, tells nothing.
          */
         private fun isNestingNothingOnly(uppers: List<Pair<KmType, Boolean>>, depth: Int): Boolean {
@@ -12789,8 +12791,10 @@ internal class DefaultKotlinIntrospector(
         private fun upperClassTypesOf(type: KmType, isExtension: Boolean): List<Pair<KmType, Boolean>>? {
             val id = (type.classifier as? KmClassifier.TypeParameter)?.id ?: return listOf(type to isExtension)
             if (!isExtension || id !in typeParameters || id == receiverTypeParameterId) return emptyList()
+            // like isPinnedToNothing
             val isPinned = (boundingClosures[id].orEmpty() + id).any { pinned ->
-                inferred[pinned].orEmpty().any { (inferredType, variance) -> variance != KmVariance.OUT && inferredType.isNothingClass }
+                pinned != receiverTypeParameterId &&
+                    inferred[pinned].orEmpty().any { (inferredType, variance) -> variance != KmVariance.OUT && inferredType.isNothingClass }
             }
             if (isPinned) return null
             return typeParameters.getValue(id).upperBounds
@@ -12805,7 +12809,16 @@ internal class DefaultKotlinIntrospector(
             val secondName = (second.first.classifier as? KmClassifier.Class)?.name ?: return false
             fun classAndSupertypeMetadataNamesOf(name: String) = supertypes.supertypeTypesOf(name).values
                 .flatMapTo(hashSetOf(name)) { types -> types.mapNotNull { (it.classifier as? KmClassifier.Class)?.name } }
-            val common = classAndSupertypeMetadataNamesOf(firstName).intersect(classAndSupertypeMetadataNamesOf(secondName))
+            // a generic Java class, like java.util.ArrayList, has its supertypes told only for a type of it, see supertypesToldOf,
+            // so the ones of the other type are asked of it, like MutableList of MutableList<Any> for ArrayList<String>, see #464
+            fun isGenericJavaClass(name: String) = findClassByMetadataName(name)?.javaClassHeader?.typeParameters?.isNotEmpty() == true
+            val firstNames = classAndSupertypeMetadataNamesOf(firstName)
+            val secondNames = classAndSupertypeMetadataNamesOf(secondName)
+            val common = when {
+                isGenericJavaClass(firstName) == isGenericJavaClass(secondName) -> firstNames.intersect(secondNames)
+                isGenericJavaClass(firstName) -> secondNames.filterTo(HashSet()) { supertypes.supertypesOf(first.first, it) != null }
+                else -> firstNames.filterTo(HashSet()) { supertypes.supertypesOf(second.first, it) != null }
+            }
             return common.any { name ->
                 val variances = declaredVariances(name)?.takeIf { it.isNotEmpty() } ?: return@any false
                 fun projectedTo(type: KmType, typeName: String) =
@@ -12815,24 +12828,134 @@ internal class DefaultKotlinIntrospector(
                 if (firstProjected.arguments.size != variances.size || secondProjected.arguments.size != variances.size) return@any false
                 variances.indices.any { index ->
                     val uppers = ArrayList<Pair<KmType, Boolean>>()
+                    val lowers = ArrayList<KmType>()
                     val exact = ArrayList<KmType>()
-                    listOf(firstProjected to first.second, secondProjected to second.second).forEach { (projected, isExtension) ->
+                    // whether the nullability of the type arguments is told, unlike of the ones a Java class passes on,
+                    // like Any of MutableList<Any> for ArrayList<Any>, which kotlinc takes as a MutableList<Any?> too
+                    var isNullabilityTold = true
+                    listOf(
+                        Triple(first, firstName, firstProjected),
+                        Triple(second, secondName, secondProjected)
+                    ).forEach { (upper, typeName, projected) ->
                         val argument = projected.arguments[index]
-                        val argumentType = argument.type
-                        if (argumentType != null && variances[index] != KmVariance.IN && argument.variance != KmVariance.IN) {
-                            uppers += argumentType to isExtension
-                            if (variances[index] == KmVariance.INVARIANT && argument.variance == KmVariance.INVARIANT &&
-                                argumentType.classifier is KmClassifier.Class
-                            ) {
-                                exact += argumentType
-                            }
+                        val argumentType = argument.type ?: return@forEach
+                        val exactness = exactnessOf(upper.first, typeName, name, index, argument)
+                        if (exactness == Exactness.PLATFORM || exactness == Exactness.UNKNOWN) isNullabilityTold = false
+                        if (variances[index] != KmVariance.IN && argument.variance != KmVariance.IN) {
+                            uppers += argumentType to upper.second
+                            if (exactness == Exactness.TOLD || exactness == Exactness.PLATFORM) exact += argumentType
+                        } else if (argument.variance == KmVariance.IN || argument.variance == KmVariance.INVARIANT) {
+                            lowers += argumentType
                         }
                     }
                     // the same type argument of two classes, like Int, and String, of MutableList<Int>, and MutableList<String>
                     val exactNames = exact.mapTo(HashSet()) { (it.classifier as KmClassifier.Class).name }
                     (exactNames.size > 1 && NOTHING_CLASS_NAME !in exactNames) ||
+                        exact.any { isOutsideOf(it, uppers, lowers, isNullabilityTold) } ||
                         (uppers.size > 1 && isNestingNothingOnly(uppers, depth + 1))
                 }
+            }
+        }
+
+        /**
+         * Whether each subtype of the [type] of the class of the given [typeName] takes exactly the type of the [argument]
+         * at the given [index] of its supertype of the given [supertypeName], see [isPairNestingNothingOnly],
+         * like `Any` of `Collection<Any>` for `MutableList<Any>`, as a class takes one type argument for each of its supertypes,
+         * where the type of an invariant argument of an invariant type parameter is the only one a subtype takes,
+         * unlike `Int` of `List<Int>`, a subtype of which may take any subtype of `Int`, like `Nothing`,
+         * or where the supertype of the class itself gives it, like `Int` of `List<Int>` for `interface Ints : List<Int>`, see #464,
+         * of either nullability when a Java class passes it on, like `Any` of `MutableList<Any>` for `ArrayList<Any>`,
+         * which kotlinc takes as a `MutableList<Any!>`.
+         */
+        private fun exactnessOf(type: KmType, typeName: String, supertypeName: String, index: Int, argument: KmTypeProjection): Exactness {
+            val argumentType = argument.type ?: return Exactness.NONE
+            val isClassArgument = argument.variance == KmVariance.INVARIANT && argumentType.classifier is KmClassifier.Class
+            if (typeName == supertypeName) {
+                val isExact = isClassArgument && declaredVariances(supertypeName)?.getOrNull(index) == KmVariance.INVARIANT
+                return if (isExact) Exactness.TOLD else Exactness.NONE
+            }
+            val typeVariances = declaredVariances(typeName) ?: return Exactness.UNKNOWN
+            if (typeVariances.size != type.arguments.size) return Exactness.UNKNOWN
+            // the supertype of the class with its type parameters marked, telling which one gives the type argument, if any
+            val marked = KmType().also { marked ->
+                marked.classifier = type.classifier
+                type.arguments.indices.mapTo(marked.arguments) { markedIndex ->
+                    KmTypeProjection(KmVariance.INVARIANT, KmType().also { it.classifier = KmClassifier.TypeParameter(MARKED_TYPE_ARGUMENT_ID - markedIndex) })
+                }
+            }
+            val markedArgument = supertypes.supertypesOf(marked, supertypeName)?.singleOrNull()?.arguments?.getOrNull(index)
+                ?: return Exactness.UNKNOWN
+            val markedType = markedArgument.type
+            val isPlatform = markedType == null || markedType.flexibleTypeUpperBound != null || markedType.refersToFlexibleType() ||
+                isReachedThroughJavaClass(typeName, supertypeName, depth = 0)
+            val isExact = isClassArgument && markedType != null && markedArgument.variance == KmVariance.INVARIANT &&
+                when (val classifier = markedType.classifier) {
+                    is KmClassifier.Class -> true
+                    is KmClassifier.TypeParameter -> {
+                        val markedIndex = MARKED_TYPE_ARGUMENT_ID - classifier.id
+                        markedIndex in type.arguments.indices && typeVariances[markedIndex] == KmVariance.INVARIANT &&
+                            type.arguments[markedIndex].variance == KmVariance.INVARIANT
+                    }
+                    else -> false
+                }
+            return when {
+                isExact && isPlatform -> Exactness.PLATFORM
+                isExact -> Exactness.TOLD
+                isPlatform -> Exactness.UNKNOWN
+                else -> Exactness.NONE
+            }
+        }
+
+        // whether the supertype of the given name is reached from the class of the given name through a Java class,
+        // like MutableList through java.util.AbstractList for abstract class KA<E> : java.util.AbstractList<E>(),
+        // passing its type arguments on of either nullability, see exactnessOf
+        private fun isReachedThroughJavaClass(name: String, supertypeName: String, depth: Int): Boolean {
+            if (name == supertypeName) return false
+            if (builtinClasses[name] == null && findClassByMetadataName(name)?.let { it.kmClass == null && it.javaClassHeader != null } != false) return true
+            if (depth > MAX_SUPERTYPE_PATH_DEPTH) return true
+            val target = supertypeName.replace('/', '.')
+            return classHeader(name)?.supertypes.orEmpty().any { supertype ->
+                val supertypeClassName = (supertype.classifier as? KmClassifier.Class)?.name ?: return@any false
+                (supertypeClassName == supertypeName || target in supertypes.supertypeNamesOf(supertypeClassName)) &&
+                    isReachedThroughJavaClass(supertypeClassName, supertypeName, depth + 1)
+            }
+        }
+
+        // a flexible type nested in this one, like String! of List<String!>
+        private fun KmType.refersToFlexibleType(): Boolean =
+            arguments.any { argument -> argument.type?.let { it.flexibleTypeUpperBound != null || it.refersToFlexibleType() } == true }
+
+        /**
+         * Whether the type [exact], which a type argument takes exactly, see [exactnessOf],
+         * is no subtype of one of the [uppers], each a type of the extension, or of the class, as told by its flag,
+         * or no supertype of one of the [lowers], as told by their classes, and nullability, when it [isNullabilityTold],
+         * like `Any` of `Collection<Any>` of `MutableList<Any>`, against `String` of `Set<String>`,
+         * or the `Any?` of `MutableList<in Any?>`, so that only `Nothing` is a subtype of both, see #464,
+         * a type parameter of the extension standing for its bounds of classes, see [upperClassTypesOf].
+         */
+        private fun isOutsideOf(exact: KmType, uppers: List<Pair<KmType, Boolean>>, lowers: List<KmType>, isNullabilityTold: Boolean): Boolean {
+            val name = (exact.classifier as? KmClassifier.Class)?.name ?: return false
+            if (name == NOTHING_CLASS_NAME) return false
+            fun KmType.isSurelyNullable() = isNullabilityTold && isNullable && flexibleTypeUpperBound == null
+            fun KmType.isSurelyNotNullable() = isNullabilityTold && !isNullable && flexibleTypeUpperBound == null
+            // a type parameter of the extension standing for each of its bounds of classes, also referring to type parameters,
+            // like Comparable of T : Comparable<T>, as only their classes are told
+            fun classTypesOf(upper: KmType, isExtension: Boolean): List<KmType>? {
+                val told = upperClassTypesOf(upper, isExtension) ?: return null
+                val id = (upper.classifier as? KmClassifier.TypeParameter)?.id ?: return told.map { it.first }
+                if (!isExtension || id !in typeParameters || id == receiverTypeParameterId) return told.map { it.first }
+                return typeParameters.getValue(id).upperBounds.filter { it.classifier is KmClassifier.Class }
+            }
+            return uppers.any { (upper, isExtension) ->
+                classTypesOf(upper, isExtension)?.any { classType ->
+                    val upperName = (classType.classifier as? KmClassifier.Class)?.name
+                    upperName != null && (!supertypes.isSubclass(name, upperName) ||
+                        (exact.isSurelyNullable() && upper.isSurelyNotNullable() && classType.isSurelyNotNullable()))
+                } == true
+            } || lowers.any { lower ->
+                val lowerName = (lower.classifier as? KmClassifier.Class)?.name
+                lowerName != null && lowerName != NOTHING_CLASS_NAME &&
+                    (!supertypes.isSubclass(lowerName, name) || (lower.isSurelyNullable() && exact.isSurelyNotNullable()))
             }
         }
 
@@ -14286,12 +14409,18 @@ internal class DefaultKotlinIntrospector(
 
         // matches the expected type, against the actual one referring to a type parameter of the class, only for the positions
         // it tells, see pinsClassTypeParameterToNothingSince, forgotten when it is not matched, always true,
-        // telling nothing else, like whether what is not told was matched, see isUntold
+        // telling nothing else, like whether what is not told was matched, see isUntold,
+        // nor whether kotlinc fails on it, see TypeArgumentsTooDeep, as kotlinc does not match it this way
         private fun tellsPositions(expected: KmType, actual: KmType, variance: KmVariance, isStrict: Boolean): Boolean {
             if (actual.refersOnlyTo { false }) return true
             val count = classTypeParameterTypes.size
             val wasUntold = isUntold
-            if (!matches(expected, actual, variance, isStrict)) {
+            val isMatched = try {
+                matches(expected, actual, variance, isStrict)
+            } catch (_: TypeArgumentsTooDeep) {
+                false
+            }
+            if (!isMatched) {
                 while (classTypeParameterTypes.size > count) classTypeParameterTypes.removeAt(classTypeParameterTypes.lastIndex)
             }
             isUntold = wasUntold
@@ -19836,6 +19965,27 @@ private const val UNTOLD_TYPE_PARAMETER_ID = -1
 // the depth of the type arguments telling whether a type parameter of a class takes only types nesting Nothing,
 // see ReceiverMatcher.isNestingNothingOnly
 private const val MAX_NESTED_NOTHING_DEPTH = 4
+
+// the classes walked from a class to its supertype, see ReceiverMatcher.isReachedThroughJavaClass, beyond which a Java one is assumed
+private const val MAX_SUPERTYPE_PATH_DEPTH = 16
+
+/**
+ * Whether a subtype of a type takes exactly a type argument of its supertype, see `ReceiverMatcher.exactnessOf`.
+ */
+private enum class Exactness {
+    /** Exactly, of the nullability told. */
+    TOLD,
+    /** Exactly, but of either nullability, as passed on by a Java class. */
+    PLATFORM,
+    /** Not exactly, of the nullability told. */
+    NONE,
+    /** Not exactly, nor of the nullability told, as passed on by a Java class. */
+    UNKNOWN
+}
+
+// the id of the type parameter marking the first type argument of a type, see ReceiverMatcher.exactnessOf, the next ones of the ids below it,
+// of no type parameter declared
+private const val MARKED_TYPE_ARGUMENT_ID = -1_000_000
 
 /**
  * The names of the members of `kotlin.Any` whose overrides the compiler reports no hidden deprecation of,
