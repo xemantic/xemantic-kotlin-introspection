@@ -2375,6 +2375,49 @@ class SyntheticPropertyMarkedGetterInternalSetterThroughGetterOverride :
 class SyntheticPropertyInternalOnlySetterThroughNotNullPassingGetterOverride :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterNotNullPassingGetterOverride<Int?>()
 
+// The internal setP(p: T) of a generic Kotlin class below the marked getter of a type variable of a nullable bound,
+// set through a Java class passing its type variable annotated not null and overriding the getter, given Int?,
+// as kotlinc calls it from another module also where the marked getter is deprecated, overrides one not marked,
+// is of an interface, is declared below the class of the setter, or is below a private static method of its name (#466)
+open class KotlinSyntheticPropertyMarkedDeprecatedGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedDeprecatedGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedDeprecatedGetterThroughOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedDeprecatedGetterNotNullPassingOverride<Int?>()
+
+open class KotlinSyntheticPropertyMarkedOverUnmarkedGetterInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedOverUnmarkedGetter<T>() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedOverUnmarkedGetterThroughOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedOverUnmarkedGetterNotNullPassingOverride<Int?>()
+
+abstract class KotlinSyntheticPropertyMarkedGetterInterfaceInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterInterface<T> {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedGetterInterfaceThroughOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterInterfaceNotNullPassingOverride<Int?>()
+
+open class KotlinSyntheticPropertyInternalSetterWithoutGetter<W> {
+    internal fun setP(p: W) {}
+}
+
+class SyntheticPropertyMarkedGetterBelowSetterThroughOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterBelowSetterNotNullPassingOverride<Int?>()
+
+open class KotlinSyntheticPropertyMarkedGetterBelowPrivateStaticInternalSetter<T> :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterBelowPrivateStatic<T>() {
+    internal fun setP(p: T) {}
+}
+
+class SyntheticPropertyMarkedGetterBelowPrivateStaticThroughOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyMarkedGetterBelowPrivateStaticNotNullPassingOverride<Int?>()
+
 // through a generic Java class extending the class of the internal setP(p: T) raw, given Int,
 // as kotlinc reports cannot access in another module, also where the Java class overrides the getter,
 // but calls it through a generic Java class extending that one raw in turn (#466)
@@ -2383,6 +2426,13 @@ class SyntheticPropertyInternalOnlySetterThroughGenericRaw :
 
 class SyntheticPropertyInternalOnlySetterThroughGenericRawGetter :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRawGetter<Int>()
+
+// overriding the Object getP() of the raw Java class to return Int, which the setP(p: T) taking the erasure Any? sets,
+// as kotlinc calls it from another module, the Any! of the getter overridden accepting null (#466)
+class SyntheticPropertyInternalOnlySetterThroughGenericRawGetterOverride :
+    com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRawGetter<Int>() {
+    override fun getP(): Int = 1
+}
 
 class SyntheticPropertyInternalOnlySetterThroughGenericRawTwice :
     com.xemantic.kotlin.introspection.test.other.JavaSyntheticPropertyInternalOnlySetterGenericRawTwice<Int>()

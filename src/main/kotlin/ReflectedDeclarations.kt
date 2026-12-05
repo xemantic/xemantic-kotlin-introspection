@@ -689,17 +689,10 @@ internal fun passesNullableBoundedTypeVariable(type: Class<*>, index: Int): Bool
 }
 
 /**
- * Whether the getter named [getterName] of the Java class [type], of no parameters, returns a type variable of the class,
- * of a nullable bound, not annotated, in a class marked by `@NullMarked`, also by its package,
- * like the `T getP()` of a marked `G<T extends @Nullable Object>` (#466).
+ * Whether the Java class [type] is marked by `@NullMarked`, also by an outer class, or by its package, see [nullMarking] (#466).
  */
-internal fun returnsNullableBoundedTypeVariable(type: Class<*>, getterName: String): Boolean = reflectedValue(default = false) {
-    if (type.isKotlinClass || type.isJdkClass || nullMarking(type) != true) return@reflectedValue false
-    val getter = type.declaredMethods.firstOrNull { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic }
-        ?: return@reflectedValue false
-    val returnType = getter.genericReturnType as? TypeVariable<*> ?: return@reflectedValue false
-    returnType.genericDeclaration == type && type.typeParameters.indexOf(returnType) in javaNullabilities.get(type).nullableBounds &&
-        getter.annotatedReturnType.annotations.isEmpty() && getter.declaredAnnotations.isEmpty()
+internal fun isNullMarkedJavaClass(type: Class<*>): Boolean = reflectedValue(default = false) {
+    !type.isKotlinClass && !type.isJdkClass && nullMarking(type) == true
 }
 
 /**

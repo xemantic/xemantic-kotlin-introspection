@@ -3051,12 +3051,22 @@ internal class DefaultKotlinIntrospector(
                     val target = supertypeDeclarations.clazz ?: return@run null
                     firstSupertype { superDeclarations, _, substitution -> substitution.takeIf { superDeclarations.clazz == target } }
                 }.also { substitutions[supertypeDeclarations] = it }
-            // the type the nearest getter the class overrides returns, as the class inherits it, of the getter the class declares
+            // the type the nearest getter the class overrides returns, as the class inherits it, of the getter the class declares,
+            // and whether it is the platform type of a Java method, like the Any! of Object getP(), which may be nullable too,
+            // but not of a type variable, like the Int! of a W getP() given Int, which kotlinc does not set so (#466)
             val overriddenGetterType by lazy(LazyThreadSafetyMode.NONE) {
-                if (getterDeclarations !== declarations) null else firstSupertype { _, superKmClass, substitution ->
+                if (getterDeclarations !== declarations) null else firstSupertype { superDeclarations, superKmClass, substitution ->
                     superKmClass.functions.firstOrNull {
                         it.name == function.name && it.isAccessorShaped(parameterCount = 0)
-                    }?.returnType?.substituted(substitution)
+                    }?.let { overridden ->
+                        val type = overridden.returnType.substituted(substitution)
+                        val isPlatform = superDeclarations is JavaClass && superDeclarations.javaMethodOf(overridden)?.let { method ->
+                            reflectedValue(default = false) {
+                                method.genericReturnType !is TypeVariable<*> && !javaNullabilityTold(method, parameter = null)("")
+                            }
+                        } == true
+                        type to isPlatform
+                    }
                 }
             }
             fun SyntheticSetter.sets(): Boolean {
@@ -3136,8 +3146,9 @@ internal class DefaultKotlinIntrospector(
                 // like the Int? of the getP(): T of G<T>, given Int? by L1<W> : D<Int?>, for a getP(): Int of a subclass,
                 // as verified with kotlinc 2.4.21, unlike the Int of a getP(): W & Any of a Kotlin class between (#450)
                 fun setsOverriddenNullableGetter() = isOfBareTypeParameter && isGivenNullableType &&
-                    overriddenGetterType?.let { overridden ->
-                        overridden.isNullable && isSameAccessorType(AccessorType(overridden, isJava = false) { true }, setterType)
+                    overriddenGetterType?.let { (overridden, isPlatform) ->
+                        (overridden.isNullable || isPlatform) &&
+                            isSameAccessorType(AccessorType(overridden, isJava = false) { path -> path.isNotEmpty() || !isPlatform }, setterType)
                     } == true
                 return isSameAccessorType(getterType, setterType) ||
                     (isAssignableAccessorType(getterType, setterType) && setsOverriddenGetter(getter, getterDeclarations, this, members)) ||
@@ -3202,25 +3213,37 @@ internal class DefaultKotlinIntrospector(
      * of the nullability of the type passed on to it then, like by a `JP<W> extends JM<W>` below a marked `JM<W extends @Nullable Object>` (#450),
      * while any Java class passing a type variable on counts, as before, where a class between is extended raw,
      * or a Java class between overrides the getter named [getterName], which kotlinc may call the setter for anyway (#450),
-     * but only below the getter of a marked class returning a type variable of a nullable bound, see [returnsNullableBoundedTypeVariable],
-     * like the `T getP()` of `G<T extends @Nullable Object>`, unlike of a `G<T>` not marked, where the annotated passer decides (#466).
+     * but not where the root getter, the nearest one above the [superclass], or else the one of the class right below it declaring it,
+     * neither private nor static, is declared by a Java class not marked by `@NullMarked`, like the `T getP()` of a `G<T>`,
+     * where the annotated passer decides, as verified with kotlinc 2.4.21 (#466).
      */
     private fun isTypeVariablePassedOnByJavaClass(inheriting: Class<*>?, superclass: Class<*>?, getterName: String): Boolean {
         if (inheriting == null || superclass == null) return false
         return reflectedValue(default = true) {
             val chain = generateSequence(inheriting) { it.superclass }.takeWhile { it != superclass }.toList()
             if (chain.lastOrNull()?.superclass != superclass) return@reflectedValue true
-            // the getter of the root, the class farthest above declaring it, a marked one of a type variable of a nullable bound
-            val isOfNullableBoundedRoot by lazy(LazyThreadSafetyMode.NONE) {
-                generateSequence(superclass.superclass) { it.superclass }.lastOrNull { type ->
-                    type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic }
-                }?.let { returnsNullableBoundedTypeVariable(it, getterName) } == true
+            fun Class<*>.declaresGetter() = !isAnnotationPresent(Metadata::class.java) && declaredMethods.any {
+                it.name == getterName && it.parameterCount == 0 && !it.isSynthetic &&
+                    !Modifier.isPrivate(it.modifiers) && !Modifier.isStatic(it.modifiers)
+            }
+            // the root getter, the nearest one of the supertypes of the superclass, or else the one of the class nearest below it,
+            // declared by a Java class not marked by @NullMarked (#466)
+            val isOfUnmarkedRoot by lazy(LazyThreadSafetyMode.NONE) {
+                val visited = HashSet<Class<*>>()
+                val pending = ArrayDeque(listOfNotNull(superclass.superclass) + superclass.interfaces)
+                var root: Class<*>? = null
+                while (pending.isNotEmpty() && root == null) {
+                    val type = pending.removeFirst()
+                    if (!visited.add(type)) continue
+                    if (type.declaresGetter()) root = type else pending += listOfNotNull(type.superclass) + type.interfaces
+                }
+                (root ?: chain.lastOrNull { it.declaresGetter() })?.let { !isNullMarkedJavaClass(it) } == true
             }
             val isAnnotationUntold = chain.any { type ->
                 (type.genericSuperclass as? Class<*>)?.typeParameters?.isNotEmpty() == true ||
                     (!type.isAnnotationPresent(Metadata::class.java) &&
                         type.declaredMethods.any { it.name == getterName && it.parameterCount == 0 && !it.isSynthetic } &&
-                        isOfNullableBoundedRoot)
+                        !isOfUnmarkedRoot)
             }
             // from the class right below the superclass down, while each passes a type variable of its own on
             var isBelowMarkedPasser = false
@@ -3395,7 +3418,8 @@ internal class DefaultKotlinIntrospector(
         // whatever it is given, like D<T> : G<T>, or G<Int> through a class between, and then only on a class reaching D
         // through a generic subclass of it, Kotlin or Java, see isReachedThroughGenericSubclass, unlike X : D<Int>, or D<Int>,
         // which kotlinc rejects (cannot access), as it does for an internal function of a class which is not generic,
-        // while a getter class which is not generic, like a G of Integer getP(), or a Java class below D, lets it be called anywhere
+        // while a getter class which is not generic, like a G of Integer getP(), lets it be called anywhere,
+        // and a generic one below D too, unless D is extended raw once, see isExtendedRawOnce (#466)
         fun isCalledAnyway(function: KmFunction, classDeclarations: ClassDeclarations): Boolean {
             if (function.visibility != Visibility.INTERNAL || classDeclarations is JavaClass) return false
             if (classDeclarations.kmClass?.typeParameters.isNullOrEmpty()) return false
