@@ -1791,6 +1791,41 @@ class ClassLoaderIntrospectionTest {
     }
 
     @Test
+    fun `should list extension by witnesses built from receiver when bound is class on the classpath of supertype missing from the classpath`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass()
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentSubtypeBoundedMap",
+            pageSize = 10000
+        )
+
+        // then - V of List<String>, U of Set<String>, W2 of AbsentSubtype, its bound, which no supertype of the class refers to,
+        // and kotlinc takes as a type argument though its supertype Absent is missing, see #456
+        signature should {
+            have(lines().any { ".absentListKeysOfSetValues()" in it })
+        }
+    }
+
+    @Test
+    fun `should list extension by witness when bound takes class missing from the classpath as contravariant type argument`() {
+        // given
+        val introspector = introspectorWithoutAbsentClass()
+
+        // when
+        val signature = introspector.resolve(
+            "com.xemantic.kotlin.introspection.isolated.AbsentComparableBoundedKeyMap",
+            pageSize = 10000
+        )
+
+        // then - V of String, W of Comparable<Any?>, a Comparable<Absent> too, which kotlinc takes though Absent is missing, see #456
+        signature should {
+            have(lines().any { ".absentSameComparables()" in it })
+        }
+    }
+
+    @Test
     fun `should list extension by witnesses built from receiver when bound past the 16th witness refers to class on the classpath`() {
         // given
         val root = isolatedTestFixturesCopy("withAbsent")
