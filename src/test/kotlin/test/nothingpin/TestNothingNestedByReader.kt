@@ -133,3 +133,12 @@ fun NestedProducer<MutableList<Any?>>.anyArrayListsAsNullableMutableLists() {}
 abstract class JavaBackedList<E> : java.util.AbstractList<E>()
 
 interface AnyJavaBackedListProducer<V : JavaBackedList<Any>> : NestedProducer<V>
+
+// a nullable type argument a generic Java class passes on stays nullable, Any? of MutableList<Any?> for java.util.ArrayList<Any?>
+interface NullableAnyArrayListProducer<V : java.util.ArrayList<Any?>> : NestedProducer<V>
+
+// only Nothing is a java.util.ArrayList<Any?>, and a List<Any>, as Any? is no Any
+fun NestedProducer<List<Any>>.nullableArrayListsAsAnyLists() {}
+
+// only Nothing is a MutableList<Any>, and a java.util.ArrayList<Any?>
+fun NestedProducer<java.util.ArrayList<Any?>>.anyListsAsNullableArrayLists() {}

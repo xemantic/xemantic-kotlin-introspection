@@ -12864,8 +12864,10 @@ internal class DefaultKotlinIntrospector(
          * where the type of an invariant argument of an invariant type parameter is the only one a subtype takes,
          * unlike `Int` of `List<Int>`, a subtype of which may take any subtype of `Int`, like `Nothing`,
          * or where the supertype of the class itself gives it, like `Int` of `List<Int>` for `interface Ints : List<Int>`, see #464,
-         * of either nullability when a Java class passes it on, like `Any` of `MutableList<Any>` for `ArrayList<Any>`,
-         * which kotlinc takes as a `MutableList<Any!>`.
+         * of either nullability when a Java class passes it on not nullable, like `Any` of `MutableList<Any>` for `ArrayList<Any>`,
+         * which kotlinc takes as a `MutableList<Any!>`, so that a class of both `ArrayList<Any>` and `MutableList<Any?>` can be declared,
+         * also through a Kotlin class extending a Java one, see [isReachedThroughJavaClass],
+         * while a nullable one stays nullable, like `Any?` of `MutableList<Any?>` for `ArrayList<Any?>`, which is no `MutableList<Any>`.
          */
         private fun exactnessOf(type: KmType, typeName: String, supertypeName: String, index: Int, argument: KmTypeProjection): Exactness {
             val argumentType = argument.type ?: return Exactness.NONE
@@ -12899,7 +12901,8 @@ internal class DefaultKotlinIntrospector(
                     else -> false
                 }
             return when {
-                isExact && isPlatform -> Exactness.PLATFORM
+                // a nullable one stays nullable, like Any? of MutableList<Any?> for ArrayList<Any?>, unlike Any, which is Any!
+                isExact && isPlatform -> if (argumentType.isNullable && argumentType.flexibleTypeUpperBound == null) Exactness.TOLD else Exactness.PLATFORM
                 isExact -> Exactness.TOLD
                 isPlatform -> Exactness.UNKNOWN
                 else -> Exactness.NONE
@@ -14415,9 +14418,12 @@ internal class DefaultKotlinIntrospector(
             if (actual.refersOnlyTo { false }) return true
             val count = classTypeParameterTypes.size
             val wasUntold = isUntold
+            val mark = Mark()
             val isMatched = try {
                 matches(expected, actual, variance, isStrict)
             } catch (_: TypeArgumentsTooDeep) {
+                // forgetting also what was inferred, and constrained, before it failed
+                mark.restore()
                 false
             }
             if (!isMatched) {

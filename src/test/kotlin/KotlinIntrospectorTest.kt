@@ -16665,6 +16665,7 @@ class KotlinIntrospectorTest {
             have(lines().none { ".anyListsAsStringMutableLists()" in it })
             have(lines().none { ".anyListsAsNullableConsumers()" in it })
             have(lines().none { ".anyListsAsStringArrayLists()" in it })
+            have(lines().none { ".anyListsAsNullableArrayLists()" in it })
             have(lines().none { ".anyListsAsComparableMutableLists()" in it })
             have(lines().any { ".anyListsAsAnyArrayLists()" in it })
             have(lines().any { ".anyListsAsIntConsumers()" in it })
@@ -16707,6 +16708,18 @@ class KotlinIntrospectorTest {
         ) should {
             have(lines().none { ".anyArrayListsAsStringSets()" in it })
             have(lines().any { ".anyArrayListsAsNullableMutableLists()" in it })
+        }
+    }
+
+    @Test
+    fun `should resolve producer of array list of nullable Any without extension on lists of Any`() {
+        // the Any? a generic Java class passes on stays nullable, so only Nothing is also a List<Any>, see #464
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.nothingpin.NullableAnyArrayListProducer",
+            pageSize = 10000
+        ) should {
+            have(lines().none { ".nullableArrayListsAsAnyLists()" in it })
+            have(lines().any { ".anyLists()" in it })
         }
     }
 

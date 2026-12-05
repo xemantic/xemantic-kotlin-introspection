@@ -228,10 +228,9 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   Likewise a type of both a `List` and a `Set`, like `interface W : MutableList<Any>, Set<Any>`, or `abstract class W : ArrayList<Any>(), Set<Any>`,
   must override `spliterator` (#464).
 
-- A type argument a Java class passes on to its supertypes is of either nullability for the consistency of the supertypes of a declared class:
-  `abstract class W : java.util.ArrayList<Any>(), MutableList<Any?>` compiles, also through a Kotlin class extending a Java one,
-  like `KA<E> : java.util.AbstractList<E>()`, while `ArrayList<Any>` itself is no `MutableList<Any?>` —
-  so a witness sweep of such bounds needs declared classes, not only the bound itself, see `exactnessOf` (#464).
+- A not-nullable type argument a Java class passes on to its supertypes is of either nullability for the consistency of the supertypes of a declared class,
+  while a nullable one stays nullable, see `exactnessOf` —
+  so a witness sweep of such bounds needs declared classes, not only the bound itself (#464).
 
 - A raw Java supertype does not make a type of any type arguments: `interface JRawBx extends Bx {}` is no `Bx<String>` for kotlinc,
   so an erased type argument is still taken exactly when telling the types only `Nothing` satisfies, see `exactnessOf` (#464).
