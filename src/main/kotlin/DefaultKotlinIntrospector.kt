@@ -4179,6 +4179,21 @@ internal class DefaultKotlinIntrospector(
         }
 
         /**
+         * Takes the [nullability] of the value parameters of the method of a Java class, by their positions,
+         * as K2 enhances it by the hidden members the method overrides, see [hiddenOverrideNullability].
+         */
+        fun takeNullability(nullability: Map<Int, Boolean>) {
+            if (nullability.isEmpty()) return
+            val function = effectiveMember as? Member.Function ?: return
+            val typed = function.function.withValueParameterTypes { it }
+            nullability.forEach { (position, isNullable) ->
+                val parameter = typed.valueParameters.getOrNull(position)?.takeIf { it.varargElementType == null } ?: return@forEach
+                parameter.type = parameter.type.copy().also { it.isNullable = isNullable }
+            }
+            javaTypedMember = Member.Function(typed, function.declaration)
+        }
+
+        /**
          * The positions of the value parameters of the listed [member] which the members merged with it name differently,
          * the Kotlin ones, as the names of a Java method do not count, which kotlinc lets no call name,
          * "named argument is prohibited for parameter with an ambiguous name", deciding per parameter,
@@ -8409,7 +8424,17 @@ internal class DefaultKotlinIntrospector(
                 val sized = names.filter { it.size == parameters.size }
                 if (sized.size != names.size || sized.isEmpty()) return@forEach
                 val ambiguous = parameters.indices.filterTo(HashSet()) { index -> sized.mapTo(HashSet()) { it[index] }.size > 1 }
-                if (java.takeNames(sized.first())) java.ambiguousNamePositions = ambiguous
+                if (!java.takeNames(sized.first())) return@forEach
+                java.ambiguousNamePositions = ambiguous
+                // an override of the hidden members for K2, which enhances its value parameters by them,
+                // unless a Java subclass inherits it, which K2 enhances by its own supertypes, see joined
+                val javaClass = java.declarations.clazz
+                val isInheritedByJava = nearestJavaClasses.any { nearest ->
+                    nearest != javaClass && reflectedValue(default = true) { javaClass.isAssignableFrom(nearest) }
+                }
+                java.jvmMethod?.signature?.takeIf { !isInheritedByJava }?.let { signature ->
+                    java.takeNullability(hiddenOverrideNullability(javaClass, signature.name, signature.descriptor))
+                }
             }
             // a listed Kotlin member merged with the Kotlin members of other names, which kotlinc lets no call name either,
             // like the put(t: T) of GenericPut<Int> and the put(q: T) of GenericRenamedPut<Int>, see InheritedCandidate.ambiguousNamePositions:

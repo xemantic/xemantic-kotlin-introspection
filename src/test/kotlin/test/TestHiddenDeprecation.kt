@@ -959,6 +959,39 @@ abstract class HiddenGenericPutNullableBoxedJavaPutOverHiddenPassedIntJoin :
 
 fun HiddenGenericPutNullableBoxedJavaPutOverHiddenPassedIntJoin.putNull(): String = put(null)
 
+// the put(Integer) of a Java class implementing the hidden put(t: T) given Integer first, and given Int by a Kotlin interface,
+// overrides it, taking its names, and Int, which both paths agree on, as Integer is a platform type, so that put(null) does not compile
+abstract class BoxedJavaPutOverGenericAndHiddenIntImpl : com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverGenericAndHiddenIntPut()
+
+fun BoxedJavaPutOverGenericAndHiddenIntImpl.putNamed(): String = put(t = 1)
+
+interface HiddenNullableIntGenericPut : HiddenGenericPut<Int?>
+
+// while the put(@NotNull Integer) of a Java class implementing the hidden put(t: T) given Int? takes Int!, as they disagree
+abstract class NotNullBoxedJavaPutOverHiddenNullableIntImpl :
+    com.xemantic.kotlin.introspection.test.other.JavaNotNullBoxedPutOverHiddenNullableIntPut()
+
+fun NotNullBoxedJavaPutOverHiddenNullableIntImpl.putNull(): String = put(t = null)
+
+// the put(Integer) overrides the hidden put(t: T) reached first, depth-first, through the Java interface marked by @NullMarked,
+// though reached by a shorter path through Kotlin interfaces only, given Int, taking Int, which both paths agree on
+abstract class BoxedJavaPutOverNullMarkedPassedAndHiddenPassedIntImpl :
+    com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverNullMarkedPassedAndHiddenPassedInt()
+
+fun BoxedJavaPutOverNullMarkedPassedAndHiddenPassedIntImpl.putNamed(): String = put(t = 1)
+
+// the Integer a Java class gives to a Kotlin interface passing it on to a Java interface marked by @NullMarked stays a platform type
+abstract class BoxedJavaPutOverKotlinNullMarkedPassingImpl :
+    com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverKotlinNullMarkedPassingPut()
+
+fun BoxedJavaPutOverKotlinNullMarkedPassingImpl.putNull(): String = put(t = null)
+
+// and so does the one given directly to a Java interface marked by @NullMarked, of a nullable bound
+abstract class BoxedJavaPutOverNullMarkedNullableBoundPassingImpl :
+    com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverNullMarkedNullableBoundPassingPut()
+
+fun BoxedJavaPutOverNullMarkedNullableBoundPassingImpl.putNull(): String = put(t = null)
+
 interface HiddenStringGenericPut : HiddenGenericPut<String>
 
 // while the put(@Nullable String) of a Java class implementing the hidden put(t: T) given String by a Kotlin interface overrides it

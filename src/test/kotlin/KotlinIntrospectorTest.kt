@@ -27707,6 +27707,53 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java member taking boxed type overriding hidden member given Integer first and Int by Kotlin interface as taking Int`() {
+        // K2 enhances the put(Integer) by the types the paths give, the platform Int! and Int, so that put(null) does not compile
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutOverGenericAndHiddenIntImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutOverGenericAndHiddenIntImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverGenericAndHiddenIntPut
+            override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member taking boxed type annotated not null overriding hidden member given nullable Int as taking platform type`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.NotNullBoxedJavaPutOverHiddenNullableIntImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.NotNullBoxedJavaPutOverHiddenNullableIntImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaNotNullBoxedPutOverHiddenNullableIntPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member overriding hidden member reached first through Java interface marked by NullMarked as of Kotlin names`() {
+        // the path through Kotlin interfaces only, giving Int, is shorter, but the one through the Java interface is the first one
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutOverNullMarkedPassedAndHiddenPassedIntImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutOverNullMarkedPassedAndHiddenPassedIntImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverNullMarkedPassedAndHiddenPassedInt
+            override fun put(t: Int): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member overriding hidden member given Integer through Kotlin interface and Java one marked by NullMarked as taking platform type`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutOverKotlinNullMarkedPassingImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutOverKotlinNullMarkedPassingImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverKotlinNullMarkedPassingPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java member overriding hidden member given Integer for nullable bound of Java interface marked by NullMarked as taking platform type`() {
+        resolver.resolve("com.xemantic.kotlin.introspection.test.BoxedJavaPutOverNullMarkedNullableBoundPassingImpl.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.BoxedJavaPutOverNullMarkedNullableBoundPassingImpl.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaBoxedPutOverNullMarkedNullableBoundPassingPut
+            override fun put(t: Int?): String
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve Java member overriding hidden member given String by Kotlin interface as of Kotlin names`() {
         resolver.resolve("com.xemantic.kotlin.introspection.test.NullableStringJavaPutOverHiddenStringPutImpl.put") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.NullableStringJavaPutOverHiddenStringPutImpl.put [page 1/1]

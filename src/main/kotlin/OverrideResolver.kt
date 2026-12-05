@@ -294,7 +294,7 @@ internal class OverrideResolver(
         val declaresDefaultValues: Set<Int> = emptySet(),
         val key: String? = null,
         val javaKey: String? = null,
-        val primitives: List<Boolean>? = null,
+        var primitives: List<Boolean>? = null,
         val typeParameterBounds: List<List<MemberType>>? = null,
         val boundNullabilities: List<List<Boolean?>> = emptyList(),
         val platformBounds: Set<Pair<Int, Int>> = emptySet()
@@ -1551,6 +1551,15 @@ internal class OverrideResolver(
             if (type == null || !isJavaOwner || ownerClass.name in PURE_IMPLEMENTATIONS) type
             else type.copy(arguments = type.arguments.map { TypeArgument(it.variance, it.type.flexible()) })
         })
+        // the paths of the supertypes walked, by their positions among the supertypes of each class, in the order of declaration,
+        // telling which type arguments a class is given along the first path to it, depth-first, as K2 walks them,
+        // while the classes are walked breadth-first, see revisit
+        val paths = IdentityHashMap<ClassType, List<Int>>()
+        pending.forEachIndexed { index, type -> paths[type] = listOf(index) }
+        fun enqueue(types: List<ClassType>, path: List<Int>?) = types.forEachIndexed { index, type ->
+            if (path != null) paths[type] = path + index
+            pending += type
+        }
         // every class and interface is a subtype of Any, also when it is reached only through Java interfaces
         pending += ClassType("kotlin/Any")
         // a class is never its own supertype, which matters for Any itself
@@ -1609,6 +1618,46 @@ internal class OverrideResolver(
             return unlocated.copy(name = metadataName)
         }
 
+        // the first path to each class walked, depth-first, see paths, the Kotlin classes by their names,
+        // with their functions deprecated as hidden of a value parameter of a type parameter, and the Java classes
+        val firstPaths = HashMap<String, List<Int>>()
+        val walkedKotlinClasses = HashMap<String, Pair<KmClass, List<Pair<KmFunction, Overridable>>>>()
+        val walkedJavaClasses = HashMap<String, Class<*>>()
+        // K2 tells a hidden member of a type parameter of its class given a primitive type by Kotlin, not nullable, apart from the method
+        // of a Java class taking the boxed type, see substitutedJvmPrimitives, by the type arguments of the first path to the class,
+        // depth-first, like the put(t: T) of HiddenGenericPut<T> reached first through a Java interface marked by @NullMarked,
+        // passing on the Int a Kotlin interface gives, merged with a put(Integer) then, not by the shortest one, through Kotlin classes only,
+        // so the primitives of the hidden members of a class reached again along a path before the one it was walked along are told again,
+        // also of its supertypes, but through a Java class of a relocated owner, whose supertypes are named otherwise, see metadataNamedSupertype,
+        // while the visible members keep the ones of the path walked first, which the joins of Kotlin classes are told by, see isJoinPickedOver (#478)
+        fun revisit(supertype: ClassType) {
+            val path = paths[supertype] ?: return
+            val firstPath = firstPaths[supertype.name] ?: return
+            val isBefore = path.zip(firstPath).firstOrNull { (a, b) -> a != b }?.let { (a, b) -> a < b } ?: (path.size < firstPath.size)
+            if (!isBefore) return
+            firstPaths[supertype.name] = path
+            walkedKotlinClasses[supertype.name]?.let { (kmClass, typed) ->
+                val substitution = supertypeSubstitution(relocation, kmClass, supertype)
+                // only merging it with the method of a Java class, as a member kept apart by the first path, though merged by the one
+                // walked first, stands also for the hidden member a Kotlin class below joins with that method through a Java class
+                // marked by @NullMarked, which K2 merges, like for `X : KQJnm, JA()`, not told otherwise, see contribution
+                typed.forEach { (function, overridable) ->
+                    val typeParameters = memberTypeParameters(function.typeParameters, substitution)
+                    val primitives = substitutedJvmPrimitives(
+                        function, function.valueParameters.map { kotlinType(it.type, substitution, typeParameters) }
+                    )
+                    overridable.primitives = overridable.primitives?.let { walked ->
+                        walked.mapIndexed { index, isPrimitive -> isPrimitive && primitives.getOrElse(index) { true } }
+                    } ?: primitives
+                }
+                enqueue(kmClass.supertypes.mapNotNull { kotlinType(it, substitution) as? ClassType }, path)
+            }
+            walkedJavaClasses[supertype.name]?.takeIf { relocation == null }?.let { javaClass ->
+                // the ones walked already, by their JVM names, the ones of a class which is not relocated
+                enqueue(javaSupertypes(javaClass, javaSubstitution(javaClass, supertype)).filter { it.name in visited }, path)
+            }
+        }
+
         while (pending.isNotEmpty()) {
             val supertype = pending.removeFirst()
             // a copy walked apart, before or after the class of its metadata name, once
@@ -1617,7 +1666,12 @@ internal class OverrideResolver(
             val isFirstVisit = apartCopy == null && visited.add(supertype.name)
             // the lib/X or s3/X a Java supertype names, after the direct lib/X of the owner, visited first, found by another name
             val javaNamedCopy = if (isFirstVisit) null else apartCopy ?: javaNamedCopies[supertype]?.takeIf { it !in foundNames }
-            if (!isFirstVisit && javaNamedCopy == null) continue
+            if (!isFirstVisit && javaNamedCopy == null) {
+                revisit(supertype)
+                continue
+            }
+            val path = paths[supertype]
+            if (isFirstVisit) firstPaths[supertype.name] = path ?: listOf(Int.MAX_VALUE)
 
             // the function types have no declarations to read
             parseFunctionTypeName(supertype.name)?.let { functionTypeName ->
@@ -1629,7 +1683,7 @@ internal class OverrideResolver(
                 )
                 if (functionTypeName.kind.isReference) {
                     // the members of KFunction
-                    pending += ClassType("kotlin/reflect/KFunction", listOfNotNull(supertype.arguments.lastOrNull()))
+                    enqueue(listOf(ClassType("kotlin/reflect/KFunction", listOfNotNull(supertype.arguments.lastOrNull()))), path)
                 }
                 continue
             }
@@ -1696,6 +1750,15 @@ internal class OverrideResolver(
                         else -> MemberVisibility.Unmangled(isSameModuleName)
                     }
                 }
+                val typed = ArrayList<Pair<KmFunction, Overridable>>()
+                if (isFirstVisit) walkedKotlinClasses[supertype.name] = kmClass to typed
+                // the JVM methods of the members deprecated as hidden, synthetic, by their names and descriptors, see revisit
+                val hiddenJvmMethods by lazy(LazyThreadSafetyMode.NONE) {
+                    (declaration.java ?: loadClassByMetadataName(foundName))?.let { javaClass ->
+                        reflectOrNull { javaClass.declaredMethods.filter { it.isSynthetic && !it.isBridge } }
+                            ?.mapTo(HashSet()) { it.name + AsmType.getMethodDescriptor(it) }
+                    }.orEmpty()
+                }
                 kmClass.functions.filter { it.visibility.isOverridable }.forEach { function ->
                     val memberVisibility = visibility(function.visibility, function.signature)
                     val typeParameters = memberTypeParameters(function.typeParameters, substitution)
@@ -1719,7 +1782,13 @@ internal class OverrideResolver(
                         typeParameterBounds = function.typeParameters.map { typeParameter ->
                             typeParameter.upperBounds.map { kotlinType(it, substitution, typeParameters) }
                         }
-                    )
+                    ).also { overridable ->
+                        if (isFirstVisit && function.valueParameters.any { it.type.classifier is KmClassifier.TypeParameter } &&
+                            function.signature?.let { it.name + it.descriptor in hiddenJvmMethods } == true
+                        ) {
+                            typed += function to overridable
+                        }
+                    }
                 }
                 kmClass.properties.filter { it.visibility.isOverridable }.forEach { property ->
                     val memberVisibility = visibility(property.visibility, property.getterSignature)
@@ -1738,9 +1807,7 @@ internal class OverrideResolver(
                         key = memberKey(kmClass, property)
                     )
                 }
-                kmClass.supertypes.forEach { type ->
-                    (kotlinType(type, substitution) as? ClassType)?.let { pending += it }
-                }
+                enqueue(kmClass.supertypes.mapNotNull { kotlinType(it, substitution) as? ClassType }, path)
             }
 
             declaration.java?.let { javaClass ->
@@ -1754,7 +1821,8 @@ internal class OverrideResolver(
                 }
                 // the supertypes of a built-in type are known from its Kotlin declaration
                 if (declaration.kotlin == null) {
-                    javaSupertypes(javaClass, substitution).forEach { pending += metadataNamedSupertype(it) }
+                    if (isFirstVisit) walkedJavaClasses[supertype.name] = javaClass
+                    enqueue(javaSupertypes(javaClass, substitution).map { metadataNamedSupertype(it) }, path)
                 }
             }
 
@@ -1764,7 +1832,7 @@ internal class OverrideResolver(
                 asmMethods(classFile.methods, classFile.packageName, ownerPackage, substitution).forEach { (name, method) ->
                     functions.getOrPut(name) { mutableListOf() } += method.withUnlocated(relocation)
                 }
-                classFileSupertypes(classFile, signature, substitution).forEach { pending += metadataNamedSupertype(it) }
+                enqueue(classFileSupertypes(classFile, signature, substitution).map { metadataNamedSupertype(it) }, path)
             }
         }
 

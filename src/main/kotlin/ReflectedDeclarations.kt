@@ -1410,6 +1410,54 @@ private fun clashingNullabilityPositions(method: Method): Set<Int> {
 }
 
 /**
+ * The nullability of the value parameters of the method of the Java class [type] of the [name] and the JVM [descriptor],
+ * declared by it, by their positions, as K2 enhances it, when the method overrides members of Kotlin classes deprecated as hidden,
+ * synthetic methods which it overrides for K2 only, not on the JVM, see [overriddenKotlinMethods], when it overrides none there:
+ * of a reference type, the one its own nullability, see [declaredParameterNullability], and the ones of the type arguments given
+ * for the type parameter of the class of each hidden member, along every path, see [givenNullabilities], agree on,
+ * or a platform type, nullable, `true`, when they disagree, while none is told when all of them are platform types,
+ * like `Int` of the `put(Integer)` of a Java class implementing `HiddenGenericPut<Integer>` before `IntPut : HiddenGenericPut<Int>`,
+ * so that `put(null)` does not compile, or `Int!` of a `put(@NotNull Integer)` implementing `HiddenGenericPut<Int?>`.
+ * The positions of a hidden member of a type which is no type parameter of its class are not told.
+ */
+internal fun hiddenOverrideNullability(type: Class<*>, name: String, descriptor: String): Map<Int, Boolean> = reflectedValue(default = emptyMap()) {
+    val method = declaredMethodsByDescriptor.get(type)[name + descriptor] ?: return@reflectedValue emptyMap()
+    if (type.isJdkClass || type.isKotlinClass) return@reflectedValue emptyMap()
+    val matched = methodsMatchedByKotlinTypes(method)
+    val hidden = matched.filter { it.isSynthetic && it.declaringClass.isKotlinClass }
+    // none told of one overriding a Kotlin member on the JVM, see platformPositions, or a method of a Java class,
+    // which K2 takes as overriding the hidden members it overrides, so that the method overrides that one only,
+    // like the put(Integer) of a subclass of a Java class implementing HiddenGenericPut<Integer>, next to IntPut
+    if (hidden.isEmpty() || overriddenKotlinMethods(method, matched).isNotEmpty() || directlyOverriddenJavaMethods(method).isNotEmpty()) {
+        return@reflectedValue emptyMap()
+    }
+    val own = declaredParameterNullability(method)
+    val parameterTypes = method.parameterTypes
+    buildMap {
+        parameterTypes.indices.forEach { position ->
+            if (parameterTypes[position].isPrimitive || (method.isVarArgs && position == parameterTypes.lastIndex)) return@forEach
+            val nullabilities = HashSet<Boolean>()
+            own[position]?.let { nullabilities += it }
+            val isTold = hidden.all { inherited ->
+                // a member taking a type parameter as nullable, like the put(t: T?) of HN<T>, accepts null whatever given
+                if (takesNullableTypeParameter(inherited, position)) {
+                    nullabilities += true
+                    return@all true
+                }
+                val typeVariable = typeVariableParameterOf(inherited, position, type, hidden)
+                val typeClass = typeVariable?.genericDeclaration as? Class<*> ?: return@all false
+                nullabilities += givenNullabilities(typeArgumentGivers(type, typeClass, typeClass.typeParameters.indexOf(typeVariable)))
+                true
+            }
+            if (isTold) when (nullabilities.size) {
+                1 -> put(position, nullabilities.single())
+                2 -> put(position, true)
+            }
+        }
+    }
+}
+
+/**
  * Whether the method of the Java class [type] of the [name] and the JVM [descriptor], declared by it,
  * takes a platform type as the nullabilities it combines disagree, see [clashingNullabilityPositions],
  * an override of the Kotlin members for K2 then, whose parameter names it takes.
@@ -1791,9 +1839,16 @@ private fun typeArgumentGivers(
                     val isAnnotated = javaNullabilities.get(type).supertypeArguments[supertypeIndex]?.containsKey("$index;") == true
                     val passed = (supertype.actualTypeArguments.getOrNull(index) as? TypeVariable<*>)?.takeIf { !isAnnotated }
                     val owner = passed?.genericDeclaration as? Class<*>
-                    val isPassedNullable = owner != null && typeArgumentGivers(javaClass, owner, owner.typeParameters.indexOf(passed), resolved)
+                    val ownerIndex = owner?.typeParameters?.indexOf(passed) ?: -1
+                    val passedGivers = if (owner == null) emptyList() else typeArgumentGivers(javaClass, owner, ownerIndex, resolved)
+                    val isPassedNullable = passedGivers
                         .any { (it is TypeArgumentGiver.Java && it.isNullable) || (it is TypeArgumentGiver.Kotlin && it.argument?.isNullable == true) }
-                    givers += TypeArgumentGiver.Java(isPlatform || isPassedNullable, isNullable || isPassedNullable, join)
+                    // and one of a class marked by @NullMarked passes a platform type given for it on, of a nullable bound,
+                    // like the Integer! of `JA implements JPass<Integer>` of `JPass<X extends @Nullable Object> extends GenericPut<X>`,
+                    // or given through a Kotlin class passing its own type parameter, like `KPass<X : Any> : JPass<X>` (#478),
+                    // while a Java class giving one directly for a bound which is not nullable gives it as not nullable
+                    val isPassedPlatform = passedGivers.any { it is TypeArgumentGiver.Java && it.isPlatform }
+                    givers += TypeArgumentGiver.Java(isPlatform || isPassedNullable || isPassedPlatform, isNullable || isPassedNullable, join)
                 }
                 else -> when (val argument = supertype.actualTypeArguments.getOrNull(index)) {
                     // a type parameter passed on as nullable gives a nullable type, whatever it is given in turn
