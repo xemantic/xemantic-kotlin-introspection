@@ -3,9 +3,6 @@
 kotlinTarget = "2.4"
 javaTarget = "17"
 kotlin = "2.5.0"
-# kotlin-reflect 2.5 describes the members of Java classes anew (K2-like enhancement of Java overrides),
-# which the listing rules are not calibrated to yet, see the Kotlin 2.5.0 upgrade notes in CLAUDE.md
-kotlinReflect = "2.4.21"
 kotlinLogging = "8.0.4"
 slf4j = "2.0.20"
 logback = "1.5.32"
@@ -22,7 +19,7 @@ xemanticConventionsPlugin = "0.7.1"
 
 [libraries]
 kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
-kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlinReflect" }
+kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 xemantic-kotlin-core = { module = "com.xemantic.kotlin:xemantic-kotlin-core", version.ref = "xemanticKotlinCore" }
 kotlin-logging = { module = "io.github.oshai:kotlin-logging", version.ref = "kotlinLogging" }

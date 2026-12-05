@@ -60,12 +60,13 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - The Gradle configuration cache is enabled (`gradle.properties`), so a task action (`doLast { … }`) must not call a function declared in the build script — the script object is not serializable.
   Inline the logic or move the helper into `buildSrc` / an included build, and register tasks with `tasks.register(...)` rather than the `by tasks.registering` delegate.
 
-- `kotlin-reflect` stays at 2.4.21 (`kotlinReflect` of the version catalog) next to Kotlin 2.5.0:
-  its 2.5.0 describes the members of Java classes by a new implementation (the old one behind `-Dkotlin.reflect.jvm.useK1Implementation=true`),
-  enhancing a Java override by the Kotlin member it overrides, like `accept(T)` of a Java class implementing `Consumer<T>` as taking `T`, not `T!`,
-  merging some members of joins differently, describing `JavaUndescribableBase`, and dropping a redundant projection, like `Comparable<T>` of `Comparable<? super T>`,
-  which kotlinc still names `Comparable<in T!>` — 11 listings regressed against kotlinc 2.5.0, which judges those shapes as 2.4.21.
-  The consumers resolving kotlin-reflect 2.5 from their own build get these listings too.
+- kotlin-reflect 2.5 describes the members of Java classes by a new implementation, differing from what kotlinc 2.5.0 sees:
+  it drops a redundant projection, like `Comparable<T>` of `Comparable<? super T>` (`restoreJavaProjections`),
+  enhances a Java override of `accept(T)` of `Consumer<T>` as taking `T`, not `T!` (`takesInheritedJdkEnhancement`),
+  renders the parameter of a Java override of a Kotlin `MutableList` member as `MutableList`, while its classifier is `List` (`takeOverriddenMutableCollections`),
+  and tells no annotations, nor the synthetic "not fully supported" deprecation, of the members of some built-in types, like `Char`, `Boolean` or `Enum`, while `Int` and `String` keep them —
+  see `CONSIDERED_JDK_METHODS` and the annotations read from `.kotlin_builtins`.
+  Judge such a shape by kotlinc, never by kotlin-reflect.
 
 - kotlin-metadata-jvm reads the module name the compiler omits from the metadata (the default `main`) back as `KmClass.moduleName == "main"`, not `null` —
   so unrelated default-named modules both report `"main"`, and a `null` check cannot detect the default module name.
@@ -74,7 +75,7 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
   the `context(Ctx) suspend () -> Unit` order, which the GitHub issues used, does not compile.
 
 - kotlin-reflect reports a synthetic `@Deprecated("This member is not fully supported by Kotlin compiler, …")` on the JDK members of the built-in types newer than the mapped ones, like `String.strip()` or `describeConstable()`,
-  mirroring the K1 warning; K2 rejects them outright, see `isUnsupportedByCompiler`.
+  mirroring the K1 warning, but 2.5 only on some built-in types; K2 rejects them outright, see `isUnsupportedJvmOnlyFunction`.
 
 - Reflecting the members of a class one by one does not get around a missing parameter type, see `reflectedMembersFile`.
 

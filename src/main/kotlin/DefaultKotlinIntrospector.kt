@@ -766,10 +766,17 @@ internal class DefaultKotlinIntrospector(
      * The deprecation of the [typeAlias], told by the annotations of its metadata, as it has no JVM declaration of its own,
      * by the same rule as the one of the annotations read from the class files, see [deprecationOf].
      */
-    private fun typeAliasDeprecation(typeAlias: KmTypeAlias): Deprecation? {
+    private fun typeAliasDeprecation(typeAlias: KmTypeAlias): Deprecation? = metadataDeprecation(typeAlias.annotations)
+
+    /**
+     * The deprecation told by the annotations of a declaration in its metadata, the [metadataAnnotations],
+     * like of a type alias, see [typeAliasDeprecation], or of a built-in declaration, see [annotateBuiltinDeclarations],
+     * by the same rule as the one of the annotations read from the class files, see [deprecationOf].
+     */
+    private fun metadataDeprecation(metadataAnnotations: List<KmAnnotation>): Deprecation? {
         val annotations = DeprecationAnnotations()
         fun KmAnnotation.string(name: String) = (arguments[name] as? KmAnnotationArgument.StringValue)?.value
-        typeAlias.annotations.forEach { annotation ->
+        metadataAnnotations.forEach { annotation ->
             when (annotation.className) {
                 "kotlin/Deprecated" -> {
                     annotations.isDeprecated = true
@@ -1087,13 +1094,18 @@ internal class DefaultKotlinIntrospector(
          * which a built-in type described by kotlin-reflect leaves out of the [kmClass] too, see [toKmBuiltinClass],
          * as Kotlin calls them all the same, and never lets a call to a Java method name its arguments anyway,
          * listed and resolved alike, unless hidden by an extension, see [jvmOnlyFunctionsNotHidden],
-         * but the ones Kotlin does not call, like `String.indent(Int)`, see [isUnsupportedByCompiler].
+         * but the ones Kotlin does not call, like `String.indent(Int)`, see [isUnsupportedJvmOnlyFunction],
+         * and the `clone()` of an array type, like `IntArray.clone(): IntArray`, see [arrayCloneFunction].
          */
         val jvmOnlyFunctions: List<KmFunction> by lazy {
             val declared = kmClass.functions.mapTo(HashSet()) { signatureOf(it) }
-            reflectedFunctions.filterKeys { it !in declared }.toSortedMap().values
-                .filter { !isUnsupportedByCompiler(it.kFunction) }
+            val functions = reflectedFunctions.filterKeys { it !in declared }.toSortedMap().values
+                .filter { !isUnsupportedJvmOnlyFunction(it.kFunction) }
                 .map { it.kmFunction }
+            val clone = arrayCloneFunction(kmClass)
+            if (clone == null || functions.any { it.name == clone.name && it.valueParameters.isEmpty() }) functions else {
+                (functions + clone).sortedBy { signatureOf(it) }
+            }
         }
 
         /**
@@ -1123,8 +1135,12 @@ internal class DefaultKotlinIntrospector(
         // the signatures, see signatureOf, computed once per function, like for each deprecation asked
         private val signatures = ConcurrentHashMap<KmFunction, String>()
 
-        override fun deprecation(function: KmFunction): Deprecation? =
-            reflectedFunctions[signatureOf(function)]?.let { builtinDeprecation(it.kFunction) }
+        // told by the annotations of the built-in declarations, see annotateBuiltinDeclarations,
+        // which kotlin-reflect 2.5 no longer tells of some of the built-in types, like the @Deprecated of Char.toInt(),
+        // or else by kotlin-reflect, of a JVM-only function, or of a declaration described by kotlin-reflect, see toKmBuiltinClass
+        @OptIn(ExperimentalAnnotationsInMetadata::class)
+        override fun deprecation(function: KmFunction): Deprecation? = metadataDeprecation(function.annotations)
+            ?: reflectedFunctions[signatureOf(function)]?.let { builtinDeprecation(it.kFunction) }
 
         /**
          * The JVM method of the [function], of a JVM-only one telling its overrides, see [inheritedMembers],
@@ -1139,8 +1155,9 @@ internal class DefaultKotlinIntrospector(
 
         override fun deprecation(constructor: KmConstructor): Deprecation? = null
 
-        override fun deprecation(property: KmProperty): Deprecation? =
-            reflectedProperties[property.name]?.let { builtinDeprecation(it.kProperty) }
+        @OptIn(ExperimentalAnnotationsInMetadata::class)
+        override fun deprecation(property: KmProperty): Deprecation? = metadataDeprecation(property.annotations)
+            ?: reflectedProperties[property.name]?.let { builtinDeprecation(it.kProperty) }
 
     }
 

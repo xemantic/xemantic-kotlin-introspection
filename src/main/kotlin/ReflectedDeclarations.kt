@@ -109,6 +109,143 @@ internal fun isUnsupportedByCompiler(callable: KCallable<*>): Boolean =
         (callable as? KFunction<*>)?.javaMethod?.let { jvmSignature(it) in HIDDEN_JDK_METHODS } == true
     }
 
+/**
+ * Whether the [function], a JVM-only member of a built-in type reflected by kotlin-reflect, not declared by the built-in type,
+ * is one Kotlin does not call, see [isUnsupportedByCompiler], also when kotlin-reflect does not tell it,
+ * as its JDK method is none of the [CONSIDERED_JDK_METHODS], declared by its class, or one of its supertypes,
+ * like `describeConstable()` of `java.lang.Character`, which K2 does not resolve,
+ * while kotlin-reflect 2.5 tells it of some of the built-in types as a member like any other, not deprecated as not supported,
+ * like of `kotlin.Char`, `kotlin.Boolean`, or `kotlin.Enum`, as it still tells it of the other ones, like of `kotlin.Int`.
+ */
+internal fun isUnsupportedJvmOnlyFunction(function: KFunction<*>): Boolean =
+    isUnsupportedByCompiler(function) || reflectedValue(default = false) {
+        function.javaMethod?.let { isNotConsideredJdkMethod(it) } == true
+    }
+
+// whether the method of the JVM class of a built-in type is none of the CONSIDERED_JDK_METHODS, see isUnsupportedJvmOnlyFunction
+private fun isNotConsideredJdkMethod(method: Method): Boolean {
+    val declaringClass = method.declaringClass
+    if (!declaringClass.isJdkClass || declaringClass.kotlin.qualifiedName == declaringClass.canonicalName) return false
+    val nameAndDescriptor = method.name + AsmType.getMethodDescriptor(method)
+    val visited = HashSet<Class<*>>()
+    val pending = ArrayDeque(listOf<Class<*>>(declaringClass))
+    while (pending.isNotEmpty()) {
+        val clazz = pending.removeFirst()
+        if (!visited.add(clazz)) continue
+        if (AsmType.getInternalName(clazz) + "." + nameAndDescriptor in CONSIDERED_JDK_METHODS) return false
+        clazz.superclass?.let { pending += it }
+        pending += clazz.interfaces
+    }
+    return true
+}
+
+/**
+ * The JDK methods of the JVM classes of the built-in types which the compiler considers, by their JVM signatures,
+ * like `java/lang/CharSequence.chars()Ljava/util/stream/IntStream;`, see [isNotConsideredJdkMethod]:
+ * the `VISIBLE_METHOD_SIGNATURES`, `HIDDEN_METHOD_SIGNATURES`, `DEPRECATED_LIST_METHODS`, and `DROP_LIST_METHOD_SIGNATURES`
+ * of `JvmBuiltInsSignatures` of the compiler, compared with the copy of kotlin-reflect by `ReflectedDeclarationsTest`.
+ */
+internal val CONSIDERED_JDK_METHODS: Set<String> = setOf(
+    "java/lang/annotation/Annotation.annotationType()Ljava/lang/Class;",
+    "java/lang/Boolean.booleanValue()Z",
+    "java/lang/Character.charValue()C",
+    "java/lang/CharSequence.chars()Ljava/util/stream/IntStream;",
+    "java/lang/CharSequence.codePoints()Ljava/util/stream/IntStream;",
+    "java/lang/CharSequence.isEmpty()Z",
+    "java/lang/Double.isInfinite()Z",
+    "java/lang/Double.isNaN()Z",
+    "java/lang/Enum.finalize()V",
+    "java/lang/Enum.getDeclaringClass()Ljava/lang/Class;",
+    "java/lang/Float.isInfinite()Z",
+    "java/lang/Float.isNaN()Z",
+    "java/lang/Iterable.forEach(Ljava/util/function/Consumer;)V",
+    "java/lang/Iterable.spliterator()Ljava/util/Spliterator;",
+    "java/lang/String.codePointAt(I)I",
+    "java/lang/String.codePointBefore(I)I",
+    "java/lang/String.codePointCount(II)I",
+    "java/lang/String.compareToIgnoreCase(Ljava/lang/String;)I",
+    "java/lang/String.concat(Ljava/lang/String;)Ljava/lang/String;",
+    "java/lang/String.contains(Ljava/lang/CharSequence;)Z",
+    "java/lang/String.contentEquals(Ljava/lang/CharSequence;)Z",
+    "java/lang/String.contentEquals(Ljava/lang/StringBuffer;)Z",
+    "java/lang/String.endsWith(Ljava/lang/String;)Z",
+    "java/lang/String.equalsIgnoreCase(Ljava/lang/String;)Z",
+    "java/lang/String.getBytes()[B",
+    "java/lang/String.getBytes(II[BI)V",
+    "java/lang/String.getBytes(Ljava/lang/String;)[B",
+    "java/lang/String.getBytes(Ljava/nio/charset/Charset;)[B",
+    "java/lang/String.getChars(II[CI)V",
+    "java/lang/String.indexOf(I)I",
+    "java/lang/String.indexOf(II)I",
+    "java/lang/String.indexOf(Ljava/lang/String;)I",
+    "java/lang/String.indexOf(Ljava/lang/String;I)I",
+    "java/lang/String.intern()Ljava/lang/String;",
+    "java/lang/String.isBlank()Z",
+    "java/lang/String.isEmpty()Z",
+    "java/lang/String.lastIndexOf(I)I",
+    "java/lang/String.lastIndexOf(II)I",
+    "java/lang/String.lastIndexOf(Ljava/lang/String;)I",
+    "java/lang/String.lastIndexOf(Ljava/lang/String;I)I",
+    "java/lang/String.lines()Ljava/util/stream/Stream;",
+    "java/lang/String.matches(Ljava/lang/String;)Z",
+    "java/lang/String.offsetByCodePoints(II)I",
+    "java/lang/String.regionMatches(ILjava/lang/String;II)Z",
+    "java/lang/String.regionMatches(ZILjava/lang/String;II)Z",
+    "java/lang/String.repeat(I)Ljava/lang/String;",
+    "java/lang/String.replaceAll(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "java/lang/String.replace(CC)Ljava/lang/String;",
+    "java/lang/String.replaceFirst(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "java/lang/String.replace(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
+    "java/lang/String.split(Ljava/lang/String;I)[Ljava/lang/String;",
+    "java/lang/String.split(Ljava/lang/String;)[Ljava/lang/String;",
+    "java/lang/String.startsWith(Ljava/lang/String;I)Z",
+    "java/lang/String.startsWith(Ljava/lang/String;)Z",
+    "java/lang/String.substring(II)Ljava/lang/String;",
+    "java/lang/String.substring(I)Ljava/lang/String;",
+    "java/lang/String.toCharArray()[C",
+    "java/lang/String.toLowerCase()Ljava/lang/String;",
+    "java/lang/String.toLowerCase(Ljava/util/Locale;)Ljava/lang/String;",
+    "java/lang/String.toUpperCase()Ljava/lang/String;",
+    "java/lang/String.toUpperCase(Ljava/util/Locale;)Ljava/lang/String;",
+    "java/lang/String.trim()Ljava/lang/String;",
+    "java/lang/Throwable.addSuppressed(Ljava/lang/Throwable;)V",
+    "java/lang/Throwable.fillInStackTrace()Ljava/lang/Throwable;",
+    "java/lang/Throwable.getLocalizedMessage()Ljava/lang/String;",
+    "java/lang/Throwable.getStackTrace()[Ljava/lang/StackTraceElement;",
+    "java/lang/Throwable.getSuppressed()[Ljava/lang/Throwable;",
+    "java/lang/Throwable.initCause(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
+    "java/lang/Throwable.printStackTrace(Ljava/io/PrintStream;)V",
+    "java/lang/Throwable.printStackTrace(Ljava/io/PrintWriter;)V",
+    "java/lang/Throwable.printStackTrace()V",
+    "java/lang/Throwable.setStackTrace([Ljava/lang/StackTraceElement;)V",
+    "java/util/Collection.parallelStream()Ljava/util/stream/Stream;",
+    "java/util/Collection.removeIf(Ljava/util/function/Predicate;)Z",
+    "java/util/Collection.spliterator()Ljava/util/Spliterator;",
+    "java/util/Collection.stream()Ljava/util/stream/Stream;",
+    "java/util/Collection.toArray()[Ljava/lang/Object;",
+    "java/util/Collection.toArray([Ljava/lang/Object;)[Ljava/lang/Object;",
+    "java/util/Iterator.forEachRemaining(Ljava/util/function/Consumer;)V",
+    "java/util/List.addFirst(Ljava/lang/Object;)V",
+    "java/util/List.addLast(Ljava/lang/Object;)V",
+    "java/util/List.getFirst()Ljava/lang/Object;",
+    "java/util/List.getLast()Ljava/lang/Object;",
+    "java/util/List.removeFirst()Ljava/lang/Object;",
+    "java/util/List.removeLast()Ljava/lang/Object;",
+    "java/util/List.replaceAll(Ljava/util/function/UnaryOperator;)V",
+    "java/util/List.reversed()Ljava/util/List;",
+    "java/util/List.sort(Ljava/util/Comparator;)V",
+    "java/util/Map.computeIfAbsent(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;",
+    "java/util/Map.computeIfPresent(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+    "java/util/Map.compute(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+    "java/util/Map.forEach(Ljava/util/function/BiConsumer;)V",
+    "java/util/Map.getOrDefault(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    "java/util/Map.merge(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+    "java/util/Map.putIfAbsent(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    "java/util/Map.replaceAll(Ljava/util/function/BiFunction;)V",
+    "java/util/Map.replace(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    "java/util/Map.replace(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z"
+)
+
 private const val UNSUPPORTED_MEMBER_MESSAGE = "This member is not fully supported by Kotlin compiler"
 
 /**
@@ -1148,6 +1285,19 @@ internal fun KFunction<*>.toKmFunction(typeParameters: ReflectedTypeParameters):
     }?.let { javaMethod ->
         val positions = reflectedValue(default = emptySet()) { platformPositions(javaMethod) }
         positions.forEach { function.valueParameters.getOrNull(it)?.type?.isNullable = true }
+        // or by the types of the JDK method it overrides, see takesInheritedJdkEnhancement
+        val values = parameters.filter { it.kind == KParameter.Kind.VALUE }
+        if (reflectedValue(default = false) { takesInheritedJdkEnhancement(javaMethod) }) {
+            function.valueParameters.forEachIndexed { position, parameter ->
+                val type = values.getOrNull(position)?.type ?: return@forEachIndexed
+                if (!parameter.type.isNullable && !type.isMarkedNullable && !type.isPlatformNullable &&
+                    javaMethod.parameterTypes.getOrNull(position)?.isPrimitive == false &&
+                    !(javaMethod.isVarArgs && position == javaMethod.parameterCount - 1)
+                ) {
+                    parameter.type.isNullable = true
+                }
+            }
+        }
     }
     // and when it describes one as nullable, which K2 takes as not nullable, see notNullGivenPositions
     method.value?.takeIf { javaMethod ->
@@ -1174,6 +1324,11 @@ internal fun KFunction<*>.toKmFunction(typeParameters: ReflectedTypeParameters):
             }
         }
     }
+    // the projections kotlin-reflect drops, see restoreJavaProjections
+    method.value?.takeUnless { it.declaringClass.isKotlinClass }?.let { javaMethod ->
+        reflectedValue(default = Unit) { restoreJavaProjections(javaMethod, function) }
+        reflectedValue(default = Unit) { takeOverriddenMutableCollections(javaMethod, function) }
+    }
     // the annotations win over the enhancements of the JDK methods overridden, like the @NotNull of a get() of a WeakReference
     method.value?.let { enhanceJavaNullability(it, function) }
     // but a value parameter of nullabilities which disagree is a platform type, see clashingNullabilityPositions
@@ -1183,6 +1338,80 @@ internal fun KFunction<*>.toKmFunction(typeParameters: ReflectedTypeParameters):
         }
     }
     return function
+}
+
+/**
+ * Restores in the types of the [function], converted from this function, of the Java [method], see [toKmFunction],
+ * of its value parameters, its return type, and the bounds of its type parameters,
+ * what kotlin-reflect leaves out of the types of the method, unlike kotlinc, see [restoreJavaProjections].
+ */
+private fun KFunction<*>.restoreJavaProjections(method: Method, function: KmFunction) {
+    val values = parameters.filter { it.kind == KParameter.Kind.VALUE }
+    val javaTypes = method.genericParameterTypes
+    if (values.size == javaTypes.size && values.size == function.valueParameters.size) {
+        values.forEachIndexed { position, parameter ->
+            function.valueParameters[position].type.restoreJavaProjections(parameter.type, javaTypes[position])
+        }
+    }
+    function.returnType.restoreJavaProjections(returnType, method.genericReturnType)
+    val javaTypeParameters = method.typeParameters
+    if (typeParameters.size == javaTypeParameters.size && typeParameters.size == function.typeParameters.size) {
+        typeParameters.forEachIndexed { index, typeParameter ->
+            val bounds = typeParameter.upperBounds
+            val javaBounds = javaTypeParameters[index].bounds
+            val kmBounds = function.typeParameters[index].upperBounds
+            if (bounds.size == javaBounds.size && bounds.size == kmBounds.size) {
+                bounds.forEachIndexed { position, bound -> kmBounds[position].restoreJavaProjections(bound, javaBounds[position]) }
+            }
+        }
+    }
+}
+
+/**
+ * Restores in this type, converted from the [kType] kotlin-reflect describes of the [javaType] of a Java method,
+ * what kotlin-reflect 2.5 leaves out, unlike kotlinc:
+ * a projection of the variance its type parameter declares, which it drops as redundant,
+ * like the `in` of `Comparable<? super T>`, which kotlinc keeps, `Comparable<in T!>`,
+ * or the `out` of `Iterable<? extends Tree>`, `(Mutable)Iterable<out Tree!>`,
+ * and the star projection of a bounded type parameter of a raw type nested in it, see [toRawTypeArgument],
+ * like the `Enum<*>` of `Class<? extends Enum>`, which it describes as `Enum<Enum<*>>`, and kotlinc as `(Enum<Enum<*>>..Enum<*>?)`.
+ */
+private fun KmType.restoreJavaProjections(kType: KType, javaType: Type) {
+    when (javaType) {
+        is ParameterizedType -> {
+            val typeParameters = (kType.classifier as? KClass<*>)?.typeParameters.orEmpty()
+            javaType.actualTypeArguments.forEachIndexed { index, argument ->
+                val projection = arguments.getOrNull(index) ?: return@forEachIndexed
+                val type = projection.type ?: return@forEachIndexed
+                val kArgument = kType.arguments.getOrNull(index)?.type ?: return@forEachIndexed
+                if (argument is WildcardType) {
+                    val lowerBound = argument.lowerBounds.firstOrNull()
+                    val bound = lowerBound ?: argument.upperBounds.firstOrNull() ?: return@forEachIndexed
+                    val variance = if (lowerBound != null) KmVariance.IN else KmVariance.OUT
+                    val declared = typeParameters.getOrNull(index)?.variance?.toKmVariance()
+                    if (projection.variance == KmVariance.INVARIANT && bound != Any::class.java && declared == variance) {
+                        arguments[index] = KmTypeProjection(variance, type)
+                    }
+                    type.restoreJavaProjections(kArgument, bound)
+                } else {
+                    type.restoreJavaProjections(kArgument, argument)
+                }
+            }
+        }
+        is GenericArrayType -> if (classifier == ARRAY_CLASS) {
+            val kComponent = kType.arguments.singleOrNull()?.type ?: return
+            arguments.singleOrNull()?.type?.restoreJavaProjections(kComponent, javaType.genericComponentType)
+        }
+        is Class<*> -> when {
+            javaType.isArray -> if (classifier == ARRAY_CLASS && !javaType.componentType.isPrimitive) {
+                val kComponent = kType.arguments.singleOrNull()?.type ?: return
+                arguments.singleOrNull()?.type?.restoreJavaProjections(kComponent, javaType.componentType)
+            }
+            javaType.typeParameters.size == arguments.size -> javaType.typeParameters.forEachIndexed { index, typeVariable ->
+                if (typeVariable.toRawTypeArgument() == KmTypeProjection.STAR) arguments[index] = KmTypeProjection.STAR
+            }
+        }
+    }
 }
 
 /**
@@ -1240,6 +1469,28 @@ private fun platformPositions(method: Method): Set<Int> {
             val typeClass = type?.genericDeclaration as? Class<*>
             typeClass != null && isJavaTypeArgument(declaringClass, typeClass, typeClass.typeParameters.indexOf(type))
         }
+    }
+}
+
+/**
+ * Whether the [method], of a Java class not of the JDK, overrides a JDK method K2 enhances,
+ * see [NOT_NULL_PARAMETER_JDK_METHODS], [ENHANCED_RETURN_JDK_METHODS] and [DEFINITELY_NOT_NULL_JDK_TYPES],
+ * like `accept(T)` of `java.util.function.Consumer`, but no Kotlin member, which kotlin-reflect takes the types of,
+ * see [platformPositions]: kotlin-reflect 2.5 describes it by the enhanced types of the JDK method,
+ * like `accept(value: T)`, while K2 takes its own ones, platform types, like `accept(value: T!)`, so that `accept(null)` compiles.
+ */
+private fun takesInheritedJdkEnhancement(method: Method): Boolean {
+    val declaringClass = method.declaringClass
+    if (declaringClass.isJdkClass || declaringClass.isKotlinClass) return false
+    val matched = methodsMatchedByKotlinTypes(method)
+    return matched.none { it.declaringClass.isKotlinClass } && matched.any { inherited ->
+        val inheritedClass = inherited.declaringClass
+        // but of a JDK interface described as a built-in type, like `merge` of `java.util.Map`, whose overrides K2 enhances alike
+        inheritedClass.isJdkClass && inheritedClass.kotlin.qualifiedName == inheritedClass.canonicalName &&
+            jvmSignature(inherited).let { signature ->
+                signature in NOT_NULL_PARAMETER_JDK_METHODS || signature in ENHANCED_RETURN_JDK_METHODS ||
+                    signature in DEFINITELY_NOT_NULL_JDK_TYPES
+            }
     }
 }
 
@@ -1324,6 +1575,34 @@ private fun takesNullableTypeParameter(method: Method, position: Int): Boolean =
 // the type of the value parameter at the position of a synthetic method of a Kotlin class, as its metadata tells
 private fun syntheticParameterType(method: Method, position: Int): KmType? =
     if (method.isSynthetic) kotlinParameterType(method, position) else null
+
+/**
+ * Gives the value parameters of the [function] of the Java [method] the mutable collection types
+ * the Kotlin members it overrides take, see [overriddenKotlinMethods],
+ * like the `MutableList<String>` of a `h(List<String>)` overriding a hidden `h(t: MutableList<String>)`,
+ * as K2 enhances it, rejecting a `List<String>`, while kotlin-reflect 2.5 tells the read-only classifier, `List`,
+ * of the type it renders as `MutableList<String>`.
+ */
+private fun takeOverriddenMutableCollections(method: Method, function: KmFunction) {
+    if (method.declaringClass.isJdkClass) return
+    val parameterTypes = method.parameterTypes
+    val references = function.valueParameters.indices.filter { position ->
+        (function.valueParameters[position].type.classifier as? KmClassifier.Class)?.name in MUTABLE_COLLECTION_TYPES &&
+            parameterTypes.getOrNull(position)?.isInterface == true
+    }
+    if (references.isEmpty()) return
+    val overridden = overriddenKotlinMethods(method, methodsMatchedByKotlinTypes(method))
+    references.forEach { position ->
+        val mutableName = overridden.firstNotNullOfOrNull { inherited ->
+            (kotlinParameterType(inherited, position)?.classifier as? KmClassifier.Class)?.name
+                ?.takeIf { it in MUTABLE_COLLECTION_TYPES.values }
+        } ?: return@forEach
+        val type = function.valueParameters[position].type
+        if (MUTABLE_COLLECTION_TYPES[(type.classifier as KmClassifier.Class).name] == mutableName) {
+            type.classifier = KmClassifier.Class(mutableName)
+        }
+    }
+}
 
 // the type of the value parameter at the position of a method of a Kotlin class, as its metadata tells
 private fun kotlinParameterType(method: Method, position: Int): KmType? {
@@ -2087,6 +2366,23 @@ private fun KTypeParameter.toKmTypeParameter(scope: ReflectedTypeParameters): Km
     }
 
 /**
+ * The `clone()` of the array type [kmClass], like `fun clone(): IntArray`, or `fun clone(): Array<T>`,
+ * a member the compiler adds to the array types on the JVM, overriding the protected `clone()` of `kotlin.Cloneable`,
+ * which kotlin-reflect 2.5 describes as the protected `clone(): Any` of `java.lang.Object` instead,
+ * or `null` if the [kmClass] is no array type.
+ */
+internal fun arrayCloneFunction(kmClass: KmClass): KmFunction? {
+    if (kmClass.name != ARRAY_CLASS.name && kmClass.name !in primitiveArrayElementTypes) return null
+    return KmFunction("clone").also { function ->
+        function.visibility = Visibility.PUBLIC
+        function.modality = Modality.FINAL
+        function.returnType = classType(kmClass.name).also { type ->
+            kmClass.typeParameters.mapTo(type.arguments) { KmTypeProjection(KmVariance.INVARIANT, typeParameterType(it.id)) }
+        }
+    }
+}
+
+/**
  * The element types of the arrays of primitive and unsigned values, like `IntArray`, typing a vararg parameter.
  */
 private val primitiveArrayElementTypes: Map<String, String> = listOf(
@@ -2464,7 +2760,10 @@ internal val KFunction<*>.returnsPlatformType: Boolean
 internal fun KFunction<*>.returnsPlatformType(isEnhancementLost: Boolean): Boolean {
     // kotlin-reflect tells some of the enhanced types as such, like the V of computeIfAbsent of java.util.HashMap,
     // also of java.util.Hashtable, which K2 does not enhance, see isEnhancedJdkMethod
-    if (!returnType.isPlatformNullable && !isEnhancementLost) {
+    // and kotlin-reflect 2.5 the ones of a JDK method a method of a Java class of the user code overrides, see takesInheritedJdkEnhancement
+    val isInheritedEnhancement = !returnType.isPlatformNullable && name in enhancedReturnJdkMethodNames &&
+        reflectedValue(default = false) { javaMethod?.let { takesInheritedJdkEnhancement(it) } == true }
+    if (!returnType.isPlatformNullable && !isEnhancementLost && !isInheritedEnhancement) {
         // or takes the type of a Kotlin member the method does not override, like put(key: Int): String for put(Integer),
         // which only a method taking parameters can be mistaken for, so that the JVM method of the others is not resolved
         if (name !in enhancedReturnJdkMethodNames) {

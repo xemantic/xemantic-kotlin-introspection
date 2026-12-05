@@ -19,6 +19,8 @@
 package com.xemantic.kotlin.introspection
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.net.JarURLConnection
@@ -28,8 +30,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.isRegularFile
+import kotlin.metadata.ExperimentalAnnotationsInMetadata
+import kotlin.metadata.KmAnnotation
+import kotlin.metadata.KmAnnotationArgument
 import kotlin.metadata.KmClass
 import kotlin.metadata.internal.common.KotlinCommonMetadata
+import kotlin.metadata.internal.metadata.ProtoBuf
+import kotlin.metadata.internal.metadata.builtins.BuiltInsProtoBuf
+import kotlin.metadata.internal.metadata.deserialization.NameResolver
+import kotlin.metadata.internal.metadata.deserialization.NameResolverImpl
+import kotlin.metadata.internal.protobuf.ExtensionRegistryLite
 import kotlin.streams.asSequence
 
 private val logger = KotlinLogging.logger {}
@@ -89,8 +99,66 @@ internal fun readKotlinBuiltinClasses(
             logger.debug { "Cannot read the Kotlin built-in declarations of $resource" }
         }
     }
-    stream?.use { KotlinCommonMetadata.read(it) }?.kmModuleFragment?.classes.orEmpty()
+    val bytes = stream?.use { it.readBytes() } ?: return@flatMap emptyList()
+    val classes = KotlinCommonMetadata.read(bytes)?.kmModuleFragment?.classes.orEmpty()
+    annotateBuiltinDeclarations(bytes, classes)
+    classes
 }.associateBy { it.name }
+
+/**
+ * Adds to the functions and the properties of the [classes] of a `.kotlin_builtins` resource, read from its [bytes],
+ * the annotations the resource tells of them, like the `@Deprecated` of `Char.toInt()`, which kotlin-metadata-jvm does not read,
+ * telling the deprecations of the built-in declarations, which kotlin-reflect 2.5 no longer tells of some of the built-in types,
+ * like of `kotlin.Char`, see `BuiltinClass.deprecation` —
+ * the declarations of a class are matched by their positions and names, and an annotation which cannot be read is left out.
+ */
+@OptIn(ExperimentalAnnotationsInMetadata::class)
+private fun annotateBuiltinDeclarations(bytes: ByteArray, classes: List<KmClass>) {
+    val fragment = try {
+        val stream = DataInputStream(ByteArrayInputStream(bytes))
+        // the binary version of the resource, its number of components followed by them, see BuiltInsBinaryVersion
+        repeat(stream.readInt()) { stream.readInt() }
+        val extensions = ExtensionRegistryLite.newInstance().also { BuiltInsProtoBuf.registerAllExtensions(it) }
+        ProtoBuf.PackageFragment.parseFrom(stream, extensions)
+    } catch (e: Exception) {
+        logger.debug(e) { "Cannot read the annotations of the Kotlin built-in declarations" }
+        null
+    } ?: return
+    val names = NameResolverImpl(fragment.strings, fragment.qualifiedNames)
+    val classesByName = classes.associateBy { it.name }
+    fragment.class_List.forEach { classProto ->
+        val kmClass = classesByName[names.getQualifiedClassName(classProto.fqName)] ?: return@forEach
+        classProto.functionList.forEachIndexed { index, function ->
+            val kmFunction = kmClass.functions.getOrNull(index)?.takeIf { it.name == names.getString(function.name) }
+                ?: return@forEachIndexed
+            function.getExtension(BuiltInsProtoBuf.functionAnnotation).mapNotNullTo(kmFunction.annotations) { it.toKmAnnotation(names) }
+        }
+        classProto.propertyList.forEachIndexed { index, property ->
+            val kmProperty = kmClass.properties.getOrNull(index)?.takeIf { it.name == names.getString(property.name) }
+                ?: return@forEachIndexed
+            property.getExtension(BuiltInsProtoBuf.propertyAnnotation).mapNotNullTo(kmProperty.annotations) { it.toKmAnnotation(names) }
+        }
+    }
+}
+
+// the annotation of a built-in declaration, or null if one of its arguments cannot be read
+private fun ProtoBuf.Annotation.toKmAnnotation(names: NameResolver): KmAnnotation? {
+    val arguments = argumentList.associate { argument ->
+        names.getString(argument.nameId) to (argument.value.toKmAnnotationArgument(names) ?: return null)
+    }
+    return KmAnnotation(names.getQualifiedClassName(id), arguments)
+}
+
+// the strings, enum entries, annotations, and arrays of them, which a deprecation tells, see annotateBuiltinDeclarations
+private fun ProtoBuf.Annotation.Argument.Value.toKmAnnotationArgument(names: NameResolver): KmAnnotationArgument? = when (type) {
+    ProtoBuf.Annotation.Argument.Value.Type.STRING -> KmAnnotationArgument.StringValue(names.getString(stringValue))
+    ProtoBuf.Annotation.Argument.Value.Type.ENUM ->
+        KmAnnotationArgument.EnumValue(names.getQualifiedClassName(classId), names.getString(enumValueId))
+    ProtoBuf.Annotation.Argument.Value.Type.ANNOTATION -> annotation.toKmAnnotation(names)?.let { KmAnnotationArgument.AnnotationValue(it) }
+    ProtoBuf.Annotation.Argument.Value.Type.ARRAY ->
+        KmAnnotationArgument.ArrayValue(arrayElementList.map { it.toKmAnnotationArgument(names) ?: return null })
+    else -> null
+}
 
 /**
  * Lists the `.kotlin_builtins` resources of the standard library, as paths relative to its root, like
