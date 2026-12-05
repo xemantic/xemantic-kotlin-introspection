@@ -4314,7 +4314,8 @@ internal class DefaultKotlinIntrospector(
 
         /**
          * The [member] rendered without the widest types of the platform types of Java, see [widenedParameterType],
-         * when its class, or the one of a member merged with it, is reached along several paths, see [isReachedAlongSeveralPaths].
+         * when its class, or the one of a member merged with it, is reached along several paths, see [isReachedAlongSeveralPaths],
+         * which may give it other type arguments.
          */
         private fun unwidenedAlongSeveralPaths(member: Member): Member {
             val function = member as? Member.Function ?: return member
@@ -6664,6 +6665,64 @@ internal class DefaultKotlinIntrospector(
             }
             return walk(kmClass.name)
         }
+        // the type arguments the class of the [target] name is given along each path of the direct supertypes,
+        // each told exactly, a Java-given String apart from a Kotlin one, and from one given by another Java class,
+        // whose type annotations the metadata does not tell, see JAVA_PLATFORM_MARKER, or null when a path cannot be told so,
+        // like through a class reached raw, or walked from its class file, or when the walk is too long
+        fun typeArgumentsAlongPaths(target: String): Set<String>? {
+            val given = HashSet<String>()
+            var steps = 0
+            fun KmType.told(arguments: Map<Int, String>, origin: String): String? {
+                val told = StringBuilder()
+                when (val classifier = classifier) {
+                    is KmClassifier.TypeParameter -> told.append('(').append(arguments[classifier.id] ?: return null).append(')')
+                    is KmClassifier.Class -> {
+                        told.append(origin).append(classifier.name).append('<')
+                        for (argument in this.arguments) {
+                            told.append(argument.variance?.name).append(argument.type?.let { it.told(arguments, origin) ?: return null } ?: "*").append(',')
+                        }
+                        told.append('>')
+                        outerType?.let { told.append('.').append(it.told(arguments, origin) ?: return null) }
+                    }
+                    else -> return null
+                }
+                if (isNullable) told.append('?')
+                if (isDefinitelyNonNull) told.append('&')
+                annotations.map { it.className }.sorted().forEach { told.append('@').append(it) }
+                flexibleTypeUpperBound?.let { told.append('~').append(it.type.told(arguments, origin) ?: return null) }
+                return told.toString()
+            }
+            // false when a path cannot be told
+            fun walk(typeParameters: List<KmTypeParameter>, supertypes: List<KmType>, arguments: List<String>, origin: String): Boolean {
+                val byId = typeParameters.withIndex().associate { (index, typeParameter) -> typeParameter.id to arguments[index] }
+                for (supertype in supertypes) {
+                    if (++steps > 10_000 || supertype.withSuspendFunctionTypeClass() !== supertype) return false
+                    val superName = (supertype.classifier as? KmClassifier.Class)?.name ?: return false
+                    val told = supertype.arguments.map { argument ->
+                        argument.variance?.name + (argument.type?.let { it.told(byId, origin) ?: return false } ?: "*")
+                    }
+                    if (superName == target) {
+                        given += told.joinToString(",")
+                    } else if (superName in directSupertypes) {
+                        val (superKmClass, superSupertypes) = declaredSupertypes[superName] ?: return false
+                        if (superKmClass.isInner || superKmClass.typeParameters.size != told.size) return false
+                        // a type argument written in a Java class tells only its own, see above
+                        val superOrigin = if (superName in javaClasses) "J:$superName:" else "K:"
+                        if (!walk(superKmClass.typeParameters, superSupertypes, told, superOrigin)) return false
+                    }
+                }
+                return true
+            }
+            if (kmClass.isInner) return null
+            val origin = if (declarations is JavaClass) "J:${kmClass.name}:" else "K:"
+            return given.takeIf { walk(kmClass.typeParameters, kmClass.supertypes, kmClass.typeParameters.map { "#${it.id}" }, origin) }
+        }
+        // whether the class of the [target] name is reached along more than one path of the direct supertypes,
+        // given other type arguments along them, or ones the walk cannot tell the same, as a class reached along several paths
+        // given the same ones, like a class of no type parameters, or the List of a Java subclass of ArrayList<String>,
+        // through AbstractList and directly, is given them as along one path (#470)
+        fun isGivenOtherTypeArgumentsAlongSeveralPaths(target: String): Boolean =
+            isReachedAlongSeveralPaths(target) && typeArgumentsAlongPaths(target).let { it == null || it.size > 1 }
         // whether every path of the direct supertypes to the classes of the [targets] names runs through the class [through],
         // or false when the walk is too long to tell
         fun isReachedOnlyThrough(targets: Set<String>, through: String): Boolean {
@@ -6689,7 +6748,7 @@ internal class DefaultKotlinIntrospector(
                 val next = pending.removeFirst()
                 // but Any, a supertype of them all
                 if (next == ANY_CLASS_NAME || !visited.add(next)) continue
-                if (severalPaths.getOrPut(next) { isReachedAlongSeveralPaths(next) }) return true
+                if (severalPaths.getOrPut(next) { isGivenOtherTypeArgumentsAlongSeveralPaths(next) }) return true
                 pending += directSupertypes[next].orEmpty()
             }
             return false
@@ -6702,7 +6761,7 @@ internal class DefaultKotlinIntrospector(
                     // like the JI_G of a Kotlin class below a Java subclass of `X : JIMG_A, KG_AN, JCG_AE()`, overridden on the JVM
                     walkedDeclarations.any { (name, walkedClass) ->
                         name != candidate.name && walkedClass.kmClass?.functions?.any { it.name == memberName } == true &&
-                            severalPaths.getOrPut(name) { isReachedAlongSeveralPaths(name) }
+                            severalPaths.getOrPut(name) { isGivenOtherTypeArgumentsAlongSeveralPaths(name) }
                     }
             }
         }

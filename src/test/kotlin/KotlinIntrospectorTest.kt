@@ -8585,6 +8585,27 @@ class KotlinIntrospectorTest {
     }
 
     @Test
+    fun `should resolve Java method of class whose supertype of no type parameters is reached along two paths in widest types`() {
+        // the Serializable reached along two paths cannot be given other type arguments along them,
+        // kotlinc takes a MutableList<String?> for the (Mutable)List<String!> (#470)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaSerializableListPutTwiceSub.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaSerializableListPutTwiceSub.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaSerializableListPut
+            open fun put(arg0: List<String?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java interface member reached along two paths given same type arguments by Kotlin in widest types`() {
+        // the String given by Kotlin along both paths, the T! of the List<T> a String!, so that put(listOf<String?>(null)) compiles (#470)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.StringGenericListPutDiamond.put") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.StringGenericListPutDiamond.put [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaGenericListPut
+            fun put(arg0: List<String?>?)
+        """.trimIndent()
+    }
+
+    @Test
     fun `should resolve member of internal interface reached along two paths in array given along first one`() {
         // kotlinc takes the Array<String>! given by Kotlin along the first path, so that go(arrayOf<String?>(null)) does not compile,
         // also when the member is inherited through the internal interface of another module, which is not part of the API
@@ -8685,7 +8706,19 @@ class KotlinIntrospectorTest {
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.openElementArrays") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.openElementArrays [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
-            open fun openElementArrays(arg0: List<Array<Any>?>?, arg1: List<Array<CharSequence>?>?, arg2: List<Array<List<String?>>?>?, arg3: List<List<Array<Any>?>>?)
+            open fun openElementArrays(arg0: List<Array<Any>?>?, arg1: List<Array<CharSequence>?>?, arg2: List<Array<List<String?>>?>?, arg3: List<List<Array<Any>?>?>?)
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve Java method taking collections of collections as read-only collections of nullable collections`() {
+        // kotlinc takes a MutableList<List<Any>?> for the (Mutable)List<(Mutable)List<Any!>!>! of a List<List<Object>>, also listOf(null),
+        // and no read-only collection type tells the MutableList<List<Int>> it rejects anyway, so the collection type of the elements
+        // is nullable, while the Any keeps the exact element (#470)
+        resolver.resolve("com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nestedCollections") sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.JavaPlatformElementParametersSub.nestedCollections [page 1/1]
+            // inherited from com.xemantic.kotlin.introspection.test.other.JavaPlatformElementParameters
+            open fun nestedCollections(arg0: List<List<Any>?>?, arg1: List<Set<String?>?>?, arg2: Map<String, List<Any>?>?)
         """.trimIndent()
     }
 
@@ -8944,11 +8977,12 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve Kotlin member taking mutable map of nested lists merged with Java method declared first`() {
-        // each of the five collection types of the Java method is either the read-only, or the mutable one, in Kotlin
+        // each of the five collection types of the Java method is either the read-only, or the mutable one, in Kotlin,
+        // the lists of the value nullable as elements of a checked collection (#470)
         resolver.resolve("com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big") sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaNestedMapTakerJoin.big [page 1/1]
             // inherited from com.xemantic.kotlin.introspection.test.NestedMutableMapTaker
-            open fun big(m: Map<List<List<String>>, List<List<String?>>>?)
+            open fun big(m: Map<List<List<String>>, List<List<String?>?>?>?)
         """.trimIndent()
     }
 
@@ -11237,13 +11271,15 @@ class KotlinIntrospectorTest {
     fun `should resolve collection method hidden by Kotlin of class naming Java list as supertype`() {
         // the toArray of java.util.List, seen as a Java interface, but toArray(IntFunction), which java.util.Collection declares,
         // seen as the built-in type through it: x.toArray(IntFunction { … }) does not compile
+        // the java.util.Collection reached along several paths, through SequencedCollection too, given the same type arguments,
+        // so that the T[] takes the widest type, toArray<String>(arrayOf<String?>(null)) compiling (#470)
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.JavaListSubclass.toArray"
         ) sameAsKotlin """
             // com.xemantic.kotlin.introspection.test.JavaListSubclass.toArray [page 1/1]
             // inherited from java.util.List
             fun toArray(): Array<Any>
-            fun <T> toArray(arg0: Array<T>?): Array<T>
+            fun <T> toArray(arg0: Array<out T?>?): Array<T>
         """.trimIndent()
     }
 
@@ -11255,7 +11291,7 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.nullable.NullableJdkList.toArray [page 1/1]
             // inherited from java.util.List
             fun toArray(): Array<Any>
-            fun <T> toArray(arg0: Array<T>?): Array<T>
+            fun <T> toArray(arg0: Array<out T?>?): Array<T>
         """.trimIndent()
     }
 
@@ -11267,7 +11303,7 @@ class KotlinIntrospectorTest {
             // com.xemantic.kotlin.introspection.test.CollectionOrderJdkList.toArray [page 1/1]
             // inherited from java.util.List
             fun toArray(): Array<Any>
-            fun <T> toArray(arg0: Array<T>?): Array<T>
+            fun <T> toArray(arg0: Array<out T?>?): Array<T>
         """.trimIndent()
     }
 
