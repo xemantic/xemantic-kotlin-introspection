@@ -19932,8 +19932,8 @@ class KotlinIntrospectorTest {
 
     @Test
     fun `should resolve class without extensions on type parameter of self type of class bounded by itself`() {
-        // T of T : Comparable<T>, or of T : List<T>, is fixed with its captured self type, as Nothing, as String is no List<String>,
-        // but E of E : Enum<E>, and N of N : SelfTypeNode<N>, as String & CapturedType(*), not within its bounds
+        // T of T : Comparable<T> is fixed as String, a Comparable<String>, and T of T : List<T> with its captured self type, as Nothing,
+        // as String is no List<String>, but E of E : Enum<E>, and N of N : SelfTypeNode<N>, as String & CapturedType(*), not within its bounds
         resolver.resolve(
             "com.xemantic.kotlin.introspection.test.SelfTypeStringSink"
         ) sameAsKotlin """
@@ -19999,6 +19999,75 @@ class KotlinIntrospectorTest {
             // from com.xemantic.kotlin.introspection.test
             fun <T : Comparable<T>?, U : T> SelfTypePair<T, U>.pairComparable()
             fun <T : Comparable<T>?> SelfTypePair<T, T>.pairSameComparable()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve class with extension on type parameter bounded by nullable type of nullable self-referring bound for nullable Nothing`() {
+        // Nothing? of U, of U : T?, does not constrain T, fixed as String, a Comparable<String>
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfTypeStringNothingNullablePair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfTypeStringNothingNullablePair [page 1/1]
+            class SelfTypeStringNothingNullablePair : SelfTypeNullablePair<String, Nothing?>
+            // from com.xemantic.kotlin.introspection.test
+            fun <T : Comparable<T>?, U : T?> SelfTypeNullablePair<T, U>.pairNullableUnder()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve class without extension on contravariant type parameter bounded by nullable self-referring bound inferred from nullable Nothing`() {
+        // T is fixed as Nothing?, while U : T is of the upper type String
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfTypeStringNothingMixedPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfTypeStringNothingMixedPair [page 1/1]
+            class SelfTypeStringNothingMixedPair : SelfTypeMixedPair<String, Nothing?>
+        """.trimIndent()
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfTypeStringMixedPair"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfTypeStringMixedPair [page 1/1]
+            class SelfTypeStringMixedPair : SelfTypeMixedPair<String, String>
+            // from com.xemantic.kotlin.introspection.test
+            fun <T : Comparable<T>?, U : T> SelfTypeMixedPair<U, T>.mixedComparable()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve class without extensions on type parameter of several self-referring bounds one of class bounded by itself`() {
+        // one captured self type of both bounds, kept as an intersection, which kotlinc rejects,
+        // while a single bound of Enum, or of SelfTypeNode, is satisfied by the captured type of Any
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfBoundsAnySink"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfBoundsAnySink [page 1/1]
+            class SelfBoundsAnySink : SelfBoundsSink<Any>
+            // from com.xemantic.kotlin.introspection.test
+            fun <E : Enum<E>> SelfBoundsSink<E>.boundsEnum()
+            fun <N : SelfTypeNode<N>> SelfBoundsSink<N>.boundsNode()
+        """.trimIndent()
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfBoundsLeafSink"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfBoundsLeafSink [page 1/1]
+            class SelfBoundsLeafSink : SelfBoundsSink<SelfTypeLeaf>
+            // from com.xemantic.kotlin.introspection.test
+            fun <N : SelfTypeNode<N>> SelfBoundsSink<N>.boundsNode()
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should resolve class without extension on nullable self-referring bound of class bounded by itself for Java Object`() {
+        // Any! of the Java Object is no Any? here: CapturedType(*) is no SelfTypeNullableNode<CapturedType(*)>?
+        resolver.resolve(
+            "com.xemantic.kotlin.introspection.test.SelfBoundsJavaObjectSink"
+        ) sameAsKotlin """
+            // com.xemantic.kotlin.introspection.test.SelfBoundsJavaObjectSink [page 1/1]
+            class SelfBoundsJavaObjectSink : com.xemantic.kotlin.introspection.test.other.JavaObjectSelfBoundsSink
+            // from com.xemantic.kotlin.introspection.test
+            fun <E : Enum<E>> SelfBoundsSink<E>.boundsEnum()
+            fun <N : SelfTypeNode<N>> SelfBoundsSink<N>.boundsNode()
         """.trimIndent()
     }
 

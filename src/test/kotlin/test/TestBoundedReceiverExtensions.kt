@@ -37,6 +37,7 @@ import com.xemantic.kotlin.introspection.test.other.JavaNamedLinkBase
 import com.xemantic.kotlin.introspection.test.other.JavaNestedListPairs
 import com.xemantic.kotlin.introspection.test.other.JavaNestedRows
 import com.xemantic.kotlin.introspection.test.other.JavaNullableChainPaths
+import com.xemantic.kotlin.introspection.test.other.JavaObjectSelfBoundsSink
 import com.xemantic.kotlin.introspection.test.other.JavaProjectedAnyRows
 import com.xemantic.kotlin.introspection.test.other.JavaProjectedObjectArrayRows
 import com.xemantic.kotlin.introspection.test.other.JavaProjectedObjectWildcardRows
@@ -1821,3 +1822,47 @@ class SelfTypeStringNothingPair : SelfTypePair<String, Nothing?>
 class SelfTypeNothingStringPair : SelfTypePair<Nothing?, String>
 
 class SelfTypeNothingPair : SelfTypePair<Nothing?, Nothing?>
+
+// Nothing? of a type parameter bounded by the nullable type of one of a nullable bound referring to itself,
+// like U of U : T? next to T : Comparable<T>?, does not constrain it, so that T is fixed as String, a Comparable<String> (#486)
+interface SelfTypeNullablePair<out A, out B>
+
+fun <T : Comparable<T>?, U : T?> SelfTypeNullablePair<T, U>.pairNullableUnder() {}
+
+class SelfTypeStringNothingNullablePair : SelfTypeNullablePair<String, Nothing?>
+
+// Nothing? of a nullable bound referring to itself, like T : Comparable<T>?, bounding a type parameter of a contravariant position,
+// like U : T, of String, which kotlinc rejects, as T is fixed as Nothing?, no String (#486)
+interface SelfTypeMixedPair<in A, out B>
+
+fun <T : Comparable<T>?, U : T> SelfTypeMixedPair<U, T>.mixedComparable() {}
+
+class SelfTypeStringNothingMixedPair : SelfTypeMixedPair<String, Nothing?>
+
+class SelfTypeStringMixedPair : SelfTypeMixedPair<String, String>
+
+// several bounds referring to the type parameter, one of a class with a type parameter bounded by the class itself,
+// like T : Enum<T>, T : Comparable<T>, make kotlinc fix it with one captured self type of all of them, which violates them,
+// while a single one of them, like E : Enum<E>, is satisfied by it, and so is a nullable bound of such a class,
+// like T : SelfTypeNullableNode<T>?, only by the nullable flexible type, Any!, not Any? (#486)
+interface SelfBoundsSink<in T>
+
+class SelfTypeLeaf : SelfTypeNode<SelfTypeLeaf>()
+
+interface SelfTypeNullableNode<N : SelfTypeNullableNode<N>?>
+
+fun <T> SelfBoundsSink<T>.boundsEnumComparable() where T : Enum<T>, T : Comparable<T> {}
+
+fun <T> SelfBoundsSink<T>.boundsNodeComparable() where T : SelfTypeNode<T>, T : Comparable<T> {}
+
+fun <T : SelfTypeNullableNode<T>?> SelfBoundsSink<T>.boundsNullableNode() {}
+
+fun <E : Enum<E>> SelfBoundsSink<E>.boundsEnum() {}
+
+fun <N : SelfTypeNode<N>> SelfBoundsSink<N>.boundsNode() {}
+
+class SelfBoundsAnySink : SelfBoundsSink<Any>
+
+class SelfBoundsLeafSink : SelfBoundsSink<SelfTypeLeaf>
+
+class SelfBoundsJavaObjectSink : JavaObjectSelfBoundsSink()
