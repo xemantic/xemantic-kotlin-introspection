@@ -937,7 +937,7 @@ internal fun KmType.withoutPlatformMarks(): KmType {
  * as an invariant position, like the key of `Map<String!, Int!>`, takes both nullabilities, which no Kotlin type tells,
  * but where kotlinc checks a value of a mutable collection type against the lower bound of the flexible type,
  * the collection type of the signature of a Java method, see [JAVA_PARAMETER_MARKER], and the types nested in it,
- * the element of a collection the [isWidenedElement] tells not, like of a class which is not final,
+ * the element of a collection the [isWidenedElement] tells not, like of a class which is not final, but a collection type (#470),
  * like the `Any!` of `(Mutable)List<Any!>`, which kotlinc takes as its lower bound for a mutable collection, rejecting a
  * `MutableList<Int?>` as a "Java type mismatch", which a `List<Any?>` would show as taken, unlike for `(Mutable)List<out Any!>`,
  * and an array the [isCovariantlyExact] tells not, invariant, see [isInvariantParameter].
@@ -992,9 +992,13 @@ private fun KmType.widenedParameterType(
         val isElementInvariantArray = if (isFlexibleArray) isInvariantArray else
             isArgumentChecked && type.isJavaFlexibleArray && !type.isCovariantlyExact(elements)
         val widenedType = type.widenedParameterType(isArgumentChecked, isElementInvariantArray, elements).let { nested ->
-            // but the element of an invariant array, like the Array<String?>! of Array<(out) Array<(out) String?>!>, taking either
+            // but the element of an invariant array, like the Array<String?>! of Array<(out) Array<(out) String?>!>, taking either,
+            // while a collection type, the element of a checked collection, is nullable like an array, as kotlinc takes both
+            // nullabilities of it, like a MutableList<List<Any>?> for the (Mutable)List<(Mutable)List<Any!>!>! of a List<List<Object>>,
+            // which no read-only collection type renders apart from a MutableList<List<Int>> it rejects anyway (#470)
             if (!nested.isRenderedPlatform || nested.isNullable || nested.isDefinitelyNonNull || (isFlexibleArray && isInvariantArray) ||
-                (!isFlexibleArray && isArgumentChecked && !elements.isWidenedElement(nested))
+                (!isFlexibleArray && isArgumentChecked && !elements.isWidenedElement(nested) &&
+                    (nested.classifier as? KmClassifier.Class)?.name !in COVARIANT_COLLECTION_ARGUMENTS)
             ) {
                 nested
             } else {

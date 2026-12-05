@@ -29,6 +29,7 @@ import org.jetbrains.annotations.Nullable;
  * Declares methods taking arrays and collections of platform elements, or of elements annotated,
  * which kotlinc takes as flexible, like {@code Array<(out) String!>!}, and one returning them,
  * also collections of arrays of elements annotated nullable, and of Java final classes, an enum class, a record, and an open class,
+ * collections of collections,
  * and collections and arrays of them nested in an {@code Iterable}, a Java array, or a vararg, which kotlinc does not check
  * against a mutable collection type.
  */
@@ -60,6 +61,8 @@ public class JavaPlatformElementParameters {
     public void openElementArrays(List<Object[]> a, List<CharSequence[]> b, List<List<@Nullable String>[]> c, List<List<Object[]>> d) {}
 
     public void collectionArrays(List<List<String>[]> a, List<Set<String>[]> b, Map<String, List<String>[]> c) {}
+
+    public void nestedCollections(List<List<Object>> a, List<Set<String>> b, Map<String, List<Object>> c) {}
 
     public void projectedArrays(List<Class<? extends Integer>[]> a) {}
 

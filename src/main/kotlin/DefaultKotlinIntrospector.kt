@@ -4314,7 +4314,8 @@ internal class DefaultKotlinIntrospector(
 
         /**
          * The [member] rendered without the widest types of the platform types of Java, see [widenedParameterType],
-         * when its class, or the one of a member merged with it, is reached along several paths, see [isReachedAlongSeveralPaths].
+         * when its class, or the one of a member merged with it, is reached along several paths, see [isReachedAlongSeveralPaths],
+         * which may give it other type arguments.
          */
         private fun unwidenedAlongSeveralPaths(member: Member): Member {
             val function = member as? Member.Function ?: return member
@@ -6664,6 +6665,82 @@ internal class DefaultKotlinIntrospector(
             }
             return walk(kmClass.name)
         }
+        // the type arguments the class of the [target] name is given along each path of the direct supertypes,
+        // each told exactly, a Java-given String apart from a Kotlin one, and from one given by another Java class,
+        // whose type annotations the metadata does not tell, see JAVA_PLATFORM_MARKER, but the same through a type parameter
+        // passing it on, like the String of `Mid<String>, JP<String>`, of `Mid<T> : JP<T>`, along paths of any depth,
+        // or null when a path cannot be told so, like through a raw supertype, of no type arguments for the type parameters,
+        // or a class walked from its class file, of no declared supertypes, or when the walk is too long, or cyclic
+        fun typeArgumentsAlongPaths(target: String): Set<String>? {
+            // a type told by its classifier and its type arguments, apart from its nullability, which a type parameter
+            // substituted by it takes from its use too, like the String? of a T? given String, see KmType.substituted
+            class Told(val core: String, val isNullable: Boolean, val isDefinitelyNonNull: Boolean, val marks: String) {
+                override fun toString() = core + (if (isNullable) "?" else "") + (if (isDefinitelyNonNull) "&" else "") + marks
+            }
+            val given = HashSet<String>()
+            var steps = 0
+            fun KmType.told(arguments: Map<Int, Told>, origin: String): Told? {
+                val marks = StringBuilder()
+                if (isSuspend) marks.append("suspend")
+                annotations.map { it.className }.sorted().forEach { marks.append('@').append(it) }
+                flexibleTypeUpperBound?.let { marks.append('~').append(it.type.told(arguments, origin) ?: return null) }
+                return when (val classifier = classifier) {
+                    is KmClassifier.TypeParameter -> {
+                        val argument = arguments[classifier.id] ?: return null
+                        val isNullable = !isDefinitelyNonNull && (isNullable || argument.isNullable)
+                        // only a type parameter, of the inheriting class, can be definitely not nullable
+                        val isDefinitelyNonNull = argument.core.startsWith("#") && !isNullable &&
+                            (isDefinitelyNonNull || argument.isDefinitelyNonNull)
+                        Told(argument.core, isNullable, isDefinitelyNonNull, argument.marks + marks)
+                    }
+                    is KmClassifier.Class -> {
+                        val core = StringBuilder().append(origin).append(classifier.name).append('<')
+                        for (argument in this.arguments) {
+                            core.append(argument.variance?.name).append(' ')
+                                .append(argument.type?.let { it.told(arguments, origin) ?: return null } ?: "*").append(',')
+                        }
+                        core.append('>')
+                        outerType?.let { core.append('.').append(it.told(arguments, origin) ?: return null) }
+                        Told(core.toString(), isNullable, isDefinitelyNonNull, marks.toString())
+                    }
+                    else -> null
+                }
+            }
+            // false when a path cannot be told
+            fun walk(typeParameters: List<KmTypeParameter>, supertypes: List<KmType>, arguments: List<Told>, origin: String, path: Set<String>): Boolean {
+                val byId = typeParameters.withIndex().associate { (index, typeParameter) -> typeParameter.id to arguments[index] }
+                for (supertype in supertypes) {
+                    if (++steps > 10_000 || supertype.withSuspendFunctionTypeClass() !== supertype) return false
+                    val superName = (supertype.classifier as? KmClassifier.Class)?.name ?: return false
+                    val told = supertype.arguments.map { argument ->
+                        // a supertype takes no projections, but a malformed class file
+                        if (argument.variance != KmVariance.INVARIANT) return false
+                        argument.type?.told(byId, origin) ?: return false
+                    }
+                    if (superName == target) {
+                        given += told.joinToString(",")
+                    } else if (superName in directSupertypes) {
+                        if (superName in path) return false
+                        val (superKmClass, superSupertypes) = declaredSupertypes[superName] ?: return false
+                        if (superKmClass.isInner || superKmClass.typeParameters.size != told.size) return false
+                        // a type argument written in a Java class tells only its own, see above
+                        val superOrigin = if (superName in javaClasses) "J:$superName:" else "K:"
+                        if (!walk(superKmClass.typeParameters, superSupertypes, told, superOrigin, path + superName)) return false
+                    }
+                }
+                return true
+            }
+            if (kmClass.isInner) return null
+            val origin = if (declarations is JavaClass) "J:${kmClass.name}:" else "K:"
+            val arguments = kmClass.typeParameters.map { Told("#${it.id}", isNullable = false, isDefinitelyNonNull = false, marks = "") }
+            return given.takeIf { walk(kmClass.typeParameters, kmClass.supertypes, arguments, origin, setOf(kmClass.name)) }
+        }
+        // whether the class of the [target] name is reached along more than one path of the direct supertypes,
+        // given other type arguments along them, or ones the walk cannot tell the same, as a class reached along several paths
+        // given the same ones, like a class of no type parameters, or the List of a Java subclass of ArrayList<String>,
+        // through AbstractList and directly, is given them as along one path (#470)
+        fun isGivenOtherTypeArgumentsAlongSeveralPaths(target: String): Boolean =
+            isReachedAlongSeveralPaths(target) && typeArgumentsAlongPaths(target).let { it == null || it.size > 1 }
         // whether every path of the direct supertypes to the classes of the [targets] names runs through the class [through],
         // or false when the walk is too long to tell
         fun isReachedOnlyThrough(targets: Set<String>, through: String): Boolean {
@@ -6689,7 +6766,7 @@ internal class DefaultKotlinIntrospector(
                 val next = pending.removeFirst()
                 // but Any, a supertype of them all
                 if (next == ANY_CLASS_NAME || !visited.add(next)) continue
-                if (severalPaths.getOrPut(next) { isReachedAlongSeveralPaths(next) }) return true
+                if (severalPaths.getOrPut(next) { isGivenOtherTypeArgumentsAlongSeveralPaths(next) }) return true
                 pending += directSupertypes[next].orEmpty()
             }
             return false
@@ -6702,7 +6779,7 @@ internal class DefaultKotlinIntrospector(
                     // like the JI_G of a Kotlin class below a Java subclass of `X : JIMG_A, KG_AN, JCG_AE()`, overridden on the JVM
                     walkedDeclarations.any { (name, walkedClass) ->
                         name != candidate.name && walkedClass.kmClass?.functions?.any { it.name == memberName } == true &&
-                            severalPaths.getOrPut(name) { isReachedAlongSeveralPaths(name) }
+                            severalPaths.getOrPut(name) { isGivenOtherTypeArgumentsAlongSeveralPaths(name) }
                     }
             }
         }
